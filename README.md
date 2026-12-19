@@ -1,20 +1,28 @@
-# backstage-looker-core-admin
+<p align="center">
+  <img src="docs/assets/banner.png" width="100%" alt="Looker Core admin, open-source plug-in for Backstage: self-service access, seat tiers and FinOps for Looker (Google Cloud core)">
+</p>
 
-![Looker Core admin, open-source plug-in for Backstage: self-service access, seat tiers and FinOps for Looker (Google Cloud core)](docs/assets/banner.png)
+<h1 align="center">backstage-looker-core-admin</h1>
 
-[![CI](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/actions/workflows/ci.yml/badge.svg)](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/actions/workflows/ci.yml)
-![Backstage](https://img.shields.io/badge/Backstage-1.57.4-9BF0E1?logo=backstage&logoColor=black)
-![TypeScript](https://img.shields.io/badge/TypeScript-plugin_code-3178C6?logo=typescript&logoColor=white)
-![Looker (Google Cloud core)](https://img.shields.io/badge/Looker-Google_Cloud_core-4285F4?logo=looker&logoColor=white)
-![Status](https://img.shields.io/badge/status-pre--alpha-orange)
-![AGENTS.md](https://img.shields.io/badge/AGENTS.md-any_agent-111111)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Contributions welcome](https://img.shields.io/badge/contributions-welcome-brightgreen)](CONTRIBUTING.md)
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-francoisgn-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/francoisgn)
+<p align="center">
+  <strong>A Backstage plugin to govern Looker (Google Cloud core) access and licences.</strong><br>
+  <sub>Scaffolder self-service · Google Groups access · seat caps and waitlist · idle-seat reclaim · drift and FinOps</sub>
+</p>
 
-> **A Backstage plugin to govern Looker (Google Cloud core) access and licences.** Self-service requests through the
-> Scaffolder, Google Groups as the only access control plane, seat caps with a fair waitlist, inactive seats
-> reclaimed with notice, drift and FinOps reports per team.
+<p align="center"><sub>license <a href="LICENSE">Apache-2.0</a></sub></p>
+
+<p align="center">
+  <a href="https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="backstage.json"><img alt="Backstage" src="https://img.shields.io/badge/Backstage-1.57.4-9BF0E1?logo=backstage&amp;logoColor=black"></a>
+  <a href="tsconfig.json"><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-plugin_code-3178C6?logo=typescript&amp;logoColor=white"></a>
+  <a href="docs/iam-permissions.md"><img alt="Looker (Google Cloud core)" src="https://img.shields.io/badge/Looker-Google_Cloud_core-4285F4?logo=looker&amp;logoColor=white"></a>
+  <a href="docs/LOTS.md"><img alt="Status" src="https://img.shields.io/badge/status-pre--alpha-orange"></a>
+  <a href="AGENTS.md"><img alt="AGENTS.md" src="https://img.shields.io/badge/AGENTS.md-any_agent-111111"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+</p>
+
+> [!IMPORTANT]
+> Pre-alpha, scaffold only. See [Progress](#progress).
 
 **TL;DR**: Looker (Google Cloud core) seats are expensive and handed out through tickets; nobody knows who holds
 which tier, idle seats stay paid for, and direct grants bypass governance. This plugin turns access into a
@@ -34,36 +42,13 @@ start in **shadow mode**. Status: **pre-alpha, scaffold only** (see [Progress](#
 | A full tier means "rejected, try later" | **Seat caps with a FIFO waitlist**: visible queue position, automatic promotion when a seat frees |
 | Integrating a plugin is a week of reading | **Agent-ready**: [HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md), templates, least-privilege IAM |
 
-## Architecture
+## How it works
 
 ![Planned architecture (nothing shipped yet): users reach the frontend plugin and the Scaffolder module, both calling the backend REST API v1, which stores state in PostgreSQL 16 and runs scheduled sync and activity jobs; pure engines in the common package decide policy, queue, inactivity, drift and cost; the gcp-core service writes Cloud Identity group memberships in shadow mode first; a read-only Looker API user reads users, groups, roles and system activity; managed groups hold roles/looker.instanceUser and are mirrored into Looker at sign-in](docs/diagrams/architecture.svg)
 
 <!-- Source: docs/diagrams/architecture.json → `python3 .harness/scripts/diagrams-render.py` → .excalidraw (scene,
      editable on excalidraw.com) and .svg. Commit the three files together. Banner and social preview:
      docs/assets/*.html rendered to PNG with Playwright (1280×320 and 1280×640). -->
-
-## Repository structure
-
-`[x]` exists today, `[ ]` is planned: the code is built in lots ([docs/LOTS.md](docs/LOTS.md)).
-
-```text
-backstage-looker-core-admin/
-├── README.md  HOW_TO_INTEGRATE.md          [x] this file, the integration playbook
-├── AGENTS.md  CLAUDE.md                    [x] rules for coding agents
-├── LICENSE  NOTICE                         [x] Apache-2.0
-├── plugins/
-│   ├── looker-core-admin/                  [x] frontend plugin (skeleton)
-│   ├── looker-core-admin-backend/          [x] backend plugin (GET /v1/health, config schema)
-│   ├── looker-core-admin-common/           [x] permissions; contracts and pure engines in LOT-001
-│   └── scaffolder-backend-module-looker-core-admin/ [x] Scaffolder module (skeleton)
-├── templates/                              [x] adopter kit: app-config, wiring, Terraform IAM, CI, Scaffolder templates
-├── docs/
-│   ├── spec/                               [x] the intent
-│   ├── adr/  DECISIONS.md  LOTS.md         [x] decisions and plan
-│   ├── iam-permissions.md                  [x] least privilege, Google Cloud and Looker
-│   └── diagrams/                           [x] architecture diagram
-└── .harness/  .claude/  scripts/  .github/ [x] Belayline harness, checks and CI
-```
 
 ## Progress
 
@@ -100,6 +85,35 @@ One root, `lookerCoreAdmin`, typed by [`config.d.ts`](plugins/looker-core-admin-
 in [`templates/app-config.example.yaml`](templates/app-config.example.yaml): environments (one Looker instance
 each), licence tiers with unit cost, caps and inactivity policy, managed groups, schedules, and providers
 (`simulated` for a zero-cloud demo). `shadowMode: true` is the default. Permissions: [docs/iam-permissions.md](docs/iam-permissions.md).
+
+## Source map
+
+What is in the repository today (the plan is [docs/LOTS.md](docs/LOTS.md)).
+
+<!-- readme:begin sitemap -->
+```text
+README.md           — this page
+AGENTS.md           — rules for coding agents, including those integrating the plugin
+HOW_TO_INTEGRATE.md — the adopter playbook, for humans and agents: inspect, configure, wire, verify, report upstream
+CLAUDE.md           — entry point for Claude Code: imports AGENTS.md and the Belayline essentials
+CONTRIBUTING.md     — how to contribute: issue, branch, checks, draft PR, review
+CODE_OF_CONDUCT.md  — participation rules
+SECURITY.md         — how to report a vulnerability privately
+docs/               — spec, ADRs, operator decisions, lot plan, IAM permissions, diagrams
+plugins/            — the four packages: looker-core-admin (frontend), -backend, -common (permissions, contracts), scaffolder-backend-module-looker-core-admin
+templates/          — adopter kit: app-config example, wiring, Terraform IAM, CI jobs, Scaffolder templates
+LICENSE             — Apache-2.0
+NOTICE              — attribution notice
+backstage.json      — the Backstage release the workspace is pinned to
+package.json        — yarn workspace root and its scripts
+tsconfig.json       — shared TypeScript configuration
+yarn.lock           — pinned dependency tree
+scripts/            — local-check.sh (the CI replay), genericity guard, generated-file and import-boundary checks
+.github/            — CI and harness workflows, issue and PR templates, labels, repository settings
+.harness/           — vendored Belayline harness (do not edit)
+.claude/            — agents and skills of the harness for Claude Code
+```
+<!-- readme:end sitemap -->
 
 ## Part of the suite
 
