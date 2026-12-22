@@ -48,6 +48,8 @@ Status: **pre-alpha**. The packages are not published yet; phases 4 to 6 become 
   `looker-core.io/domain` annotations (`templates/catalog-entities.example.yaml`).
 - Every `User` entity needs `spec.profile.email`: the plugin identifies the signed-in user by that e-mail (through
   `gcp-core`), and a user without one cannot use the API. **Stop and ask** if users are not ingested with their e-mail.
+  Each `User` entity needs its own address: gcp-core refuses ambiguous user resolution (`UNAUTHENTICATED`) when more
+  than one `User` entity carries the signed-in user's e-mail.
 
 ### 1.5 CI platform
 
@@ -87,6 +89,13 @@ Status: **pre-alpha**. The packages are not published yet; phases 4 to 6 become 
   backend; so does `providers.directory.mode` `catalog` or `gcp-core` without the matching `gcpCore.directory.mode`,
   and a `simulated` directory with live writes, in every environment. Switch `providers.cloudIdentity.mode`,
   `providers.directory.mode` and the `gcpCore` modes together, then `shadowMode`.
+- Writes through gcp-core's Cloud Identity client have a second switch: `gcpCore.shadowMode`, `true` by default even
+  without a `gcpCore` block. Set `gcpCore.shadowMode: false` together with the plugin's `shadowMode: false`.
+  **Upgrade note** (gcp-core 0.2.0): a deployment already live with `providers.cloudIdentity.mode: google` must set
+  it when it upgrades. Otherwise every membership write is refused with `CONFIG_INVALID`: nothing is sent, the audit
+  row says `failed`, the request stays `approved`. After aligning the switches, run the sync job ("Run now") to retry those requests.
+  This also applies when only one environment has `shadowMode: false`. The backend still starts. Pin gcp-core and
+  this plugin together.
 - With `providers.directory.mode: gcp-core` and gcp-core's `http` directory, list your directory's leaver values in
   gcp-core's `inactiveValues` (gcp-core `HOW_TO_INTEGRATE.md`): a status in neither list is `unknown`, never
   `inactive`, so a request for that account is refused as "directory unavailable" and an approved grant waits instead
@@ -119,7 +128,7 @@ Register `templates/scaffolder/*/template.yaml` as catalog locations, and set `s
 - Grant the Backstage permissions of [docs/iam-permissions.md](docs/iam-permissions.md#backstage-permissions) in your
   permission policy, then call `GET /api/looker-core-admin/v1/me` signed in: it returns your e-mail.
 - In shadow mode, compare the seat counts, drift findings and idle lists with Looker's Users page; only then set
-  `shadowMode: false`.
+  `shadowMode: false` (and `gcpCore.shadowMode: false`, Phase 2).
 
 ## Phase 7. Report upstream
 
