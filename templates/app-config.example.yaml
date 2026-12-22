@@ -6,6 +6,8 @@ lookerCoreAdmin:
   mode: native
   # Shadow mode (SUITE.md §5): no Cloud Identity write, no reclamation; skipped writes are audited `shadow_skip`.
   # Keep true until the seat, drift and idle reports match reality. `dryRun` is accepted as a deprecated alias.
+  # Going live also needs `gcpCore.shadowMode: false` (default true): otherwise gcp-core refuses each Cloud Identity
+  # write with CONFIG_INVALID (HOW_TO_INTEGRATE.md, Phase 2).
   shadowMode: true
 
   environments:
