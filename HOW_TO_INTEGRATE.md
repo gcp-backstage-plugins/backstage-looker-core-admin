@@ -124,7 +124,8 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 
 1. In the **root** `package.json`, add these lines to `resolutions` (keep yours). The packages refer to each other by
    version numbers that no registry has; without these lines `yarn install` fails on the first missing one. The
-   gcp-core commit must be the one of the root `package.json` of this repository at `<sha>`:
+   gcp-core commit must be the one of the root `package.json` of this repository at `<sha>` (with several plugins of
+   the suite, install commits that pin the same one):
 
 ```json
   "resolutions": {
@@ -171,7 +172,11 @@ install (a commit of `master`, or the one of the pull request you were asked to 
 | `yarn install`: `Packing … failed`, and in the log file Yarn names, `Node … does not satisfy …` | Install and build with a Node of the range above |
 | `yarn install`: `Packing … failed`, and in that log, `prepack-git: the build of … failed` | The errors are above that line; check the commit you pinned passed CI |
 
-**To try it without cloud access**: TBD
+**To try it without cloud access**: use PostgreSQL (`backend.database.client: pg`) and leave the `lookerCoreAdmin`
+section out: the backend warns that the plugin is not configured and `GET /api/looker-core-admin/v1/health` answers
+`200`. Do not paste `templates/app-config.example.yaml` with its `<…>` placeholders still in it: an invalid section
+stops the whole backend. There is no page and no Scaffolder action yet (they arrive with later lots, `docs/LOTS.md`):
+the two packages load and serve nothing more.
 
 **Outputs**: `yarn.lock` pins the commit. **Stop and ask the operator if**: the build machines cannot reach
 `github.com`, or company policy forbids dependencies built at install time.
