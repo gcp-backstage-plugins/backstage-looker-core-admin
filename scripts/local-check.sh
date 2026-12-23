@@ -213,6 +213,7 @@ elif [ "$pg_rc" != 0 ]; then
 fi
 yarn build || rc=1
 yarn check:generated || rc=1
+yarn check:pack || rc=1
 exit "$rc"
 CMD
 
