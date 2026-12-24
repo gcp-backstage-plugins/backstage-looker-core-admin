@@ -24,13 +24,13 @@
 </p>
 
 > [!IMPORTANT]
-> Pre-alpha, scaffold only. See [Progress](#progress).
+> Pre-alpha: the backend REST API works, there is no page, job or Scaffolder action yet. See [Progress](#progress).
 
 **TL;DR**: Looker (Google Cloud core) seats are expensive and handed out through tickets; nobody knows who holds
 which tier, idle seats stay paid for, and direct grants bypass governance. This plugin turns access into a
 Backstage self-service: request, approve, swap a seat, see your team's seats and their cost, and let scheduled jobs
 reclaim idle seats and flag drift, all through managed Google Groups and a **read-only** Looker API user. Writes
-start in **shadow mode**. Status: **pre-alpha, scaffold only** (see [Progress](#progress)). Part of the
+start in **shadow mode**. Status: **pre-alpha, backend only** (see [Progress](#progress)). Part of the
 [GCP plugin suite for Backstage](https://github.com/gcp-backstage-plugins).
 
 ## What it changes, concretely
@@ -46,11 +46,45 @@ start in **shadow mode**. Status: **pre-alpha, scaffold only** (see [Progress](#
 
 ## How it works
 
-![Planned architecture (nothing shipped yet): users reach the frontend plugin and the Scaffolder module, both calling the backend REST API v1, which stores state in PostgreSQL 16 and runs scheduled sync and activity jobs; pure engines in the common package decide policy, queue, inactivity, drift and cost; the gcp-core service writes Cloud Identity group memberships in shadow mode first; a read-only Looker API user reads users, groups, roles and system activity; managed groups hold roles/looker.instanceUser and are mirrored into Looker at sign-in](docs/diagrams/architecture.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/functional-dark.svg">
+  <img src="docs/diagrams/functional.svg" width="100%" alt="How a seat request reaches Looker: the REST API, the account and group checks, then the approval policy; an approver when one is needed; seat caps with a waitlist when full; a write boundary that writes nothing in shadow mode and otherwise adds the member to the managed Google Group, which gives access to Looker">
+</picture>
 
-<!-- Source: docs/diagrams/architecture.json → `python3 .harness/scripts/diagrams-render.py` → .excalidraw (scene,
-     editable on excalidraw.com) and .svg. Commit the three files together. Banner and social preview:
-     docs/assets/*.html rendered to PNG with Playwright (1280×320 and 1280×640). -->
+The path of a request for a seat (grant). Pre-alpha: it goes through the REST API, there is no page yet.
+
+1. **REST API**: `POST /api/looker-core-admin/v1/requests` checks the Backstage sign-in, the permission and the payload.
+2. **Account and group checks**: allowed e-mail domain, account active in the directory, active managed group, not
+   already a member, no open request. A failed check refuses the call with an error code and creates no request.
+3. **Approval policy**: a pre-approved group whose tier needs no approval goes straight to the seat caps. Otherwise an
+   approver decides (a default approver, the group manager when the tier allows it, or an admin), never the requester
+   nor the target; a rejection carries a reason. A request nobody could approve is refused.
+4. **Seat caps**: with a free seat in the group and its tier, the request is approved; otherwise it joins a first-in,
+   first-out waitlist and is promoted when a seat frees.
+5. **Write boundary**: the account is checked again, then the write goes through `gcp-core` and its outcome is audited.
+   In shadow mode, the default, nothing is written and the request stays approved; `POST /v1/admin/sync` retries it.
+6. **Google Group**: with shadow mode off, the user becomes a member of the managed group. The group, not the user,
+   holds the IAM role that opens Looker (Google Cloud core), set by the [Terraform template](templates/terraform/main.tf).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-dark.svg">
+  <img src="docs/diagrams/architecture.svg" width="100%" alt="What the plugin is made of: four packages in plugins/, loaded by the adopter's Backstage app; the backend uses PostgreSQL and the sibling gcp-core, which reaches Cloud Identity; the frontend, the Scaffolder module and the Looker API client are not active yet; templates/ is copied by adopters and the GitHub workflows check the code">
+</picture>
+
+| Part | Role today |
+|---|---|
+| `looker-core-admin-backend` | `src/service/`: REST API, access service, membership writer. `src/database/`: migrations, store and audit log on PostgreSQL. `src/looker/`: read-only Looker API client and simulator, **not connected yet** |
+| `looker-core-admin-common` | Configuration reader, API contracts, permissions and pure engines, imported by the backend and the frontend |
+| `looker-core-admin` | Frontend plugin: registered, **no page yet** |
+| `scaffolder-backend-module-looker-core-admin` | Scaffolder module: registered, **no action yet** |
+| `templates/` | Adopter kit, copied and adapted in the adopter's repositories: configuration, wiring, Terraform IAM, CI jobs, Scaffolder templates |
+| `.github/workflows/` | `ci.yml` checks the docs, types, lint, tests and build; `harness.yml` calls the Belayline workflows |
+| Backstage app (outside) | Loads the packages; provides sign-in, permissions, the catalog and the Scaffolder |
+| gcp-core (sibling repository) | User identity, directory, Google Groups client and shadow writes |
+| Cloud Identity (outside) | Holds the managed groups; the client that changes them is **simulated by default** (`providers.cloudIdentity.mode`) |
+
+Diagram sources and how to regenerate them: [docs/diagrams/README.md](docs/diagrams/README.md). Banner and social
+preview: `docs/assets/*.html`, rendered to PNG with Playwright.
 
 ## Progress
 
