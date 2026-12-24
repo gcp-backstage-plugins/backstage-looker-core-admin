@@ -10,7 +10,8 @@
   "files": [
     "dist",
     "config.d.ts",
-    "migrations"
+    "migrations",
+    "NOTICE"
   ],
   "repository": {
     "type": "git",
@@ -18,7 +19,9 @@
     "directory": "plugins/looker-core-admin-backend"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "main": "dist/index.cjs.js",
+    "types": "dist/index.d.ts"
   },
   "backstage": {
     "role": "backend-plugin",
@@ -34,14 +37,16 @@
     "build": "backstage-cli package build",
     "lint": "backstage-cli package lint",
     "test": "backstage-cli package test",
-    "clean": "backstage-cli package clean"
+    "clean": "backstage-cli package clean",
+    "prepack": "node ../../scripts/prepack-git.cjs",
+    "postpack": "backstage-cli package postpack"
   },
   "dependencies": {
     "@backstage/backend-plugin-api": "^1.12.0",
     "@backstage/plugin-catalog-node": "^3.0.0",
     "@backstage/plugin-permission-common": "^0.9.13",
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=4be78d5482e9d2a5581987c169142bd70a92b006",
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=1c2392f817414ce90439ce665e1d963b814e9332",
+    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=1c2392f817414ce90439ce665e1d963b814e9332",
     "@gcp-backstage/backstage-plugin-looker-core-admin-common": "workspace:^",
     "express": "^4.22.1",
     "knex": "^3.1.0",

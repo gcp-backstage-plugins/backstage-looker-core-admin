@@ -12,7 +12,9 @@
     "directory": "plugins/scaffolder-backend-module-looker-core-admin"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "main": "dist/index.cjs.js",
+    "types": "dist/index.d.ts"
   },
   "backstage": {
     "role": "backend-plugin-module",
@@ -23,7 +25,9 @@
     "build": "backstage-cli package build",
     "lint": "backstage-cli package lint",
     "test": "backstage-cli package test",
-    "clean": "backstage-cli package clean"
+    "clean": "backstage-cli package clean",
+    "prepack": "node ../../scripts/prepack-git.cjs",
+    "postpack": "backstage-cli package postpack"
   },
   "dependencies": {
     "@backstage/backend-plugin-api": "^1.12.0",
@@ -34,5 +38,9 @@
     "@backstage/backend-test-utils": "^1.12.0",
     "@backstage/cli": "^0.36.8",
     "@backstage/plugin-scaffolder-node-test-utils": "^0.3.17"
-  }
+  },
+  "files": [
+    "dist",
+    "NOTICE"
+  ]
 }
