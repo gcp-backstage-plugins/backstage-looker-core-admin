@@ -939,6 +939,90 @@ describe.each(databases.eachSupportedId())(
       });
     });
 
+    describe('a removal still pending on an account (#41)', () => {
+      const VIEWERS = 'looker-alpha-viewers@example.com';
+      /** An undo of user-001 is pending: the add landed, the request was closed, the removal failed once. */
+      async function pendingUndo() {
+        const h = await setup();
+        const add = h.groups.addMember.bind(h.groups);
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockImplementationOnce(async (group, member) => {
+            await add(group, member);
+            throw new Error('timeout');
+          });
+        const first = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        jest
+          .spyOn(h.groups, 'removeMember')
+          .mockRejectedValueOnce(new Error('upstream down'));
+        await h.service.cancel(first.id, 'admin@example.com', 'No', {
+          isAdmin: true,
+        });
+        return h;
+      }
+
+      it('refuses a new grant until the removal is written, so no grant is undone', async () => {
+        const h = await pendingUndo();
+        const again = () =>
+          h.service.createRequest(
+            'user-001@example.com',
+            grant('user-001@example.com'),
+          );
+        await expect(again()).rejects.toMatchObject({
+          code: 'REMOVAL_PENDING',
+          status: 409,
+        });
+        await h.service.retryApproved();
+        expect((await again()).status).toBe('provisioned');
+        await h.service.retryApproved();
+        expect(h.members(VIEWERS)).toEqual(['user-001@example.com']);
+        expect(
+          await h.store.getSeat(VIEW, 'user-001@example.com'),
+        ).toBeDefined();
+      });
+
+      it('refuses the approval of a grant filed for that account too', async () => {
+        const h = await pendingUndo();
+        const filed = await h.service.createRequest(
+          'user-009@example.com',
+          grant('user-001@example.com'),
+        );
+        await expect(
+          h.service.approve(
+            filed.id,
+            'manager@example.com',
+            {},
+            { isAdmin: false },
+          ),
+        ).rejects.toMatchObject({ code: 'REMOVAL_PENDING' });
+      });
+
+      it('closes the removal as superseded, audited, when the account holds a seat', async () => {
+        const h = await pendingUndo();
+        // Seated by another way (a sync) while the removal waited.
+        await h.store.insertMembership({
+          userEmail: 'user-001@example.com',
+          groupId: VIEW,
+          source: 'sync',
+          provisionedAt: '2026-01-10T00:00:00.000Z',
+          status: 'active',
+        });
+        await h.service.retryApproved();
+        expect(h.members(VIEWERS)).toEqual(['user-001@example.com']);
+        expect(await h.store.listRequests({ statuses: ['approved'] })).toEqual(
+          [],
+        );
+        expect(await h.requestAudit()).toContainEqual([
+          'looker.request.reject',
+          'user-001@example.com',
+          'rejected',
+        ]);
+      });
+    });
+
     it('keeps retrying the other requests when one fails', async () => {
       const h = await setup({ shadowMode: true });
       const a = await h.service.createRequest(

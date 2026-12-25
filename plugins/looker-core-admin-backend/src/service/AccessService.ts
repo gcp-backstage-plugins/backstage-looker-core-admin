@@ -84,7 +84,7 @@ type Locked = { tx: LookerStore; group: ManagedGroup; tier?: TierPolicy };
 
 const DAY_MS = 86_400_000;
 
-/** Outcome of the locked step before an `add`: already closed, or to be written (or already seated). */
+/** Outcome of the locked step before a write: already closed, or to be written (or already seated). */
 type BeforeAdd = {
   done?: StoredRequest;
   undo?: StoredRequest;
@@ -165,6 +165,10 @@ export class AccessService {
         requesterMayActForOthers: isManager || ctx.isAdmin,
       });
       if (decision.outcome === 'refuse') throw new AccessError(decision.reason);
+      // Anybody else's request goes to the approvers, who meet the same check.
+      if (group && (target === actor || isManager || ctx.isAdmin)) {
+        await this.refuseWhileRemovalPending(tx, group.id, target);
+      }
       const at = this.iso();
       let status: StoredRequest['status'] = 'pending_approval';
       if (decision.outcome === 'provision') status = 'approved';
@@ -198,7 +202,8 @@ export class AccessService {
   ): Promise<StoredRequest> {
     const actor = normalizeEmail(actorEmail);
     const { decided, promoted } = await this.o.store.transaction(async tx => {
-      const { group, tier } = await this.decidable(tx, id, actor, ctx);
+      const { request, group, tier } = await this.decidable(tx, id, actor, ctx);
+      await this.refuseWhileRemovalPending(tx, group.id, request.targetEmail);
       const promotedFirst = await this.promoteInTx(tx, tier, 'system:queue');
       const state = await this.seatState(tx, tier);
       const free = seatAvailability(state, group.id).available;
@@ -615,11 +620,18 @@ export class AccessService {
     request: StoredRequest,
     actor: string,
   ): Promise<StoredRequest> {
-    const check = await this.locked(request.groupId, async ({ tx }) => {
-      const r = await tx.getRequest(request.id);
-      if (r?.status !== 'approved') return { done: r ?? request };
-      return { write: r };
-    });
+    const check = await this.locked<BeforeAdd>(
+      request.groupId,
+      async ({ tx }) => {
+        const r = await tx.getRequest(request.id);
+        if (r?.status !== 'approved') return { done: r ?? request };
+        // A removal that takes an add back never removes somebody who holds a seat by now (#41).
+        if (r.undoes && (await tx.getSeat(r.groupId, r.targetEmail))) {
+          return this.rejectBySystem(tx, r, 'SUPERSEDED', actor);
+        }
+        return { write: r };
+      },
+    );
     if (!check.write) return check.done!;
     const removed = await this.write(
       'remove',
@@ -818,6 +830,28 @@ export class AccessService {
       reason,
     );
     return { done: rejected, undo: await this.takeBack(tx, rejected, actor) };
+  }
+
+  /**
+   * While an add is being taken back, the account gets no new grant: the removal, once written, would take the new
+   * membership with it (#41).
+   */
+  private async refuseWhileRemovalPending(
+    tx: LookerStore,
+    groupId: string,
+    targetEmail: string,
+  ) {
+    const pending = await tx.listRequests({
+      statuses: ['approved'],
+      groupIds: [groupId],
+      targetEmail,
+    });
+    if (pending.some(r => r.undoes)) {
+      throw new AccessError(
+        'REMOVAL_PENDING',
+        'A removal of this account from the group is still to be written; try again later',
+      );
+    }
   }
 
   /** Recorded before the add is sent: from here on, closing the request takes the membership back (#40). */
