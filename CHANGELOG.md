@@ -43,23 +43,33 @@ the date they reached `master` (UTC). Pending entries are in [changelog.d/](chan
 
 ### To do when you upgrade
 
-- Back the database up first: three additive migrations run at start, and a version older than the database answers
-  `503` on health and on every write (#78, #86).
+- Before you upgrade, list the approved `revoke` requests whose justification starts with `Undo of replacement`:
+  `GET /api/looker-core-admin/v1/requests?scope=all&status=approved` (`looker.request.read` and `looker.admin.read`),
+  the items whose `requestType` is `revoke`, or in the database of the plugin:
+
+  ```sql
+  SELECT target_email, group_id, justification FROM looker_access_requests
+  WHERE request_type = 'revoke' AND status = 'approved' AND justification LIKE 'Undo of replacement %';
+  ```
+
+  They are still written after the upgrade: check those members and add back by hand anyone who should stay (#78,
+  #86).
+- An add tried before the upgrade was not recorded: it is taken back only if the plugin tries it again and first sees
+  the account absent (#78, #86).
+- Back the database up first: three additive migrations run at start. A version older than the database answers `503`
+  on health and on every write; reads still answer `200` (#78, #86).
 - Give the backend service account the right to list the members of each managed group (the group role `MANAGER`
   covers it, [IAM](docs/iam-permissions.md)). Without it, adds still work and nothing is ever taken back (#86).
 - `approvedGrantMaxAge` is 7 days by default, counted from the last confirmation or else from the approval: an older
-  approved grant that the directory answers for without confirming is rejected at the first sync run. Set `0` to keep approved
-  grants waiting (#78).
+  approved grant that the directory answers for without confirming is rejected at the first sync run. Set `0` to keep
+  approved grants waiting (#78).
 - Check who holds `looker.admin.manage`: it now also cancels approved requests (#78).
-- Once, compare the members of your managed groups with the seats: an add tried before the upgrade was not recorded,
-  nothing is taken back for requests made before it, and a removal still pending to undo one of them is closed as
-  `MEMBER_KEPT` (#78, #86).
 - Know how to end a removal that keeps failing
   ([A removal that keeps failing](HOW_TO_INTEGRATE.md#a-removal-that-keeps-failing)) (#84).
 - API clients: a request for somebody else, from a caller who is neither their group manager nor an administrator,
   answers `201` `pending_approval`; `POST /v1/requests/{id}/approve` may answer `409 TARGET_INACTIVE`,
-  `409 ALREADY_MEMBER`, `409 DUPLICATE_REQUEST` or `503 UPSTREAM_UNAVAILABLE` and the request stays pending; `reason`
-  may be `CLOSED_BY_SYSTEM` (#80).
+  `409 ALREADY_MEMBER`, `409 DUPLICATE_REQUEST`, `409 REMOVAL_PENDING` or `503 UPSTREAM_UNAVAILABLE`
+  and the request stays pending; `reason` may be `CLOSED_BY_SYSTEM` (#80).
 - Move the `gcp-core` lines of your `resolutions` with the plugin's (#74).
 
 ## 2026-12-24

@@ -86,8 +86,10 @@ instances (drift, reclamation) and the notices.
 The path of a request for a seat (grant). Pre-alpha: it goes through the REST API, there is no page yet.
 
 1. **REST API**: `POST /api/looker-core-admin/v1/requests` checks the Backstage sign-in, the permission and the payload.
-2. **Account and group checks**: allowed e-mail domain, account active in the directory, active managed group, not
-   already a member, no open request. A failed check refuses the call with an error code and creates no request.
+2. **Account and group checks**: allowed e-mail domain and active managed group; then, for yourself, or when the
+   group manager or an admin files it, account active in the directory, not already a member, no open request. A
+   failed check refuses the call with an error code and creates no request. A request for somebody else filed by
+   anyone else has its account checked when it is approved.
 3. **Approval policy**: a pre-approved group whose tier needs no approval goes straight to the seat caps. Otherwise an
    approver decides (a default approver, the group manager when the tier allows it, or an admin), never the requester
    nor the target; a rejection carries a reason. A request nobody could approve is refused.
@@ -125,7 +127,7 @@ preview: `docs/assets/*.html`, rendered to PNG with Playwright.
 | Lot | State | Done | Issue / PR |
 |---|---|---|---|
 | LOT-001 — M1 Contracts and pure engines | 🟢 shipped | 11/11 | [#1](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/1) · [#37](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/37) |
-| LOT-002 — M2 Backend core and simulators | 🔵 in progress | 6/8 | [#2](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/2) |
+| LOT-002 — M2 Backend core and simulators | 🔵 in progress | 7/8 | [#2](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/2) |
 | LOT-003 — M3 Lifecycle jobs and Scaffolder | 🔴 blocked | 0/4 | [#3](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/3) |
 | LOT-004 — M4 Frontend, catalog and release kit | 🔴 blocked ⚠ #28: 2 status labels | 1/7 | [#4](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/4) |
 <!-- harness:end progress -->
