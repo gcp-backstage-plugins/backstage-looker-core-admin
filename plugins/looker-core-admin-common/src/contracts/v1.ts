@@ -165,6 +165,11 @@ export const auditQuerySchema = z.strictObject({
 /** @public */
 export type AuditQuery = z.infer<typeof auditQuerySchema>;
 
+/** Query of `GET /v1/drift`. @public */
+export const driftQuerySchema = z.strictObject({
+  env: nonBlank(64).optional(),
+});
+
 /** Query of `GET /v1/reporting/export.csv` (SUITE.md §5 CSV: `;` or `,`). @public */
 export const exportQuerySchema = z.strictObject({
   delimiter: z.enum([';', ',']).optional(),
@@ -176,7 +181,8 @@ export type ExportQuery = z.infer<typeof exportQuerySchema>;
 export const accessRequestSchema = z.looseObject({
   id: z.string(),
   requestType: z.string(),
-  requesterEmail: email,
+  // A removal a job files is requested by `system:<job>`, not by a person.
+  requesterEmail: z.union([email, z.string().regex(/^system:[a-z0-9-]+$/)]),
   targetEmail: email,
   groupId: z.string(),
   justification: z.string().optional(),

@@ -3,11 +3,13 @@ import {
   shadowWrite,
   type AuditLog,
   type CloudIdentityGroupsClient,
+  type TelemetryRecorder,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   normalizeEmail,
   type ManagedGroup,
 } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
+import { callOrigin } from './callOrigin';
 
 /**
  * The group is not an entry of the managed registry (or, to add, not an active one): the write never reaches Cloud
@@ -50,6 +52,8 @@ export function createMembershipWriter(options: {
   logger: LoggerService;
   shadowModeFor: (env: string) => boolean;
   getGroup: (id: string) => Promise<ManagedGroup | undefined>;
+  /** Records each call really sent; absent when the groups client is simulated. */
+  telemetry?: TelemetryRecorder;
 }): MembershipWriter {
   const write = async (kind: 'add' | 'remove', op: MembershipOperation) => {
     const group = await options.getGroup(op.groupId);
@@ -74,10 +78,22 @@ export function createMembershipWriter(options: {
         groupEmail: group.groupEmail,
         env: group.env,
       },
-      write: () =>
-        kind === 'add'
-          ? options.groupsClient.addMember(group.groupEmail, member)
-          : options.groupsClient.removeMember(group.groupEmail, member),
+      write: () => {
+        const send = () =>
+          kind === 'add'
+            ? options.groupsClient.addMember(group.groupEmail, member)
+            : options.groupsClient.removeMember(group.groupEmail, member);
+        return options.telemetry
+          ? options.telemetry.track(
+              {
+                target: 'cloudidentity',
+                operation: `memberships.${kind}`,
+                origin: callOrigin(),
+              },
+              send,
+            )
+          : send();
+      },
     });
     return { executed: result.executed };
   };

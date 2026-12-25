@@ -22,6 +22,7 @@ import {
   auditQuerySchema,
   cancelRequestBodySchema,
   createRequestBodySchemaWith,
+  driftQuerySchema,
   errorBody,
   exportQuerySchema,
   listGroupsQuerySchema,
@@ -55,6 +56,7 @@ import {
   type StoredRequest,
 } from '../database/LookerStore';
 import { AccessError, type AccessService } from './AccessService';
+import { asJob } from './callOrigin';
 
 /** Liveness of the plugin: `degraded` when its database could not be migrated (writes are refused). @public */
 export type HealthStatus = 'ok' | 'degraded';
@@ -97,9 +99,6 @@ const ACCOUNT_REASONS = new Set([
   'SUPERSEDED',
 ]);
 const idSchema = z.uuid();
-const driftQuerySchema = z.strictObject({
-  env: z.string().trim().min(1).max(64).optional(),
-});
 
 /** Column order of the CSV export, also used when there is no seat (header line only). */
 const emptyCsvRow = {
@@ -457,7 +456,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       writable();
       const jobRunId = await o.store.startJobRun(SYNC_JOB, 'manual', email);
       // Runs in the background ("Run now"); its outcome is in the job run.
-      void runSync(o, jobRunId);
+      void asJob(() => runSync(o, jobRunId));
       res.status(202).json({ jobRunId });
     }),
   );
