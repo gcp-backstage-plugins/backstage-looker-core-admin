@@ -690,6 +690,30 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     );
   });
 
+  it('keeps the internal fields of a request out of the answers', async () => {
+    const { app, store } = await setup();
+    const at = new Date().toISOString();
+    await store.insertRequest({
+      requestType: 'revoke',
+      requesterEmail: 'user-001@example.com',
+      targetEmail: 'user-001@example.com',
+      groupId: VIEW,
+      status: 'approved',
+      createdAt: at,
+      confirmedAt: at,
+      addAttemptedAt: at,
+      undoes: '00000000-0000-4000-8000-000000000000',
+    });
+    const res = await request(app)
+      .get('/api/looker-core-admin/v1/me')
+      .set(as('user-001'));
+    expect(res.body.requests).toHaveLength(1);
+    const served = Object.keys(res.body.requests[0]);
+    expect(served).not.toContain('confirmedAt');
+    expect(served).not.toContain('addAttemptedAt');
+    expect(served).not.toContain('undoes');
+  });
+
   it('replaces a user through POST /replacements', async () => {
     const h = await setup();
     await request(h.app)

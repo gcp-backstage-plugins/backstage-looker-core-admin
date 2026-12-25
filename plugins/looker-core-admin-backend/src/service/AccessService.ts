@@ -311,6 +311,13 @@ export class AccessService {
         if (r.status !== 'approved') {
           throw new AccessError('NOT_APPROVED', `The request is ${r.status}`);
         }
+        // A removal may already have been written: closing it would keep a seat nobody is a member for.
+        if (r.requestType === 'revoke') {
+          throw new AccessError(
+            'NOT_CANCELLABLE',
+            'A removal cannot be cancelled: it is retried until written',
+          );
+        }
         const cancelled = await tx.transitionRequest(id, ['approved'], {
           status: 'rejected',
           approverEmail: actor,
@@ -635,6 +642,7 @@ export class AccessService {
     if (added === 'skipped' && check.first) {
       await this.forgetAddAttempt(request.id);
     }
+    if (added === 'retry') return this.takeBackIfClosed(request, actor);
     if (added !== 'executed') return request;
     const { done, undo } = await this.locked(
       request.groupId,
@@ -751,6 +759,7 @@ export class AccessService {
       if (added === 'skipped' && check.first) {
         await this.forgetAddAttempt(request.id);
       }
+      if (added === 'retry') return this.takeBackIfClosed(request, actor);
       if (added !== 'executed') return request;
     }
     const { done, removal, undo } = await this.locked<{
@@ -914,17 +923,33 @@ export class AccessService {
     }
   }
 
+  /** An `add` that answered an error may have landed, and its request been closed meanwhile (#40). */
+  private async takeBackIfClosed(
+    request: StoredRequest,
+    actor: string,
+  ): Promise<StoredRequest> {
+    const { done, undo } = await this.locked(
+      request.groupId,
+      async ({ tx }) => {
+        const r = await tx.getRequest(request.id);
+        if (!r || r.status === 'approved') return { done: r ?? request };
+        return { done: r, undo: await this.takeBack(tx, r, actor) };
+      },
+    );
+    await this.completeUndo(done, undo, actor);
+    return done;
+  }
+
   /**
    * For a closed request whose add may have landed: the removal that takes it back, as a `revoke` request retried
-   * until written, unless the account holds a seat or a removal is already pending.
+   * until written, unless the account holds a seat or another approved request is about to give it one.
    */
   private async takeBack(
     tx: LookerStore,
     closed: StoredRequest,
     actor: string,
   ): Promise<StoredRequest | undefined> {
-    if (closed.requestType === 'revoke' || !closed.addAttemptedAt)
-      return undefined;
+    if (!closed.addAttemptedAt) return undefined;
     const { groupId, targetEmail } = closed;
     if (await tx.getSeat(groupId, targetEmail)) return undefined;
     const pending = await tx.listRequests({
@@ -932,7 +957,8 @@ export class AccessService {
       groupIds: [groupId],
       targetEmail,
     });
-    if (pending.some(p => p.requestType === 'revoke')) return undefined;
+    // A second removal beside a pending one is harmless; one already in flight may have left before the add landed.
+    if (pending.some(p => p.requestType !== 'revoke')) return undefined;
     return this.insertRevoke(tx, {
       actor,
       target: targetEmail,

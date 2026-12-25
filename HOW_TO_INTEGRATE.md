@@ -102,7 +102,7 @@ Status: **pre-alpha**. The packages are not published yet; phases 4 to 6 become 
   of being rejected as `TARGET_INACTIVE`.
 - An approved grant the directory answers for but never confirms is rejected as `TARGET_UNCONFIRMED` after
   `governance.approvedGrantMaxAge` days (default 7, `0` = never), and the head of the queue takes the seat. An
-  administrator can close any approved request with `POST /api/looker-core-admin/v1/requests/{id}/cancel` and a
+  administrator can close an approved grant or replacement with `POST /api/looker-core-admin/v1/requests/{id}/cancel` and a
   `reason`. A group dropped from the configuration still gets its pending removals.
 
 ## Phase 3. IAM and Looker API access

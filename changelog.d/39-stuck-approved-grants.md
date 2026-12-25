@@ -1,6 +1,6 @@
 ### Added
 
-- `POST /v1/requests/{id}/cancel` (`looker.admin.manage`, mandatory `reason`, audited) closes an approved request (#39).
+- `POST /v1/requests/{id}/cancel` (`looker.admin.manage`, mandatory `reason`, audited) closes an approved grant or replacement (#39).
 - `lookerCoreAdmin.governance.approvedGrantMaxAge`: days an approved grant may stay without the directory confirming
   its account before it is rejected as `TARGET_UNCONFIRMED` (#39).
 
