@@ -12,6 +12,8 @@ import {
   type LookerCoreAdminConfig,
 } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
 import express from 'express';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { Knex } from 'knex';
 import request from 'supertest';
 import { createLookerAuditLog } from '../database/auditLog';
@@ -193,7 +195,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       health: () => opts.health ?? 'ok',
     });
     const app = express().use('/api/looker-core-admin', router);
-    return { app, store, groups, permissions, knex };
+    return { app, router, store, groups, permissions, knex };
   }
 
   const grant = (groupId = VIEW, extra: Record<string, unknown> = {}) => ({
@@ -580,6 +582,27 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       403,
       'NOT_AN_APPROVER',
     ]);
+  });
+
+  it('describes every route it serves in openapi.json, and no other', async () => {
+    const { router } = await setup();
+    const served = router.stack
+      .filter((l: any) => l.route)
+      .flatMap((l: any) =>
+        Object.keys(l.route.methods).map(
+          m => `${m} ${l.route.path.replace(/:(\w+)/g, '{$1}')}`,
+        ),
+      );
+    const described = JSON.parse(
+      readFileSync(resolve(__dirname, '../../openapi.json'), 'utf8'),
+    );
+    expect(
+      Object.entries(described.paths)
+        .flatMap(([path, methods]) =>
+          Object.keys(methods as object).map(m => `${m} ${path}`),
+        )
+        .sort(),
+    ).toEqual(served.sort());
   });
 
   it('replaces a user through POST /replacements', async () => {

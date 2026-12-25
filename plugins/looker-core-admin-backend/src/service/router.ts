@@ -21,6 +21,7 @@ import {
   approveRequestBodySchema,
   auditQuerySchema,
   createRequestBodySchemaWith,
+  driftQuerySchema,
   errorBody,
   exportQuerySchema,
   listGroupsQuerySchema,
@@ -87,9 +88,6 @@ class HttpError extends Error {
 
 const SYNC_JOB = 'looker-sync';
 const idSchema = z.uuid();
-const driftQuerySchema = z.strictObject({
-  env: z.string().trim().min(1).max(64).optional(),
-});
 
 /** Column order of the CSV export, also used when there is no seat (header line only). */
 const emptyCsvRow = {

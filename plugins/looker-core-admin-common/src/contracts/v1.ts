@@ -158,6 +158,11 @@ export const auditQuerySchema = z.strictObject({
 /** @public */
 export type AuditQuery = z.infer<typeof auditQuerySchema>;
 
+/** Query of `GET /v1/drift`. @public */
+export const driftQuerySchema = z.strictObject({
+  env: nonBlank(64).optional(),
+});
+
 /** Query of `GET /v1/reporting/export.csv` (SUITE.md §5 CSV: `;` or `,`). @public */
 export const exportQuerySchema = z.strictObject({
   delimiter: z.enum([';', ',']).optional(),

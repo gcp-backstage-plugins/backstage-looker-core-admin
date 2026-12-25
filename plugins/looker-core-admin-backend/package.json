@@ -11,6 +11,7 @@
     "dist",
     "config.d.ts",
     "migrations",
+    "openapi.json",
     "NOTICE"
   ],
   "repository": {
