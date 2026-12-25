@@ -1403,6 +1403,28 @@ describe.each(databases.eachSupportedId())(
         expect(lookup).not.toHaveBeenCalled();
       });
 
+      it('records the approval of a request of one’s own during a directory outage', async () => {
+        const h = await setup();
+        const filed = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com', DEV),
+        );
+        h.activity['user-001@example.com'] = 'throw';
+        const r = await h.service.approve(
+          filed.id,
+          'approver@example.com',
+          {},
+          { isAdmin: false },
+        );
+        expect(r.status).toBe('approved');
+        expect(h.members('looker-alpha-developers@example.com')).toEqual([]);
+        h.activity['user-001@example.com'] = 'active';
+        await h.service.retryApproved();
+        expect((await h.store.getRequest(filed.id))!.status).toBe(
+          'provisioned',
+        );
+      });
+
       it('validates an administrator filing for somebody else like the group manager', async () => {
         const h = await setup({
           activity: { 'user-003@example.com': 'unknown' },
