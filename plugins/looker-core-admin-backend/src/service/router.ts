@@ -464,7 +464,12 @@ async function runSync(o: RouterOptions, jobRunId: string): Promise<void> {
 }
 
 /** The API shape of a request (`accessRequestSchema`): the stored fields plus `decidedBy` and `reason`. */
-function toDto({ confirmedAt: _internal, ...r }: StoredRequest) {
+function toDto({
+  confirmedAt: _confirmed,
+  addAttemptedAt: _attempted,
+  undoes: _undoes,
+  ...r
+}: StoredRequest) {
   return {
     ...r,
     decidedBy: r.approverEmail ?? null,

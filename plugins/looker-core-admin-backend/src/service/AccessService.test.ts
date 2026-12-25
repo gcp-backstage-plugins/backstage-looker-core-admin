@@ -828,6 +828,117 @@ describe.each(databases.eachSupportedId())(
       );
     });
 
+    describe('an add that may have landed is taken back (#40)', () => {
+      const VIEWERS = 'looker-alpha-viewers@example.com';
+      /** The next add reaches Cloud Identity, then answers an error. */
+      function landsThenFails(h: Awaited<ReturnType<typeof setup>>) {
+        const add = h.groups.addMember.bind(h.groups);
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockImplementationOnce(async (group, member) => {
+            await add(group, member);
+            throw new Error('timeout');
+          });
+      }
+      /** At rest: the members of the group are the users holding a seat. */
+      async function expectNoMemberWithoutSeat(
+        h: Awaited<ReturnType<typeof setup>>,
+      ) {
+        const seats = await h.store.listSeats({ groupId: VIEW });
+        expect(h.members(VIEWERS)).toEqual(seats.map(s => s.userEmail).sort());
+      }
+
+      it('when the outgoing user of the replacement left meanwhile', async () => {
+        const h = await setup();
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        await h.service.createRequest(
+          'user-003@example.com',
+          grant('user-003@example.com'),
+        );
+        landsThenFails(h);
+        const r = await h.service.replace(
+          'manager@example.com',
+          {
+            groupId: VIEW,
+            outgoingUserEmail: 'user-001@example.com',
+            incomingUserEmail: 'user-002@example.com',
+            reason: 'Team change',
+          },
+          { isAdmin: false },
+        );
+        expect(r.status).toBe('approved');
+        await h.service.createRequest('user-001@example.com', revoke());
+        await h.service.retryApproved();
+        expect((await h.store.getRequest(r.id))!.status).toBe('rejected');
+        expect(h.members(VIEWERS)).toEqual(['user-003@example.com']);
+        await expectNoMemberWithoutSeat(h);
+      });
+
+      it('when the account of a grant goes inactive before the retry', async () => {
+        const h = await setup();
+        landsThenFails(h);
+        const r = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        h.activity['user-001@example.com'] = 'inactive';
+        await h.service.retryApproved();
+        expect((await h.store.getRequest(r.id))!.status).toBe('rejected');
+        expect(h.members(VIEWERS)).toEqual([]);
+      });
+
+      it('when an administrator cancels the request, after or during the add', async () => {
+        const h = await setup();
+        const admin = { isAdmin: true };
+        landsThenFails(h);
+        const first = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        await h.service.cancel(first.id, 'admin@example.com', 'No', admin);
+        expect(h.members(VIEWERS)).toEqual([]);
+
+        const add = h.groups.addMember.bind(h.groups);
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockImplementationOnce(async (group, member) => {
+            const [pending] = await h.store.listRequests({
+              statuses: ['approved'],
+            });
+            await h.service.cancel(
+              pending.id,
+              'admin@example.com',
+              'No',
+              admin,
+            );
+            await add(group, member);
+          });
+        await h.service.createRequest(
+          'user-002@example.com',
+          grant('user-002@example.com'),
+        );
+        await h.service.retryApproved();
+        expect(h.members(VIEWERS)).toEqual([]);
+        await expectNoMemberWithoutSeat(h);
+      });
+
+      it('writes no removal for an add that shadow mode skipped', async () => {
+        const h = await setup({ shadowMode: true });
+        const r = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        h.activity['user-001@example.com'] = 'inactive';
+        await h.service.retryApproved();
+        expect(await h.store.listRequests({})).toEqual([
+          expect.objectContaining({ id: r.id, status: 'rejected' }),
+        ]);
+      });
+    });
+
     it('keeps retrying the other requests when one fails', async () => {
       const h = await setup({ shadowMode: true });
       const a = await h.service.createRequest(
