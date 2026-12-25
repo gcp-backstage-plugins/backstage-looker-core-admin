@@ -40,6 +40,14 @@ export interface StoredRequest {
   queuedAt?: string;
   decidedAt?: string;
   provisionedAt?: string;
+  /** Last time the directory confirmed the account of an approved grant (#39). */
+  confirmedAt?: string;
+  /** When a Cloud Identity add of this request was first tried: it may have landed (#40). */
+  addAttemptedAt?: string;
+  /** On a removal that takes such an add back: the request it undoes. */
+  undoes?: string;
+  /** Whether the account was in the group before the first add (#85); absent: not known. */
+  wasMember?: boolean;
 }
 
 /** @public */
@@ -54,10 +62,14 @@ export type RequestPatch = Partial<
     | 'decidedAt'
     | 'provisionedAt'
     | 'queuedAt'
+    | 'confirmedAt'
+    | 'wasMember'
   >
 > & {
   /** `null` clears the position (the request left the queue). */
   queuePosition?: number | null;
+  /** `null` forgets the attempt (the write was skipped). */
+  addAttemptedAt?: string | null;
 };
 
 /** A seat or a former seat (spec §5.1 `memberships`). @public */
@@ -177,13 +189,18 @@ function toRequest(r: any): StoredRequest {
       queuedAt: iso(r.queued_at),
       decidedAt: iso(r.decided_at),
       provisionedAt: iso(r.provisioned_at),
+      confirmedAt: iso(r.confirmed_at),
+      addAttemptedAt: iso(r.add_attempted_at),
+      undoes: opt(r.undoes),
+      wasMember: opt(r.was_member),
     }),
   );
 }
 
 const requestColumns = (
-  p: Partial<Omit<StoredRequest, 'queuePosition'>> & {
+  p: Partial<Omit<StoredRequest, 'queuePosition' | 'addAttemptedAt'>> & {
     queuePosition?: number | null;
+    addAttemptedAt?: string | null;
   },
 ) =>
   defined({
@@ -202,6 +219,10 @@ const requestColumns = (
     queued_at: p.queuedAt,
     decided_at: p.decidedAt,
     provisioned_at: p.provisionedAt,
+    confirmed_at: p.confirmedAt,
+    add_attempted_at: p.addAttemptedAt,
+    undoes: p.undoes,
+    was_member: p.wasMember,
   });
 
 function toMembership(r: any): StoredMembership {
@@ -370,10 +391,17 @@ export class LookerStore {
     return toRequest(row);
   }
 
+  /** Records what the group held before an add, whatever became of the request meanwhile. */
+  async recordMembershipBefore(id: string, wasMember: boolean): Promise<void> {
+    await this.db(T.requests).where({ id }).update({ was_member: wasMember });
+  }
+
   /** Requests by creation time, then id (the waitlist order itself is the engine's: queue entry time, #38). */
   async listRequests(filter: {
     statuses?: readonly RequestStatus[];
     groupIds?: readonly string[];
+    /** Environment of the request's group. */
+    env?: string;
     /** Requester or target. */
     involving?: string;
     targetEmail?: string;
@@ -384,6 +412,12 @@ export class LookerStore {
     ]);
     if (filter.statuses) q.whereIn('status', filter.statuses);
     if (filter.groupIds) q.whereIn('group_id', filter.groupIds);
+    if (filter.env) {
+      q.whereIn(
+        'group_id',
+        this.db(T.groups).select('id').where('env', filter.env),
+      );
+    }
     if (filter.targetEmail)
       q.where('target_email', normalizeEmail(filter.targetEmail));
     if (filter.involving) {

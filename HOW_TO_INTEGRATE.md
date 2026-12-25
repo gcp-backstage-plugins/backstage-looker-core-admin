@@ -55,6 +55,24 @@ Status: **pre-alpha**. The packages are not published yet; phases 4 to 6 become 
 
 - GitHub Actions or GitLab CI; whether Workload Identity Federation is set up for the deployer.
 
+#### Members who are already in a group
+
+You can start with groups that have members. The plugin holds no seat for them and removes none of them on its own:
+
+- Right before it adds an account, it asks whether the account is a direct member (gcp-core `lookupMember`). It only
+  takes a membership back (after an add that failed, was cancelled or rejected) when the answer was that the account is
+  absent. When the account was there, or it could not be told, it stays, and the audit log says so
+  (`looker.request.keep_member`, `details.membershipBefore` `member` or `unknown`).
+- It lists the group instead in two cases: your own Cloud Identity client has no `lookupMember`, or the look-up cannot
+  confirm an absence, which is what every non-member of a group over 1,000 members reads.
+- Give the service account the right to look up and list the members of each managed group
+  ([IAM](docs/iam-permissions.md)). Check on a real test group what Google answers for an account that is not a member
+  and for an alias: neither is documented.
+- A request made before this behaviour has no such record: nothing is taken back for it.
+- A member without a seat is counted by no cap. The drift engine reports it as `unseated_group_member`; the sync that
+  will raise the finding is not built yet, so compare each group with the seats yourself.
+- A request for such a member gives them a seat. From then on a revoke or a replacement removes them like anybody else.
+
 ## Phase 2. Configure
 
 - Copy the `lookerCoreAdmin` section of `templates/app-config.example.yaml` into your app-config, keep
@@ -100,6 +118,10 @@ Status: **pre-alpha**. The packages are not published yet; phases 4 to 6 become 
   gcp-core's `inactiveValues` (gcp-core `HOW_TO_INTEGRATE.md`): a status in neither list is `unknown`, never
   `inactive`, so a request for that account is refused as "directory unavailable" and an approved grant waits instead
   of being rejected as `TARGET_INACTIVE`.
+- An approved grant the directory answers for but never confirms is rejected as `TARGET_UNCONFIRMED` after
+  `governance.approvedGrantMaxAge` days (default 7, `0` = never), and the head of the queue takes the seat. An
+  administrator can close an approved grant or replacement with `POST /api/looker-core-admin/v1/requests/{id}/cancel` and a
+  `reason`. A group dropped from the configuration still gets its pending removals.
 
 ## Phase 3. IAM and Looker API access
 
@@ -111,6 +133,109 @@ Status: **pre-alpha**. The packages are not published yet; phases 4 to 6 become 
 ## Phase 4. Wire the packages
 
 Follow `templates/backend-wiring.ts` and `templates/frontend-wiring.tsx`.
+
+### Install from GitHub
+
+The packages are not on npm yet: your application takes them from this repository, pinned to a commit (SUITE.md §2,
+[how gcp-core does it](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/master/docs/adr/0004-distribution-as-git-dependency.md)).
+Yarn clones the repository, installs it and builds each package, once per commit.
+
+**Inputs**: an application on **Yarn 4** (what `@backstage/create-app` makes) and **Node `^24.15.0 || ^26.13.0`**;
+`git`, and access to `github.com` from the machines that install; `<sha>`, the full commit of this repository you
+install: the one of [README › Install](README.md#install), or the one of the pull request you were asked to try.
+
+**Before you install**, in the adopter's application:
+
+- **Backstage release.** `npx @backstage/create-app@0.9.5` (Backstage 1.58) makes an application that builds as it is.
+  On Backstage 1.57, new (`create-app@0.9.4`) or existing, add one line to the root `resolutions`:
+
+  ```json
+      "@backstage/cli": "0.37.0",
+  ```
+
+  Without it, `yarn build:all` or `yarn start` can stop, with or without this plugin, with `TypeError: Cannot read
+  properties of undefined (reading 'join')` at `cmd.path.join` in `CliInitializer`: the application resolved
+  `@backstage/cli-module-*` releases that the 0.36 CLI cannot load. Remove the line when you move to 1.58.
+- **`git`** is needed wherever `yarn install` runs, the image build included: in `packages/backend/Dockerfile` of a new
+  application, add `git ca-certificates` to the `apt-get install` line, else the image build stops (`spawn git ENOENT`).
+- **First install.** Yarn builds each package from its repository and prints nothing meanwhile: allow several minutes.
+- **PostgreSQL** as the database (a new 1.57 application comes with SQLite, which the plugin does not support; a new
+  1.58 one with `embedded-postgres`). In `app-config.yaml`, for your own server:
+
+  ```yaml
+  backend:
+    database:
+      client: pg
+      connection:
+        host: ${POSTGRES_HOST}
+        port: ${POSTGRES_PORT}
+        user: ${POSTGRES_USER}
+        password: ${POSTGRES_PASSWORD}
+  ```
+- **`ldapts` 9.3.11** (a dependency of gcp-core) was published on 2026-12-22. A Yarn that holds back young releases
+  (`npmMinimalAgeGate`; `create-app` sets `3d`) refuses it until that delay has passed (2026-12-25 with 3 days,
+  2026-12-29 with 7). Until then, add `'ldapts@9.3.11'` to `npmPreapprovedPackages` in `.yarnrc.yml`.
+
+1. In the **root** `package.json`, add these lines to `resolutions` (keep yours). The packages refer to each other by
+   version numbers that no registry has; without these lines `yarn install` fails on the first missing one. The
+   gcp-core commit must be the one of the root `package.json` of this repository at `<sha>`. With several plugins of
+   the suite whose commits pin different gcp-core commits, use the newest of those gcp-core commits on every gcp-core
+   line:
+
+```json
+  "resolutions": {
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=dd90eec3991badb85523fe5c75ecb231d6316e5f",
+    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=dd90eec3991badb85523fe5c75ecb231d6316e5f",
+    "@gcp-backstage/backstage-plugin-looker-core-admin": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin&commit=<sha>",
+    "@gcp-backstage/backstage-plugin-looker-core-admin-backend": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin-backend&commit=<sha>",
+    "@gcp-backstage/backstage-plugin-looker-core-admin-common": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin-common&commit=<sha>",
+    "@gcp-backstage/backstage-plugin-scaffolder-backend-module-looker-core-admin": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-scaffolder-backend-module-looker-core-admin&commit=<sha>"
+  }
+```
+
+2. In `packages/backend/package.json`, add to `dependencies`:
+
+```json
+    "@gcp-backstage/backstage-plugin-looker-core-admin-backend": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin-backend&commit=<sha>",
+    "@gcp-backstage/backstage-plugin-scaffolder-backend-module-looker-core-admin": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-scaffolder-backend-module-looker-core-admin&commit=<sha>"
+```
+
+3. In `packages/app/package.json`, add to `dependencies`:
+
+```json
+    "@gcp-backstage/backstage-plugin-looker-core-admin": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin&commit=<sha>"
+```
+
+4. Wire the backend, in `packages/backend/src/index.ts` (a dependency alone loads nothing there):
+
+   ```ts
+   backend.add(import('@gcp-backstage/backstage-plugin-looker-core-admin-backend'));
+   backend.add(import('@gcp-backstage/backstage-plugin-scaffolder-backend-module-looker-core-admin'));
+   ```
+
+   The frontend needs no code when `app.packages` is `all`, else see
+   [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx).
+5. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit the `package.json` files
+   and `yarn.lock`; a CI that runs `yarn install --immutable` then installs the same commit.
+
+**To move to a newer commit**: replace `<sha>` in every line above, copy the gcp-core lines of this repository's root
+`package.json` at the new commit, run `yarn install`; database migrations run when the backend starts. Read
+_To do when you upgrade_ in [CHANGELOG.md](CHANGELOG.md) for every date you pass.
+
+| What you see | What to do |
+| --- | --- |
+| `yarn install`: a `@gcp-backstage/…` package is not found on the registry (`404`) | A line of step 1 is missing: add the one for the package the message names |
+| `yarn install`: `Packing … failed`, and in the log file Yarn names, `Node … does not satisfy …` | Install and build with a Node of the range above |
+| `yarn install`: `Packing … failed`, and in that log, `prepack-git: the build of … failed` | The errors are above that line; check the commit you pinned passed CI |
+
+**To try it without cloud access**: configure PostgreSQL (above) and leave the `lookerCoreAdmin`
+section out: the backend warns that the plugin is not configured and `GET /api/looker-core-admin/v1/health` answers
+`200`. Do not paste `templates/app-config.example.yaml` with its `<…>` placeholders still in it: an invalid section
+stops the whole backend. There is no page and no Scaffolder action yet (they arrive with later lots, `docs/LOTS.md`):
+the two packages load and serve nothing more.
+
+**Outputs**: `yarn.lock` pins the commit. **Stop and ask the operator if**: the build machines cannot reach
+`github.com`, or company policy forbids dependencies built at install time.
 
 ## Phase 5. Register the Scaffolder templates
 
@@ -129,6 +254,24 @@ Register `templates/scaffolder/*/template.yaml` as catalog locations, and set `s
   permission policy, then call `GET /api/looker-core-admin/v1/me` signed in: it returns your e-mail.
 - In shadow mode, compare the seat counts, drift findings and idle lists with Looker's Users page; only then set
   `shadowMode: false` (and `gcpCore.shadowMode: false`, Phase 2).
+
+### A removal that keeps failing
+
+A removal (a `revoke` request) that Cloud Identity does not accept stays `approved` and is tried again at each sync run
+(`POST /api/looker-core-admin/v1/admin/sync`; no schedule runs it yet). It cannot be cancelled. To see them:
+
+- `GET /api/looker-core-admin/v1/requests?scope=all&status=approved` (`looker.request.read` and `looker.admin.read`):
+  the items whose `requestType` is `revoke`;
+- `GET /api/looker-core-admin/v1/audit?action=looker.membership.remove` (`looker.admin.read`): each attempt, with
+  `details.outcome` `failed` or `shadow_skip` and `details.requestId`.
+
+To end one, remove the member from the Google group by hand, then run the sync: gcp-core's client looks the membership
+up first and counts an absent one as removed. That needs the service account to be able to look it up: if the failure
+is a missing right, restore the right. A removal marked `shadow_skip` is not sent at all: it waits for shadow mode to be
+off for its environment, and an environment taken out of the configuration counts as shadow mode, so put its entry back.
+
+Until it is written, an ordinary removal keeps the seat counted. The take-back of an add holds no seat: the account
+gets no new grant on that group meanwhile (`409 REMOVAL_PENDING`). Other accounts are not affected.
 
 ## Phase 7. Report upstream
 

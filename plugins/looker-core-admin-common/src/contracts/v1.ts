@@ -84,6 +84,13 @@ export const rejectRequestBodySchema = z.strictObject({
 /** @public */
 export type RejectRequestBody = z.infer<typeof rejectRequestBodySchema>;
 
+/** Body of `POST /v1/requests/{id}/cancel`: a reason is required. @public */
+export const cancelRequestBodySchema = z.strictObject({
+  reason: nonBlank(2000),
+});
+/** @public */
+export type CancelRequestBody = z.infer<typeof cancelRequestBodySchema>;
+
 /** Body of `POST /v1/replacements` (spec §4.1 `looker-core:access:replace-user`, §5.2). @public */
 export const replacementBodySchema = z
   .strictObject({
@@ -132,6 +139,8 @@ void allRequestStatusesListed;
 export const listRequestsQuerySchema = z.strictObject({
   scope: z.enum(['mine', 'managed', 'all']).optional(),
   status: z.enum(knownRequestStatuses).optional(),
+  /** Environment of the request's group; an unknown id matches nothing. */
+  env: nonBlank(64).optional(),
 });
 /** @public */
 export type ListRequestsQuery = z.infer<typeof listRequestsQuerySchema>;
@@ -142,9 +151,12 @@ const isoDate = z.iso.datetime({
 });
 const pageInt = (max: number) => z.coerce.number().int().min(0).max(max);
 
+/** The actor of what a job does. */
+const systemActor = z.string().regex(/^system:[a-z0-9-]+$/);
+
 /** Query of `GET /v1/audit` (spec §4.4: actor, target, action, group, date range; paginated). @public */
 export const auditQuerySchema = z.strictObject({
-  actor: email.optional(),
+  actor: z.union([email, systemActor]).optional(),
   target: email.optional(),
   action: nonBlank(128).optional(),
   groupId: nonBlank(400).optional(),
@@ -155,6 +167,11 @@ export const auditQuerySchema = z.strictObject({
 });
 /** @public */
 export type AuditQuery = z.infer<typeof auditQuerySchema>;
+
+/** Query of `GET /v1/drift`. @public */
+export const driftQuerySchema = z.strictObject({
+  env: nonBlank(64).optional(),
+});
 
 /** Query of `GET /v1/reporting/export.csv` (SUITE.md §5 CSV: `;` or `,`). @public */
 export const exportQuerySchema = z.strictObject({
@@ -167,7 +184,8 @@ export type ExportQuery = z.infer<typeof exportQuerySchema>;
 export const accessRequestSchema = z.looseObject({
   id: z.string(),
   requestType: z.string(),
-  requesterEmail: email,
+  // A removal a job files is requested by `system:<job>`, not by a person.
+  requesterEmail: z.union([email, systemActor]),
   targetEmail: email,
   groupId: z.string(),
   justification: z.string().optional(),
@@ -251,6 +269,8 @@ export const reportingSummaryResponseSchema = z.looseObject({
   ),
   byDomain: z.array(seatRowSchema),
   byCostCenter: z.array(seatRowSchema),
+  // Absent from the answer of a server older than this field.
+  byEnvironment: z.array(seatRowSchema).optional(),
   totals: seatRowSchema,
 });
 

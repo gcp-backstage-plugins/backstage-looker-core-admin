@@ -24,16 +24,51 @@
 </p>
 
 > [!IMPORTANT]
-> Pre-alpha: the backend REST API works, there is no page, job or Scaffolder action yet. See [Progress](#progress).
+> Pre-alpha: the backend REST API works. **Not built yet**: no job reads your Looker instances (no drift report, no
+> departures, no inactivity reclamation: [#20](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/20),
+> [#21](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/21)), no notification is sent, and
+> there is no page or Scaffolder action. See [Progress](#progress).
 
 **TL;DR**: Looker (Google Cloud core) seats are expensive and handed out through tickets; nobody knows who holds
 which tier, idle seats stay paid for, and direct grants bypass governance. This plugin turns access into a
-Backstage self-service: request, approve, swap a seat, see your team's seats and their cost, and let scheduled jobs
-reclaim idle seats and flag drift, all through managed Google Groups and a **read-only** Looker API user. Writes
+Backstage self-service: request, approve, swap a seat, see your team's seats and their cost, and, once its jobs are
+built, reclaim idle seats and flag drift, all through managed Google Groups and a **read-only** Looker API user. Writes
 start in **shadow mode**. Status: **pre-alpha, backend only** (see [Progress](#progress)). Part of the
 [GCP plugin suite for Backstage](https://github.com/gcp-backstage-plugins).
 
+## Install
+
+**Needs** Backstage 1.58 (1.57 with one more line), PostgreSQL, Yarn 4 and Node `^24.15.0 || ^26.13.0`. The packages
+come from GitHub (nothing is on npm yet), pinned to this commit, the one recommended today:
+
+```text
+c2c5829c428a22cd9897a4a33234a96141fa3b48
+```
+
+It is the `<sha>` of [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github); the whole playbook is
+[HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md). The plugin starts in **shadow mode**: it changes nothing in Google Groups until you
+switch it off.
+
+The suite plugins and gcp-core move together: GCA license manager, Looker core admin and API allowlist at their
+recommended commits pin gcp-core `dd90eec`, and an application holds one gcp-core.
+
+## What's new
+
+- **2026-12-25**: before an add, the account is looked up in the group, not compared with a list of addresses; keep the
+  rights to look up and to list ([#88](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/88)).
+- **2026-12-25**: a member who was in a group before their request stays: read what to do before you upgrade
+  ([#86](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/86)).
+- **2026-12-25**: an approved request can be cancelled, and no longer waits for ever for an unconfirmed account
+  (`approvedGrantMaxAge`, 7 days by default) ([#78](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/78)).
+- **2026-12-25**: a request is validated in the same order for everybody: check your API clients ([#80](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/80)).
+- **2026-12-25**: call telemetry and an OpenAPI description of the REST API ([#79](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/79)).
+
+All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
+
 ## What it changes, concretely
+
+This table is the goal. Not built yet: the Scaffolder templates' actions, the dashboard, anything that reads your Looker
+instances (drift, reclamation) and the notices.
 
 | Without it | With it |
 |---|---|
@@ -54,8 +89,10 @@ start in **shadow mode**. Status: **pre-alpha, backend only** (see [Progress](#p
 The path of a request for a seat (grant). Pre-alpha: it goes through the REST API, there is no page yet.
 
 1. **REST API**: `POST /api/looker-core-admin/v1/requests` checks the Backstage sign-in, the permission and the payload.
-2. **Account and group checks**: allowed e-mail domain, account active in the directory, active managed group, not
-   already a member, no open request. A failed check refuses the call with an error code and creates no request.
+2. **Account and group checks**: allowed e-mail domain and active managed group; then, for yourself, or when the
+   group manager or an admin files it, account active in the directory, not already a member, no open request. A
+   failed check refuses the call with an error code and creates no request. A request for somebody else filed by
+   anyone else has its account checked when it is approved.
 3. **Approval policy**: a pre-approved group whose tier needs no approval goes straight to the seat caps. Otherwise an
    approver decides (a default approver, the group manager when the tier allows it, or an admin), never the requester
    nor the target; a rejection carries a reason. A request nobody could approve is refused.
@@ -90,30 +127,15 @@ preview: `docs/assets/*.html`, rendered to PNG with Playwright.
 
 <!-- Kept up to date by `/readme-update` at the end of each lot: one line per lot, state re-read from the issues. -->
 <!-- harness:begin progress -->
-| Lot | Scope | State | Issue / PR |
+| Lot | State | Done | Issue / PR |
 |---|---|---|---|
-| LOT-001 | M1 Contracts and pure engines | ⚪ to do | #1 (#5–#13) |
-| LOT-002 | M2 Backend core and simulators | ⚪ to do | #2 (#14–#19) |
-| LOT-003 | M3 Lifecycle jobs and Scaffolder | ⚪ to do | #3 (#20–#23) |
-| LOT-004 | M4 Frontend, catalog and release kit | ⚪ to do | #4 (#24–#28) |
+| LOT-001 — M1 Contracts and pure engines | 🟢 shipped | 11/11 | [#1](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/1) · [#37](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/37) |
+| LOT-002 — M2 Backend core and simulators | 🔵 in progress | 7/8 | [#2](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/2) |
+| LOT-003 — M3 Lifecycle jobs and Scaffolder | 🔴 blocked | 0/4 | [#3](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/3) |
+| LOT-004 — M4 Frontend, catalog and release kit | 🔴 blocked ⚠ #28: 2 status labels | 1/7 | [#4](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/4) |
 <!-- harness:end progress -->
 
 States: ⚪ to do · 🔵 in progress · 🟠 in review · 🔴 blocked · 🟢 shipped.
-
-## Quick start
-
-**Not yet released.** Nothing is published to npm. What you can do today (Node `^24.15.0 || ^26.13.0`; Yarn is the
-release committed in `.yarn/releases`, so Corepack is not required):
-
-```bash
-git clone git@github.com:gcp-backstage-plugins/backstage-looker-core-admin.git
-# or, over HTTPS: git clone https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git
-cd backstage-looker-core-admin
-yarn install --immutable && yarn tsc && yarn lint && yarn test && yarn build
-bash scripts/local-check.sh        # the repository checks, the same as CI
-```
-
-No `yarn` command? Run the committed release through Node: `node .yarn/releases/yarn-4.13.0.cjs install --immutable`.
 
 ## Configuration
 
@@ -121,6 +143,8 @@ One root, `lookerCoreAdmin`, typed by [`config.d.ts`](plugins/looker-core-admin-
 in [`templates/app-config.example.yaml`](templates/app-config.example.yaml): environments (one Looker instance
 each), licence tiers with unit cost, caps and inactivity policy, managed groups, schedules, and providers
 (`simulated` for a zero-cloud demo). `shadowMode: true` is the default. Permissions: [docs/iam-permissions.md](docs/iam-permissions.md).
+The REST contract is described in
+[`openapi.json`](plugins/looker-core-admin-backend/openapi.json), generated from the Zod contracts (`yarn openapi:generate`).
 
 ## Source map
 

@@ -4,11 +4,13 @@ import {
 } from '@backstage/backend-plugin-api';
 import { catalogServiceRef } from '@backstage/plugin-catalog-node';
 import {
+  createDatabaseTelemetryRecorder,
   createSimulatedCloudIdentityGroupsClient,
   createUserIdentityResolver,
   gcpCoreServiceRef,
   type CloudIdentityGroupsClient,
   type GcpCoreService,
+  type TelemetryRecorder,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   LOOKER_CORE_ADMIN_CONFIG_ROOT,
@@ -20,9 +22,10 @@ import {
 import { Router } from 'express';
 import { createLookerAuditLog } from './database/auditLog';
 import { LookerStore } from './database/LookerStore';
-import { migrateLatest } from './database/migrations';
+import { LOOKER_TABLES, migrateLatest } from './database/migrations';
 import { AccessService, type DirectoryActivity } from './service/AccessService';
 import { createMembershipWriter } from './service/membershipWriter';
+import { callOrigin } from './service/callOrigin';
 import { createRouter, type HealthStatus } from './service/router';
 
 /**
@@ -45,6 +48,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
         logger: coreServices.logger,
         database: coreServices.database,
         permissionsRegistry: coreServices.permissionsRegistry,
+        scheduler: coreServices.scheduler,
         catalog: catalogServiceRef,
         gcpCore: gcpCoreServiceRef,
       },
@@ -112,6 +116,20 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
         }
 
         const audit = createLookerAuditLog(knex);
+        // Outbound call telemetry (SUITE.md §5): kept 10 days (gcp-core's retention), purged by one instance.
+        const telemetry = createDatabaseTelemetryRecorder({
+          knex,
+          table: LOOKER_TABLES.telemetry,
+        });
+        await deps.scheduler.scheduleTask({
+          id: `${LOOKER_CORE_ADMIN_PLUGIN_ID}:telemetry-purge`,
+          frequency: { hours: 6 },
+          timeout: { minutes: 5 },
+          scope: 'global',
+          fn: async () => {
+            await telemetry.purge();
+          },
+        });
         const writer = createMembershipWriter({
           groupsClient: groupsClientFor(cfg, deps.gcpCore),
           audit,
@@ -119,12 +137,17 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           shadowModeFor: envId =>
             cfg.environments.find(e => e.id === envId)?.shadowMode ?? true,
           getGroup: id => store.getGroup(id),
+          writesRefused:
+            cfg.providers.cloudIdentity === 'google' &&
+            deps.gcpCore.settings.shadowMode,
+          // A write is only ever sent to a real client: live writes on a simulated one stop the start.
+          telemetry,
         });
         const service = new AccessService({
           store,
           writer,
           config: cfg,
-          activityOf: activityFor(cfg, deps.gcpCore),
+          activityOf: activityFor(cfg, deps.gcpCore, telemetry),
           logger,
         });
         const identity = createUserIdentityResolver({
@@ -180,15 +203,29 @@ function groupsClientFor(
  * provider (`gcpCore.directory.mode`) unless `providers.directory.mode` is `simulated` (everyone active, refused with
  * live writes by the config reader, in every environment). An account the directory does not know, or names without a
  * status it can map, is `unknown`, never `inactive`; a lookup error propagates and the service treats it as `unknown`.
+ * A lookup in gcp-core's directory provider that leaves the process is recorded in the telemetry (never the address).
  * Exported for tests.
  */
 export function activityFor(
   cfg: LookerCoreAdminConfig,
   gcpCore: GcpCoreService,
+  telemetry?: TelemetryRecorder,
 ): (email: string) => Promise<DirectoryActivity> {
   if (cfg.providers.directory === 'simulated') return async () => 'active';
+  // gcp-core's catalog is read inside Backstage (a simulated directory with this provider stops the start).
+  const outbound = gcpCore.settings?.directoryMode !== 'catalog';
   return async (email: string) => {
-    const account = await gcpCore.directory.getAccount(email);
+    const get = () => gcpCore.directory.getAccount(email);
+    const account = await (telemetry && outbound
+      ? telemetry.track(
+          {
+            target: 'directory',
+            operation: 'accounts.get',
+            origin: callOrigin(),
+          },
+          get,
+        )
+      : get());
     if (!account) return 'unknown';
     // gcp-core's tri-state, passed through: a named account whose status the directory cannot map stays `unknown`.
     return account.activity;

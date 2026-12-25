@@ -49,6 +49,8 @@ export interface LookerCoreAdminConfig {
     /** E-mail domains of the accounts that may receive a seat; empty: any (the directory check still applies). */
     allowedUserEmailDomains: string[];
     minJustificationLength: number;
+    /** Days an approved grant may stay without the directory confirming its account; 0 = no limit. */
+    approvedGrantMaxAge: number;
     managedGroups: ManagedGroup[];
   };
   schedule: { syncCron: string; activityCron: string };
@@ -112,6 +114,8 @@ export const LOOKER_CORE_ADMIN_DEFAULTS = {
   activityCron: '0 6 * * *',
   /** Spec §4.1: the business justification is mandatory, with no minimum length given; adopters may raise it. */
   minJustificationLength: 1,
+  /** Operator decision of 2026-12-07 (#39). */
+  approvedGrantMaxAge: 7,
 } as const;
 
 const ID = /^[a-z0-9][a-z0-9_-]*$/;
@@ -214,6 +218,7 @@ const schema = z.strictObject({
         min: 1,
         max: 2000,
       }).optional(),
+      approvedGrantMaxAge: nonNegInt.optional(),
       managedGroups: z
         .array(
           z.strictObject({
@@ -552,6 +557,9 @@ export function readLookerCoreAdminConfig(
         minJustificationLength:
           c.governance?.minJustificationLength ??
           LOOKER_CORE_ADMIN_DEFAULTS.minJustificationLength,
+        approvedGrantMaxAge:
+          c.governance?.approvedGrantMaxAge ??
+          LOOKER_CORE_ADMIN_DEFAULTS.approvedGrantMaxAge,
         managedGroups,
       },
       schedule: {

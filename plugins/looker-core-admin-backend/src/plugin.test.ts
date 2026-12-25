@@ -5,7 +5,14 @@ import {
   TestDatabases,
 } from '@backstage/backend-test-utils';
 import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
+import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import request from 'supertest';
+import { createServiceFactory } from '@backstage/backend-plugin-api';
+import {
+  createSimulatedCloudIdentityGroupsClient,
+  gcpCoreServiceRef,
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { LOOKER_TABLES, migrateLatest } from './database/migrations';
 import { activityFor, lookerCoreAdminPlugin, providerProblems } from './plugin';
 import { readLookerCoreAdminConfig } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
 
@@ -111,6 +118,8 @@ describe('lookerCoreAdminPlugin', () => {
       async function start(
         prepare?: (knex: any) => Promise<void>,
         entities: any[] = [userEntity],
+        data: Record<string, unknown> = { lookerCoreAdmin: validSection },
+        features: any[] = [],
       ) {
         const knex = await databases.init(databaseId);
         await prepare?.(knex);
@@ -121,9 +130,8 @@ describe('lookerCoreAdminPlugin', () => {
             logger.factory,
             mockServices.database.factory({ knex }),
             catalogServiceMock.factory({ entities }),
-            mockServices.rootConfig.factory({
-              data: { lookerCoreAdmin: validSection },
-            }),
+            mockServices.rootConfig.factory({ data: data as any }),
+            ...features,
           ],
         });
         return { ...backend, logger, knex };
@@ -166,6 +174,284 @@ describe('lookerCoreAdminPlugin', () => {
             justification: 'Dashboards',
           });
         expect([res.status, res.body.status]).toEqual([201, 'approved']);
+      });
+
+      /** Real-looking providers whose clients the test holds: gcp-core is replaced, nothing leaves the process. */
+      function liveProviders(coreShadow = false) {
+        const groups = createSimulatedCloudIdentityGroupsClient({
+          'looker-alpha-viewers@example.com': [],
+        });
+        const gcpCore = createServiceFactory({
+          service: gcpCoreServiceRef,
+          deps: {},
+          factory: () =>
+            ({
+              settings: {
+                clientsMode: 'google',
+                directoryMode: 'http',
+                shadowMode: coreShadow,
+              },
+              clients: { cloudIdentityGroups: groups },
+              directory: {
+                getAccount: async (email: string) => ({
+                  email,
+                  activity: 'active',
+                  attributes: {},
+                }),
+              },
+            } as any),
+        });
+        const data = {
+          lookerCoreAdmin: {
+            ...validSection,
+            shadowMode: false,
+            providers: {
+              cloudIdentity: { mode: 'google' },
+              directory: { mode: 'gcp-core' },
+            },
+          },
+        };
+        return { groups, data, features: [gcpCore] };
+      }
+
+      it('records its outbound calls in the telemetry table, without any address (#14)', async () => {
+        const live = liveProviders();
+        const add = live.groups.addMember.bind(live.groups);
+        jest
+          .spyOn(live.groups, 'addMember')
+          .mockRejectedValueOnce(new Error('upstream down'))
+          .mockImplementation(add);
+        const { server, knex } = await start(
+          undefined,
+          [userEntity],
+          live.data,
+          live.features,
+        );
+        const rows = async () =>
+          (await knex(LOOKER_TABLES.telemetry).orderBy('id')).map(
+            (r: any) => `${r.origin} ${r.target} ${r.operation} ${r.outcome}`,
+          );
+        await request(server)
+          .post('/api/looker-core-admin/v1/requests')
+          .set(asUser)
+          .send({
+            requestType: 'grant',
+            groupId: 'dev:looker-alpha-viewers@example.com',
+            justification: 'Dashboards',
+          });
+        expect(await rows()).toEqual([
+          // One look at the account when filing, one before the write.
+          'UX directory accounts.get ok',
+          'UX directory accounts.get ok',
+          'UX cloudidentity memberships.lookup ok',
+          'UX cloudidentity memberships.add error',
+        ]);
+
+        await request(server)
+          .post('/api/looker-core-admin/v1/admin/sync')
+          .set(asUser);
+        for (let i = 0; i < 100 && (await rows()).length < 7; i++) {
+          await new Promise(r => setTimeout(r, 50));
+        }
+        expect((await rows()).slice(4)).toEqual([
+          'JOB directory accounts.get ok',
+          'JOB cloudidentity memberships.lookup ok',
+          'JOB cloudidentity memberships.add ok',
+        ]);
+        expect(
+          JSON.stringify(await knex(LOOKER_TABLES.telemetry)),
+        ).not.toContain('@');
+      });
+
+      it('reads nothing of a group while gcpCore.shadowMode refuses the writes', async () => {
+        const live = liveProviders(true);
+        const lookup = jest.spyOn(live.groups, 'lookupMember');
+        const list = jest.spyOn(live.groups, 'listMembers');
+        const { server } = await start(
+          undefined,
+          [userEntity],
+          live.data,
+          live.features,
+        );
+        const res = await request(server)
+          .post('/api/looker-core-admin/v1/requests')
+          .set(asUser)
+          .send({
+            requestType: 'grant',
+            groupId: 'dev:looker-alpha-viewers@example.com',
+            justification: 'Dashboards',
+          });
+        expect(res.status).toBe(201);
+        expect(lookup).not.toHaveBeenCalled();
+        expect(list).not.toHaveBeenCalled();
+      });
+
+      it('purges telemetry older than 10 days, and records nothing for simulated providers (#14)', async () => {
+        const event = (daysAgo: number, operation: string) => ({
+          occurred_at: new Date(Date.now() - daysAgo * 86_400_000),
+          target: 'looker',
+          operation,
+          origin: 'JOB',
+          duration_ms: 1,
+          outcome: 'ok',
+        });
+        const { server, knex } = await start(async db => {
+          await migrateLatest(db);
+          await db(LOOKER_TABLES.telemetry).insert([
+            event(11, 'old'),
+            event(9, 'recent'),
+          ]);
+        });
+        await request(server)
+          .post('/api/looker-core-admin/v1/requests')
+          .set(asUser)
+          .send({
+            requestType: 'grant',
+            groupId: 'dev:looker-alpha-viewers@example.com',
+            justification: 'Dashboards',
+          });
+        expect(
+          (await knex(LOOKER_TABLES.telemetry)).map((r: any) => r.operation),
+        ).toEqual(['recent']);
+      });
+
+      it('lets an administrator cancel an approved request through POST /v1/requests/{id}/cancel (#39)', async () => {
+        const { server } = await start();
+        const created = await request(server)
+          .post('/api/looker-core-admin/v1/requests')
+          .set(asUser)
+          .send({
+            requestType: 'grant',
+            groupId: 'dev:looker-alpha-viewers@example.com',
+            justification: 'Dashboards',
+          });
+        const cancel = (body: object) =>
+          request(server)
+            .post(
+              `/api/looker-core-admin/v1/requests/${created.body.id}/cancel`,
+            )
+            .set(asUser)
+            .send(body);
+        expect((await cancel({})).status).toBe(400);
+        const res = await cancel({ reason: 'No longer wanted' });
+        expect([res.status, res.body.status, res.body.reason]).toEqual([
+          200,
+          'rejected',
+          'No longer wanted',
+        ]);
+        expect((await cancel({ reason: 'Again' })).body.error.code).toBe(
+          'NOT_APPROVED',
+        );
+      });
+
+      it('validates a request in the same order for everybody', async () => {
+        const users = ['user-001', 'user-002', 'user-003', 'user-004'];
+        // Nobody here is an administrator.
+        const permissions = mockServices.permissions.mock();
+        permissions.authorize.mockImplementation(async requests =>
+          requests.map(r => ({
+            result:
+              r.permission.name === 'looker.admin.manage'
+                ? AuthorizeResult.DENY
+                : AuthorizeResult.ALLOW,
+          })),
+        );
+        const { server } = await start(
+          undefined,
+          users.map(name => ({
+            ...userEntity,
+            metadata: { name, namespace: 'default' },
+            spec: {
+              profile: { email: `${name}@example.com` },
+              memberOf: [],
+            },
+          })),
+          {
+            gcpCore: { directory: { mode: 'catalog' } },
+            lookerCoreAdmin: {
+              ...validSection,
+              providers: { directory: { mode: 'catalog' } },
+              governance: {
+                managedGroups: [
+                  {
+                    ...validSection.governance.managedGroups[0],
+                    managerEmail: 'user-003@example.com',
+                  },
+                ],
+                defaultApprovers: ['user-004@example.com'],
+              },
+            },
+          },
+          [permissions.factory],
+        );
+        const file = async (
+          as: string,
+          target: string | undefined,
+          groupId = 'dev:looker-alpha-viewers@example.com',
+        ) => {
+          const res = await request(server)
+            .post('/api/looker-core-admin/v1/requests')
+            .set({
+              Authorization: mockCredentials.user.header(`user:default/${as}`),
+            })
+            .send({
+              requestType: 'grant',
+              groupId,
+              justification: 'Dashboards',
+              ...(target ? { targetEmail: `${target}@example.com` } : {}),
+            });
+          return [res.status, res.body.error?.code ?? res.body.status];
+        };
+        // user-002 has a request of their own open.
+        expect(await file('user-002', undefined)).toEqual([201, 'approved']);
+
+        // The group is validated before the account.
+        for (const target of ['user-002', 'nobody']) {
+          expect(await file('user-001', target, 'dev:none')).toEqual([
+            404,
+            'UNKNOWN_GROUP',
+          ]);
+        }
+        // A request filed for somebody else is then pending approval.
+        for (const target of ['user-002', 'user-004', 'nobody']) {
+          expect(await file('user-001', target)).toEqual([
+            201,
+            'pending_approval',
+          ]);
+        }
+        // Duplicates, and the account check of the group manager.
+        expect(await file('user-002', undefined)).toEqual([
+          409,
+          'DUPLICATE_REQUEST',
+        ]);
+        expect(await file('user-003', 'user-002')).toEqual([
+          409,
+          'DUPLICATE_REQUEST',
+        ]);
+        expect(await file('user-003', 'somebody-else')).toEqual([
+          503,
+          'UPSTREAM_UNAVAILABLE',
+        ]);
+        expect(await file('user-001', 'nobody')).toEqual([
+          409,
+          'DUPLICATE_REQUEST',
+        ]);
+      });
+
+      it('schedules the purge of the telemetry once for all instances (#14)', async () => {
+        const scheduler = mockServices.scheduler.mock();
+        await start(
+          undefined,
+          [userEntity],
+          { lookerCoreAdmin: validSection },
+          [scheduler.factory],
+        );
+        expect(scheduler.scheduleTask).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: 'looker-core-admin:telemetry-purge',
+            scope: 'global',
+          }),
+        );
       });
 
       it('refuses a catalog e-mail outside the suite format and logs the address once, from the identity resolver', async () => {
@@ -394,6 +680,27 @@ describe('activityFor', () => {
         gcpCoreWith(async email => ({ email, activity, attributes: {} })),
       );
       await expect(of('user-001@example.com')).resolves.toBe(expected);
+    },
+  );
+
+  it.each([
+    ['http', 1],
+    // The catalog is read inside Backstage: no call leaves it.
+    ['catalog', 0],
+  ])(
+    'records a lookup of the %s directory %i time(s)',
+    async (directoryMode, times) => {
+      const track = jest.fn(async (_call: unknown, fn: () => unknown) => fn());
+      const of = activityFor(
+        cfg,
+        {
+          settings: { directoryMode },
+          directory: { getAccount: async () => undefined },
+        } as any,
+        { track } as any,
+      );
+      await of('user-001@example.com');
+      expect(track).toHaveBeenCalledTimes(times);
     },
   );
 

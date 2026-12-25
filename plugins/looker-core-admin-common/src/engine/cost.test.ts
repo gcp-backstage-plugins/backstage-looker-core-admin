@@ -190,3 +190,38 @@ describe('summariseSeats at the edges', () => {
     expect([s.totals.idleOver30, s.totals.idleOver60]).toEqual([3, 1]);
   });
 });
+
+describe('summariseSeats per environment', () => {
+  const two = [
+    groups[0],
+    group({ id: 'gE-d', env: 'env-b', roleTier: 'developer' }),
+    group({ id: 'gE-s', env: 'env-b', roleTier: 'standard' }),
+  ];
+  it('breaks seats, idle seats and cost down by the environment of the group', () => {
+    const s = summariseSeats(
+      [m('gE-d', 70), m('gA-v', 1), m('gE-s', 31), m('missing', 1)],
+      two,
+      tiers,
+    );
+    expect(s.byEnvironment).toEqual([
+      {
+        key: 'env-a',
+        seats: 1,
+        idleOver30: 0,
+        idleOver60: 0,
+        monthlyCost: 30,
+        annualCost: 360,
+        unpricedSeats: 0,
+      },
+      {
+        key: 'env-b',
+        seats: 2,
+        idleOver30: 2,
+        idleOver60: 1,
+        monthlyCost: 125,
+        annualCost: 1500,
+        unpricedSeats: 1,
+      },
+    ]);
+  });
+});

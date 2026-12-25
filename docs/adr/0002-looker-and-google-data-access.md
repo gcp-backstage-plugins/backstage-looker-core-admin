@@ -83,5 +83,6 @@ scope.
 
 - No Looker admin credential is ever needed; the blast radius of the plugin is the managed groups.
 - Drift must tolerate the sign-in delay of fact 4.
-- The live Looker client is wired; its activity query comes from configuration, and a live API needs the instance's
-  System Activity names in `providers.lookerApi.activityQuery`.
+- The live Looker client is written and tested, but nothing calls it yet (the jobs of LOT-003 will). Its activity
+  query comes from configuration, and a live API needs the instance's System Activity names in
+  `providers.lookerApi.activityQuery`.

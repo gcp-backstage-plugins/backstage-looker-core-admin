@@ -117,6 +117,12 @@ export interface Config {
       allowedUserEmailDomains?: string[];
       /** Minimum length of a request justification (spec §4.1: mandatory). Default 1, at most 2000. */
       minJustificationLength?: number;
+      /**
+       * Days an approved grant may stay without the directory confirming its account, before it is rejected as
+       * `TARGET_UNCONFIRMED`; 0 = no limit. Default 7.
+       * @visibility backend
+       */
+      approvedGrantMaxAge?: number;
       /** Role-scoped Google Groups managed by the plugin. */
       managedGroups?: Array<{
         env: string;
