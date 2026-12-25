@@ -18,6 +18,8 @@ file is the way in for everyone. The project is **pre-alpha**: the code is built
    bash scripts/local-check.sh          # same steps as .github/workflows/ci.yml; INCOMPLETE means a tool is missing
    bash scripts/local-check.sh --quick  # only the steps whose paths changed
    ```
+   No `yarn` command? Run the committed release through Node in its place:
+   `node .yarn/releases/yarn-4.13.0.cjs install --immutable`.
    The Node step needs Node `^24.15.0 || ^26.13.0` (`engines` in `package.json`, set by the Backstage release pinned in
    `backstage.json`): `yarn install --immutable && yarn tsc && yarn lint && yarn test --coverage && yarn build && yarn check:generated`,
    from the root.
@@ -64,6 +66,7 @@ decision that is hard to reverse (a schema shape, a storage choice, an API contr
 ## What a PR must keep true
 
 - The tests pass, and each new test fails without the change.
+- A change an adopter would notice adds a file to [`changelog.d/`](changelog.d/README.md), upgrade notes included.
 - `templates/`, `config.d.ts`, the REST contract `/api/looker-core-admin/v1` and `docs/iam-permissions.md` are a
   public contract: changes are backward compatible (new fields optional or with a default) and
   `HOW_TO_INTEGRATE.md` stays true.

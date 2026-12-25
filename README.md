@@ -33,6 +33,29 @@ reclaim idle seats and flag drift, all through managed Google Groups and a **rea
 start in **shadow mode**. Status: **pre-alpha, backend only** (see [Progress](#progress)). Part of the
 [GCP plugin suite for Backstage](https://github.com/gcp-backstage-plugins).
 
+## Install
+
+**Needs** Backstage 1.58 (1.57 with one more line), PostgreSQL, Yarn 4 and Node `^24.15.0 || ^26.13.0`. The packages
+come from GitHub (nothing is on npm yet), pinned to this commit, the one recommended today:
+
+```text
+ba06490fc99cbc3a72cf2c0992e340288c4afa64
+```
+
+It is the `<sha>` of [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github); the whole playbook is
+[HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md). The plugin starts in **shadow mode**: it changes nothing in Google Groups until you
+switch it off.
+
+## What's new
+
+- **2026-12-25**: requests filtered by environment, and a breakdown per environment in the reporting summary
+  ([#73](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/73)).
+- **2026-12-24**: the packages install from GitHub, pinned to a commit ([#67](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/67)).
+- **2026-12-22**: going live needs `gcpCore.shadowMode: false` too: read this before you upgrade ([#62](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/62)).
+- **2026-12-11**: a user refused for the format of their catalog e-mail now shows in the backend log ([#50](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/50)).
+
+All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
+
 ## What it changes, concretely
 
 | Without it | With it |
@@ -99,23 +122,6 @@ preview: `docs/assets/*.html`, rendered to PNG with Playwright.
 <!-- harness:end progress -->
 
 States: ⚪ to do · 🔵 in progress · 🟠 in review · 🔴 blocked · 🟢 shipped.
-
-## Quick start
-
-**Not yet released**, nothing is published to npm. To try it in a Backstage app, install it from GitHub:
-[HOW_TO_INTEGRATE.md › Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github).
-To work on the plugin itself (Node `^24.15.0 || ^26.13.0`; Yarn is the
-release committed in `.yarn/releases`, so Corepack is not required):
-
-```bash
-git clone git@github.com:gcp-backstage-plugins/backstage-looker-core-admin.git
-# or, over HTTPS: git clone https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git
-cd backstage-looker-core-admin
-yarn install --immutable && yarn tsc && yarn lint && yarn test && yarn build
-bash scripts/local-check.sh        # the repository checks, the same as CI
-```
-
-No `yarn` command? Run the committed release through Node: `node .yarn/releases/yarn-4.13.0.cjs install --immutable`.
 
 ## Configuration
 
