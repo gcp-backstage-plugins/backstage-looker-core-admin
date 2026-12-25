@@ -210,11 +210,12 @@ export class AccessService {
     ctx: ActorContext,
   ): Promise<StoredRequest> {
     const actor = normalizeEmail(actorEmail);
-    // Directory call outside the locks; its answer counts only after the eligibility check.
-    const filed = await this.o.store.getRequest(id);
-    const activity = filed
-      ? await this.accountActivity(filed.targetEmail)
-      : undefined;
+    // Authorisation comes first: nobody is looked up for an actor who may not decide. The directory call stays
+    // outside the locks, and eligibility is checked again under them.
+    const filed = await this.o.store.transaction(
+      async tx => (await this.decidable(tx, id, actor, ctx)).request,
+    );
+    const activity = await this.accountActivity(filed.targetEmail);
     const { decided, promoted } = await this.o.store.transaction(async tx => {
       const { request, group, tier } = await this.decidable(tx, id, actor, ctx);
       // Refused here, the request stays pending: the approver rejects it with their own reason, or tries again.
@@ -358,7 +359,11 @@ export class AccessService {
         'This account is outside the allowed e-mail domains',
       );
     }
-    // Directory call outside the locks.
+    // Authorisation comes first (the plan below repeats it under the locks); the directory call is outside them.
+    const asked = await this.validateGroup(body.groupId);
+    if (!ctx.isAdmin && !isManagerOf(asked, actor)) {
+      throw new AccessError('NOT_ALLOWED');
+    }
     const activity = await this.accountActivity(incoming);
     const created = await this.o.store.transaction(async tx => {
       const { group } = await this.lockedGroup(tx, body.groupId);

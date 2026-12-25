@@ -88,16 +88,12 @@ class HttpError extends Error {
 }
 
 const SYNC_JOB = 'looker-sync';
-/** System decision reasons that say something about an account. */
-const ACCOUNT_REASONS = new Set([
-  'TARGET_INACTIVE',
-  'TARGET_UNCONFIRMED',
-  'TARGET_REFUSED',
-  'INCOMING_INACTIVE',
-  'ALREADY_MEMBER',
-  'NOT_A_MEMBER',
-  'SUPERSEDED',
-]);
+/** A system reason is a code; a reason typed by a person is free text. */
+const SYSTEM_REASON = /^[A-Z]+(_[A-Z]+)*$/;
+/** The system reasons that say nothing about an account: every other one, known or not, is masked. */
+const OPEN_REASONS = new Set(['GROUP_INACTIVE']);
+const tellsNothing = (reason = '') =>
+  !SYSTEM_REASON.test(reason) || OPEN_REASONS.has(reason);
 const idSchema = z.uuid();
 
 /** Column order of the CSV export, also used when there is no seat (header line only). */
@@ -193,7 +189,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
         full ||
           r.targetEmail === viewer.email ||
           managers.get(r.groupId) === viewer.email ||
-          !ACCOUNT_REASONS.has(r.decisionReason ?? '')
+          tellsNothing(r.decisionReason)
           ? r
           : { ...r, decisionReason: 'CLOSED_BY_SYSTEM' },
       ),

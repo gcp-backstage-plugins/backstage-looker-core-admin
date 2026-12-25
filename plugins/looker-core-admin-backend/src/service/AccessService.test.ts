@@ -1348,6 +1348,40 @@ describe.each(databases.eachSupportedId())(
         }
       });
 
+      it('checks authorisation before any look-up, when approving and replacing', async () => {
+        const h = await setup();
+        const filed = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-002@example.com'),
+        );
+        const lookup = jest.fn(() => 'active' as const);
+        Object.defineProperty(h.activity, 'user-002@example.com', {
+          get: lookup,
+          configurable: true,
+        });
+        await expect(
+          h.service.approve(
+            filed.id,
+            'user-009@example.com',
+            {},
+            { isAdmin: false },
+          ),
+        ).rejects.toMatchObject({ code: 'NOT_AN_APPROVER' });
+        await expect(
+          h.service.replace(
+            'user-009@example.com',
+            {
+              groupId: VIEW,
+              outgoingUserEmail: 'user-001@example.com',
+              incomingUserEmail: 'user-002@example.com',
+              reason: 'Team change',
+            },
+            { isAdmin: false },
+          ),
+        ).rejects.toMatchObject({ code: 'NOT_ALLOWED' });
+        expect(lookup).not.toHaveBeenCalled();
+      });
+
       it('validates an administrator filing for somebody else like the group manager', async () => {
         const h = await setup({
           activity: { 'user-003@example.com': 'unknown' },

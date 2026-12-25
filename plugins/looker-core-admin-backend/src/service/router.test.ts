@@ -691,6 +691,8 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       'ALREADY_MEMBER',
       'NOT_A_MEMBER',
       'SUPERSEDED',
+      // A code added later, unknown to the router.
+      'SOMETHING_NEW',
     ];
     async function closed(allowed?: string[]) {
       const h = await setup({ allowed });
