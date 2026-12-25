@@ -179,8 +179,8 @@ install: the one of [README › Install](README.md#install), or the one of the p
 
 ```json
   "resolutions": {
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=7f3f283e21e5932024d295ccae680f09b0152825",
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=7f3f283e21e5932024d295ccae680f09b0152825",
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=dd90eec3991badb85523fe5c75ecb231d6316e5f",
+    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=dd90eec3991badb85523fe5c75ecb231d6316e5f",
     "@gcp-backstage/backstage-plugin-looker-core-admin": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin&commit=<sha>",
     "@gcp-backstage/backstage-plugin-looker-core-admin-backend": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin-backend&commit=<sha>",
     "@gcp-backstage/backstage-plugin-looker-core-admin-common": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin-common&commit=<sha>",
