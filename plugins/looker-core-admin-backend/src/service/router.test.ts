@@ -117,6 +117,68 @@ const as = (user: string) => ({
   Authorization: mockCredentials.user.header(`user:default/${user}`),
 });
 
+const openapi = JSON.parse(
+  readFileSync(resolve(__dirname, '../../openapi.json'), 'utf8'),
+);
+
+/**
+ * Where `value` breaks a JSON Schema of openapi.json, as `path keyword`. Only the keywords the generator writes are
+ * known: any other one is a violation, so the check cannot pass by not looking.
+ */
+function violations(schema: any, value: any, at = '$'): string[] {
+  const types: Record<string, (v: any) => boolean> = {
+    string: v => typeof v === 'string',
+    number: v => typeof v === 'number',
+    integer: v => Number.isInteger(v),
+    boolean: v => typeof v === 'boolean',
+    null: v => v === null,
+    array: v => Array.isArray(v),
+    object: v => !!v && typeof v === 'object' && !Array.isArray(v),
+  };
+  const found: string[] = [];
+  for (const [keyword, rule] of Object.entries<any>(schema)) {
+    let ok = true;
+    if (keyword === 'type') {
+      ok = [rule].flat().some((t: string) => types[t](value));
+    } else if (keyword === 'enum') ok = rule.includes(value);
+    else if (keyword === 'const') ok = value === rule;
+    else if (keyword === 'anyOf') {
+      ok = rule.some((s: any) => violations(s, value, at).length === 0);
+    } else if (keyword === 'pattern') {
+      ok = typeof value !== 'string' || new RegExp(rule).test(value);
+    } else if (keyword === 'minimum') ok = !(value < rule);
+    else if (keyword === 'maximum') ok = !(value > rule);
+    else if (keyword === 'exclusiveMinimum') ok = !(value <= rule);
+    else if (keyword === 'required') {
+      ok = !types.object(value) || rule.every((k: string) => k in value);
+    } else if (keyword === 'items' && types.array(value)) {
+      value.forEach((v: any, i: number) =>
+        found.push(...violations(rule, v, `${at}[${i}]`)),
+      );
+    } else if (keyword === 'properties' && types.object(value)) {
+      for (const [name, sub] of Object.entries(rule)) {
+        if (name in value) {
+          found.push(...violations(sub, value[name], `${at}.${name}`));
+        }
+      }
+    } else if (keyword === 'additionalProperties' && rule === false) {
+      ok = Object.keys(value).every(k => k in (schema.properties ?? {}));
+    } else if (
+      ![
+        'items',
+        'properties',
+        'additionalProperties',
+        'propertyNames',
+      ].includes(keyword) &&
+      !['format', 'minLength', 'maxLength'].includes(keyword)
+    ) {
+      ok = false;
+    }
+    if (!ok) found.push(`${at} ${keyword}`);
+  }
+  return found;
+}
+
 describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
   let knex: Knex;
   beforeAll(async () => {
@@ -735,6 +797,122 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect(served).not.toContain('confirmedAt');
     expect(served).not.toContain('addAttemptedAt');
     expect(served).not.toContain('undoes');
+  });
+
+  it('answers, on every route, what openapi.json describes, system-made rows included', async () => {
+    const h = await setup();
+    const seen = new Set<string>();
+    async function call(
+      method: 'get' | 'post',
+      path: string,
+      o: { as?: string; body?: object; url?: string; app?: typeof h.app } = {},
+    ) {
+      const url = o.url ?? path;
+      const req = request(o.app ?? h.app)
+        [method](`/api/looker-core-admin${url}`)
+        .set(as(o.as ?? 'user-001'));
+      const res = await (o.body ? req.send(o.body) : req);
+      const documented = openapi.paths[path][method].responses;
+      const response = documented[res.status] ?? documented.default;
+      const { content } = response.$ref
+        ? openapi.components.responses.Error
+        : response;
+      const [type, described] = Object.entries<any>(content)[0];
+      const problems =
+        type === 'application/json'
+          ? violations(described.schema, res.body)
+          : [res.headers['content-type']].filter(
+              served => !served.startsWith(type),
+            );
+      expect([url, res.status, ...problems]).toEqual([url, res.status]);
+      if (res.status < 300) seen.add(`${method} ${path}`);
+      return res.body;
+    }
+    const file = (user: string, extra = {}, group = VIEW) =>
+      call('post', '/v1/requests', { as: user, body: grant(group, extra) });
+    const act = (verb: string, id: string, body: object, user = 'approver') =>
+      call('post', `/v1/requests/{id}/${verb}`, {
+        as: user,
+        url: `/v1/requests/${id}/${verb}`,
+        body,
+      });
+
+    await file('user-001');
+    await act('approve', (await file('user-002', {}, DEV)).id, {});
+    await act('reject', (await file('user-003', {}, DEV)).id, {
+      reason: 'Not now',
+    });
+    // A replacement whose add fails once: the sync job files the removal, as `system:looker-sync`.
+    jest
+      .spyOn(h.groups, 'addMember')
+      .mockRejectedValueOnce(new Error('upstream down'));
+    await call('post', '/v1/replacements', {
+      as: 'manager',
+      body: {
+        groupId: VIEW,
+        outgoingUserEmail: 'user-001@example.com',
+        incomingUserEmail: 'user-004@example.com',
+        reason: 'Team change',
+      },
+    });
+    jest
+      .spyOn(h.groups, 'removeMember')
+      .mockRejectedValueOnce(new Error('upstream down'));
+    const { jobRunId } = await call('post', '/v1/admin/sync', {
+      as: 'manager',
+    });
+    for (let i = 0; i < 100; i++) {
+      if ((await h.store.getJobRun(jobRunId))!.outcome !== 'running') break;
+      await new Promise(r => setTimeout(r, 50));
+    }
+    jest
+      .spyOn(h.groups, 'addMember')
+      .mockRejectedValueOnce(new Error('upstream down'));
+    await act('cancel', (await file('user-005')).id, { reason: 'Stop' });
+    await h.store.applyFindingsPlan(
+      'env-a',
+      {
+        toOpen: [
+          {
+            key: 'env-a|unmanaged_looker_user|user-009@example.com',
+            env: 'env-a',
+            type: 'unmanaged_looker_user',
+            subjectEmail: 'user-009@example.com',
+            details: {},
+          },
+        ],
+        toRefresh: [],
+        toResolve: [],
+      },
+      new Date().toISOString(),
+    );
+
+    const mine = await call('get', '/v1/me');
+    const all = await call('get', '/v1/requests', {
+      url: '/v1/requests?scope=all',
+    });
+    expect(all.items.map((r: any) => r.requesterEmail)).toContain(
+      'system:looker-sync',
+    );
+    expect(mine.requests.length).toBeGreaterThan(0);
+    await call('get', '/v1/health');
+    await call('get', '/v1/groups');
+    await call('get', '/v1/reporting/summary');
+    await call('get', '/v1/reporting/export.csv');
+    await call('get', '/v1/drift');
+    await call('get', '/v1/audit');
+    await call('get', '/v1/health', {
+      app: (await setup({ health: 'degraded' })).app,
+    });
+    await call('post', '/v1/requests', { body: {} });
+
+    expect([...seen].sort()).toEqual(
+      Object.entries(openapi.paths)
+        .flatMap(([path, methods]) =>
+          Object.keys(methods as object).map(m => `${m} ${path}`),
+        )
+        .sort(),
+    );
   });
 
   it('replaces a user through POST /replacements', async () => {

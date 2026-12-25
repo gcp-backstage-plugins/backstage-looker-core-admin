@@ -181,7 +181,8 @@ export type ExportQuery = z.infer<typeof exportQuerySchema>;
 export const accessRequestSchema = z.looseObject({
   id: z.string(),
   requestType: z.string(),
-  requesterEmail: email,
+  // A removal a job files is requested by `system:<job>`, not by a person.
+  requesterEmail: z.union([email, z.string().regex(/^system:[a-z0-9-]+$/)]),
   targetEmail: email,
   groupId: z.string(),
   justification: z.string().optional(),

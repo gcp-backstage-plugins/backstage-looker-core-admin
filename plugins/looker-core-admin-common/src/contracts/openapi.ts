@@ -39,6 +39,8 @@ interface Operation {
   permission?: string;
   query?: z.ZodObject;
   body?: z.ZodType;
+  /** The route accepts no body at all. */
+  bodyOptional?: boolean;
   status?: number;
   /** JSON answer; absent: the CSV export. */
   response?: z.ZodType;
@@ -68,7 +70,12 @@ function operation(path: string, o: Operation) {
     ...(o.permission ? { description: `Permission \`${o.permission}\`.` } : {}),
     ...(parameters.length ? { parameters } : {}),
     ...(o.body
-      ? { requestBody: { required: true, content: json(o.body, 'input') } }
+      ? {
+          requestBody: {
+            required: !o.bodyOptional,
+            content: json(o.body, 'input'),
+          },
+        }
       : {}),
     responses: {
       [o.status ?? 200]: {
@@ -126,6 +133,7 @@ const routes: Array<['get' | 'post', string, Operation]> = [
       summary: 'Approve a pending request',
       permission: 'looker.request.approve',
       body: approveRequestBodySchema,
+      bodyOptional: true,
       response: accessRequestSchema,
     },
   ],

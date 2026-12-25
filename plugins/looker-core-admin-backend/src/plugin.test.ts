@@ -409,6 +409,22 @@ describe('lookerCoreAdminPlugin', () => {
         ]);
       });
 
+      it('schedules the purge of the telemetry once for all instances (#14)', async () => {
+        const scheduler = mockServices.scheduler.mock();
+        await start(
+          undefined,
+          [userEntity],
+          { lookerCoreAdmin: validSection },
+          [scheduler.factory],
+        );
+        expect(scheduler.scheduleTask).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: 'looker-core-admin:telemetry-purge',
+            scope: 'global',
+          }),
+        );
+      });
+
       it('refuses a catalog e-mail outside the suite format and logs the address once, from the identity resolver', async () => {
         const { server, logger } = await start(undefined, [
           {
@@ -635,6 +651,27 @@ describe('activityFor', () => {
         gcpCoreWith(async email => ({ email, activity, attributes: {} })),
       );
       await expect(of('user-001@example.com')).resolves.toBe(expected);
+    },
+  );
+
+  it.each([
+    ['http', 1],
+    // The catalog is read inside Backstage: no call leaves it.
+    ['catalog', 0],
+  ])(
+    'records a lookup of the %s directory %i time(s)',
+    async (directoryMode, times) => {
+      const track = jest.fn(async (_call: unknown, fn: () => unknown) => fn());
+      const of = activityFor(
+        cfg,
+        {
+          settings: { directoryMode },
+          directory: { getAccount: async () => undefined },
+        } as any,
+        { track } as any,
+      );
+      await of('user-001@example.com');
+      expect(track).toHaveBeenCalledTimes(times);
     },
   );
 

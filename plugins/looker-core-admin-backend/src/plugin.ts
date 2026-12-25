@@ -137,12 +137,8 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           shadowModeFor: envId =>
             cfg.environments.find(e => e.id === envId)?.shadowMode ?? true,
           getGroup: id => store.getGroup(id),
-          // A simulated client sends nothing: nothing to record.
-          telemetry:
-            cfg.providers.cloudIdentity === 'google' &&
-            deps.gcpCore.settings.clientsMode !== 'simulated'
-              ? telemetry
-              : undefined,
+          // A write is only ever sent to a real client: live writes on a simulated one stop the start.
+          telemetry,
         });
         const service = new AccessService({
           store,
@@ -213,10 +209,8 @@ export function activityFor(
   telemetry?: TelemetryRecorder,
 ): (email: string) => Promise<DirectoryActivity> {
   if (cfg.providers.directory === 'simulated') return async () => 'active';
-  // gcp-core's catalog and simulated providers call nobody.
-  const outbound =
-    cfg.providers.directory === 'gcp-core' &&
-    !['catalog', 'simulated'].includes(gcpCore.settings?.directoryMode);
+  // gcp-core's catalog is read inside Backstage (a simulated directory with this provider stops the start).
+  const outbound = gcpCore.settings?.directoryMode !== 'catalog';
   return async (email: string) => {
     const get = () => gcpCore.directory.getAccount(email);
     const account = await (telemetry && outbound
