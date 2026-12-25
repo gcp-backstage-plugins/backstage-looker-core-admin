@@ -42,23 +42,26 @@ start in **shadow mode**. Status: **pre-alpha, backend only** (see [Progress](#p
 come from GitHub (nothing is on npm yet), pinned to this commit, the one recommended today:
 
 ```text
-f0d6f6c5bab6072e96d65cdaa8afdb1f3643b754
+c2c5829c428a22cd9897a4a33234a96141fa3b48
 ```
 
 It is the `<sha>` of [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github); the whole playbook is
 [HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md). The plugin starts in **shadow mode**: it changes nothing in Google Groups until you
 switch it off.
 
+The suite plugins and gcp-core move together: GCA license manager, Looker core admin and API allowlist at their
+recommended commits pin gcp-core `dd90eec`, and an application holds one gcp-core.
+
 ## What's new
 
-- **2026-12-25**: a member who was in a group before their request stays; the backend now lists group members before
-  it adds one: read what to do before you upgrade ([#86](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/86)).
+- **2026-12-25**: before an add, the account is looked up in the group, not compared with a list of addresses; keep the
+  rights to look up and to list ([#88](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/88)).
+- **2026-12-25**: a member who was in a group before their request stays: read what to do before you upgrade
+  ([#86](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/86)).
 - **2026-12-25**: an approved request can be cancelled, and no longer waits for ever for an unconfirmed account
   (`approvedGrantMaxAge`, 7 days by default) ([#78](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/78)).
 - **2026-12-25**: a request is validated in the same order for everybody: check your API clients ([#80](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/80)).
 - **2026-12-25**: call telemetry and an OpenAPI description of the REST API ([#79](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/79)).
-- **2026-12-25**: requests filtered by environment, and a breakdown per environment in the reporting summary
-  ([#73](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/73)).
 
 All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
 
