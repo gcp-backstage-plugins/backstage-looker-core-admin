@@ -24,12 +24,15 @@
 </p>
 
 > [!IMPORTANT]
-> Pre-alpha: the backend REST API works, there is no page, job or Scaffolder action yet. See [Progress](#progress).
+> Pre-alpha: the backend REST API works. **Not built yet**: no job reads your Looker instances (no drift report, no
+> departures, no inactivity reclamation: [#20](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/20),
+> [#21](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/21)), no notification is sent, and
+> there is no page or Scaffolder action. See [Progress](#progress).
 
 **TL;DR**: Looker (Google Cloud core) seats are expensive and handed out through tickets; nobody knows who holds
 which tier, idle seats stay paid for, and direct grants bypass governance. This plugin turns access into a
-Backstage self-service: request, approve, swap a seat, see your team's seats and their cost, and let scheduled jobs
-reclaim idle seats and flag drift, all through managed Google Groups and a **read-only** Looker API user. Writes
+Backstage self-service: request, approve, swap a seat, see your team's seats and their cost, and, once its jobs are
+built, reclaim idle seats and flag drift, all through managed Google Groups and a **read-only** Looker API user. Writes
 start in **shadow mode**. Status: **pre-alpha, backend only** (see [Progress](#progress)). Part of the
 [GCP plugin suite for Backstage](https://github.com/gcp-backstage-plugins).
 
@@ -39,7 +42,7 @@ start in **shadow mode**. Status: **pre-alpha, backend only** (see [Progress](#p
 come from GitHub (nothing is on npm yet), pinned to this commit, the one recommended today:
 
 ```text
-ba06490fc99cbc3a72cf2c0992e340288c4afa64
+f0d6f6c5bab6072e96d65cdaa8afdb1f3643b754
 ```
 
 It is the `<sha>` of [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github); the whole playbook is
@@ -48,15 +51,21 @@ switch it off.
 
 ## What's new
 
+- **2026-12-25**: a member who was in a group before their request stays; the backend now lists group members before
+  it adds one: read what to do before you upgrade ([#86](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/86)).
+- **2026-12-25**: an approved request can be cancelled, and no longer waits for ever for an unconfirmed account
+  (`approvedGrantMaxAge`, 7 days by default) ([#78](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/78)).
+- **2026-12-25**: a request is validated in the same order for everybody: check your API clients ([#80](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/80)).
+- **2026-12-25**: call telemetry and an OpenAPI description of the REST API ([#79](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/79)).
 - **2026-12-25**: requests filtered by environment, and a breakdown per environment in the reporting summary
   ([#73](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/73)).
-- **2026-12-24**: the packages install from GitHub, pinned to a commit ([#67](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/67)).
-- **2026-12-22**: going live needs `gcpCore.shadowMode: false` too: read this before you upgrade ([#62](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/62)).
-- **2026-12-11**: a user refused for the format of their catalog e-mail now shows in the backend log ([#50](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/50)).
 
 All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it changes, concretely
+
+This table is the goal. Not built yet: the Scaffolder templates' actions, the dashboard, anything that reads your Looker
+instances (drift, reclamation) and the notices.
 
 | Without it | With it |
 |---|---|

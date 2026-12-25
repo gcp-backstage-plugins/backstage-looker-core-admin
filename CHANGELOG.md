@@ -7,15 +7,59 @@ the date they reached `master` (UTC). Pending entries are in [changelog.d/](chan
 
 ### Added
 
+- `POST /v1/requests/{id}/cancel` (`looker.admin.manage`, mandatory `reason`, audited) closes an approved grant or
+  replacement (#78).
+- `lookerCoreAdmin.governance.approvedGrantMaxAge`: days an approved grant may stay without the directory confirming
+  its account before it is rejected as `TARGET_UNCONFIRMED` (#78).
+- The drift engine reports a group member without a seat as `unseated_group_member`; no job feeds it yet. The
+  `looker.request.fail` audit row says whether a seat was released (#78).
+- Outbound Cloud Identity and directory calls are recorded in `looker_call_telemetry`, without addresses, and purged
+  after 10 days by the scheduled task `looker-core-admin:telemetry-purge` (#79).
+- `openapi.json` in the backend package describes the REST API (OpenAPI 3.1) (#79).
 - `GET /v1/requests` filters by `env`, and `GET /v1/reporting/summary` breaks seats and cost down by environment
   (`byEnvironment`) (#73).
 
 ### Changed
 
+- A request is validated in the same order for everybody: the address, the group, then, for the person themselves,
+  the group manager or an administrator, the account. Every other request is validated when it is approved (#80).
+- Who reads the reason of a request closed by the system depends on their role; other readers get `CLOSED_BY_SYSTEM`
+  (#80, #84).
+- A request closed after its add to the group was tried now takes the membership back, with a `revoke` request that is
+  retried until written (#78).
 - Shared foundation `gcp-core` moved to commit `7f3f283` (#74).
+
+### Fixed
+
+- A pending removal from a group dropped from the configuration is written and audited, no longer retried for ever
+  (#78).
+- While a removal that takes an add back is pending, a new grant for that account answers `409 REMOVAL_PENDING`; the
+  removal is closed as `SUPERSEDED` if the account holds a seat (#78).
+- A cancelled grant no longer leaves a member without a seat when a later grant was waiting (#84).
+- A member who was in a managed group before their request is not removed when that request is closed after a failed
+  add (#86).
+- `GET /v1/audit` accepts `system:<job>` as the `actor` filter, and the response contract as a `requesterEmail`
+  (#79, #84).
 
 ### To do when you upgrade
 
+- Back the database up first: three additive migrations run at start, and a version older than the database answers
+  `503` on health and on every write (#78, #86).
+- Give the backend service account the right to list the members of each managed group (the group role `MANAGER`
+  covers it, [IAM](docs/iam-permissions.md)). Without it, adds still work and nothing is ever taken back (#86).
+- `approvedGrantMaxAge` is 7 days by default, counted from the last confirmation or else from the approval: an older
+  approved grant that the directory answers for without confirming is rejected at the first sync run. Set `0` to keep approved
+  grants waiting (#78).
+- Check who holds `looker.admin.manage`: it now also cancels approved requests (#78).
+- Once, compare the members of your managed groups with the seats: an add tried before the upgrade was not recorded,
+  nothing is taken back for requests made before it, and a removal still pending to undo one of them is closed as
+  `MEMBER_KEPT` (#78, #86).
+- Know how to end a removal that keeps failing
+  ([A removal that keeps failing](HOW_TO_INTEGRATE.md#a-removal-that-keeps-failing)) (#84).
+- API clients: a request for somebody else, from a caller who is neither their group manager nor an administrator,
+  answers `201` `pending_approval`; `POST /v1/requests/{id}/approve` may answer `409 TARGET_INACTIVE`,
+  `409 ALREADY_MEMBER`, `409 DUPLICATE_REQUEST` or `503 UPSTREAM_UNAVAILABLE` and the request stays pending; `reason`
+  may be `CLOSED_BY_SYSTEM` (#80).
 - Move the `gcp-core` lines of your `resolutions` with the plugin's (#74).
 
 ## 2026-12-24
