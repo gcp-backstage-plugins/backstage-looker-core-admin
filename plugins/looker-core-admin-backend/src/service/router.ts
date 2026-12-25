@@ -20,6 +20,7 @@ import {
 import {
   approveRequestBodySchema,
   auditQuerySchema,
+  cancelRequestBodySchema,
   createRequestBodySchemaWith,
   driftQuerySchema,
   errorBody,
@@ -87,6 +88,16 @@ class HttpError extends Error {
 }
 
 const SYNC_JOB = 'looker-sync';
+/** System decision reasons that say something about an account. */
+const ACCOUNT_REASONS = new Set([
+  'TARGET_INACTIVE',
+  'TARGET_UNCONFIRMED',
+  'TARGET_REFUSED',
+  'INCOMING_INACTIVE',
+  'ALREADY_MEMBER',
+  'NOT_A_MEMBER',
+  'SUPERSEDED',
+]);
 const idSchema = z.uuid();
 
 /** Column order of the CSV export, also used when there is no seat (header line only). */
@@ -162,6 +173,32 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
   };
   const isAdmin = (credentials: BackstageCredentials) =>
     allowed(credentials, lookerAdminManagePermission);
+  /**
+   * The requests as `viewer` may read them: a system reason about the account is given to the account itself, the
+   * group manager, an approver and an administrator; anybody else reads `CLOSED_BY_SYSTEM`.
+   */
+  const present = async (
+    requests: StoredRequest[],
+    viewer: { credentials: BackstageCredentials; email: string },
+  ) => {
+    const full =
+      o.config.governance.defaultApprovers.includes(viewer.email) ||
+      (await isAdmin(viewer.credentials)) ||
+      (await allowed(viewer.credentials, lookerAdminReadPermission));
+    const managers = new Map(
+      (await o.store.listGroups({})).map(g => [g.id, g.managerEmail]),
+    );
+    return requests.map(r =>
+      toDto(
+        full ||
+          r.targetEmail === viewer.email ||
+          managers.get(r.groupId) === viewer.email ||
+          !ACCOUNT_REASONS.has(r.decisionReason ?? '')
+          ? r
+          : { ...r, decisionReason: 'CLOSED_BY_SYSTEM' },
+      ),
+    );
+  };
   const requestId = (req: Request) => {
     const parsed = idSchema.safeParse(req.params.id);
     if (!parsed.success)
@@ -177,12 +214,13 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
   router.get(
     '/v1/me',
     route(async (req, res) => {
-      const { email } = await guard(req);
+      const viewer = await guard(req);
+      const { email } = viewer;
       const [seats, requests] = await Promise.all([
         o.store.listSeats({ userEmail: email }),
         o.store.listRequests({ involving: email }),
       ]);
-      res.json({ email, seats, requests: requests.map(toDto) });
+      res.json({ email, seats, requests: await present(requests, viewer) });
     }),
   );
 
@@ -230,7 +268,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       } else {
         items = await o.store.listRequests({ ...filter, involving: email });
       }
-      res.json({ items: items.map(toDto) });
+      res.json({ items: await present(items, { credentials, email }) });
     }),
   );
 
@@ -246,7 +284,8 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       const created = await o.service.createRequest(email, body, {
         isAdmin: await isAdmin(credentials),
       });
-      res.status(201).json(toDto(created));
+      const [dto] = await present([created], { credentials, email });
+      res.status(201).json(dto);
     }),
   );
 
@@ -263,7 +302,8 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       const r = await o.service.approve(id, email, body, {
         isAdmin: await isAdmin(credentials),
       });
-      res.json(toDto(r));
+      const [dto] = await present([r], { credentials, email });
+      res.json(dto);
     }),
   );
 
@@ -280,7 +320,26 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       const r = await o.service.reject(id, email, body.reason, {
         isAdmin: await isAdmin(credentials),
       });
-      res.json(toDto(r));
+      const [dto] = await present([r], { credentials, email });
+      res.json(dto);
+    }),
+  );
+
+  router.post(
+    '/v1/requests/:id/cancel',
+    route(async (req, res) => {
+      const { credentials, email } = await guard(
+        req,
+        lookerAdminManagePermission,
+      );
+      writable();
+      const id = requestId(req);
+      const body = cancelRequestBodySchema.parse(req.body ?? {});
+      const r = await o.service.cancel(id, email, body.reason, {
+        isAdmin: true, // the permission just checked
+      });
+      const [dto] = await present([r], { credentials, email });
+      res.json(dto);
     }),
   );
 
@@ -296,7 +355,8 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       const r = await o.service.replace(email, body, {
         isAdmin: await isAdmin(credentials),
       });
-      res.status(201).json(toDto(r));
+      const [dto] = await present([r], { credentials, email });
+      res.status(201).json(dto);
     }),
   );
 
@@ -448,7 +508,12 @@ async function runSync(o: RouterOptions, jobRunId: string): Promise<void> {
 }
 
 /** The API shape of a request (`accessRequestSchema`): the stored fields plus `decidedBy` and `reason`. */
-function toDto(r: StoredRequest) {
+function toDto({
+  confirmedAt: _confirmed,
+  addAttemptedAt: _attempted,
+  undoes: _undoes,
+  ...r
+}: StoredRequest) {
   return {
     ...r,
     decidedBy: r.approverEmail ?? null,

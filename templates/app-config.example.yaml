@@ -64,6 +64,7 @@ lookerCoreAdmin:
     allowedUserEmailDomains:             # e-mail domains that may receive a seat; [] = any (directory check applies)
       - <user-email-domain>
     # minJustificationLength: 1          # a justification is mandatory; raise the minimum length if you want
+    # approvedGrantMaxAge: 7             # days an approved grant may wait for the directory to confirm it; 0 = no limit
     managedGroups:
       - env: <env-id>
         domain: <domain-id>

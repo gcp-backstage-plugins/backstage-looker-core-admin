@@ -5,6 +5,7 @@ import {
   TestDatabases,
 } from '@backstage/backend-test-utils';
 import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
+import { AuthorizeResult } from '@backstage/plugin-permission-common';
 import request from 'supertest';
 import { createServiceFactory } from '@backstage/backend-plugin-api';
 import {
@@ -283,6 +284,129 @@ describe('lookerCoreAdminPlugin', () => {
         expect(
           (await knex(LOOKER_TABLES.telemetry)).map((r: any) => r.operation),
         ).toEqual(['recent']);
+      });
+
+      it('lets an administrator cancel an approved request through POST /v1/requests/{id}/cancel (#39)', async () => {
+        const { server } = await start();
+        const created = await request(server)
+          .post('/api/looker-core-admin/v1/requests')
+          .set(asUser)
+          .send({
+            requestType: 'grant',
+            groupId: 'dev:looker-alpha-viewers@example.com',
+            justification: 'Dashboards',
+          });
+        const cancel = (body: object) =>
+          request(server)
+            .post(
+              `/api/looker-core-admin/v1/requests/${created.body.id}/cancel`,
+            )
+            .set(asUser)
+            .send(body);
+        expect((await cancel({})).status).toBe(400);
+        const res = await cancel({ reason: 'No longer wanted' });
+        expect([res.status, res.body.status, res.body.reason]).toEqual([
+          200,
+          'rejected',
+          'No longer wanted',
+        ]);
+        expect((await cancel({ reason: 'Again' })).body.error.code).toBe(
+          'NOT_APPROVED',
+        );
+      });
+
+      it('validates a request in the same order for everybody', async () => {
+        const users = ['user-001', 'user-002', 'user-003', 'user-004'];
+        // Nobody here is an administrator.
+        const permissions = mockServices.permissions.mock();
+        permissions.authorize.mockImplementation(async requests =>
+          requests.map(r => ({
+            result:
+              r.permission.name === 'looker.admin.manage'
+                ? AuthorizeResult.DENY
+                : AuthorizeResult.ALLOW,
+          })),
+        );
+        const { server } = await start(
+          undefined,
+          users.map(name => ({
+            ...userEntity,
+            metadata: { name, namespace: 'default' },
+            spec: {
+              profile: { email: `${name}@example.com` },
+              memberOf: [],
+            },
+          })),
+          {
+            gcpCore: { directory: { mode: 'catalog' } },
+            lookerCoreAdmin: {
+              ...validSection,
+              providers: { directory: { mode: 'catalog' } },
+              governance: {
+                managedGroups: [
+                  {
+                    ...validSection.governance.managedGroups[0],
+                    managerEmail: 'user-003@example.com',
+                  },
+                ],
+                defaultApprovers: ['user-004@example.com'],
+              },
+            },
+          },
+          [permissions.factory],
+        );
+        const file = async (
+          as: string,
+          target: string | undefined,
+          groupId = 'dev:looker-alpha-viewers@example.com',
+        ) => {
+          const res = await request(server)
+            .post('/api/looker-core-admin/v1/requests')
+            .set({
+              Authorization: mockCredentials.user.header(`user:default/${as}`),
+            })
+            .send({
+              requestType: 'grant',
+              groupId,
+              justification: 'Dashboards',
+              ...(target ? { targetEmail: `${target}@example.com` } : {}),
+            });
+          return [res.status, res.body.error?.code ?? res.body.status];
+        };
+        // user-002 has a request of their own open.
+        expect(await file('user-002', undefined)).toEqual([201, 'approved']);
+
+        // The group is validated before the account.
+        for (const target of ['user-002', 'nobody']) {
+          expect(await file('user-001', target, 'dev:none')).toEqual([
+            404,
+            'UNKNOWN_GROUP',
+          ]);
+        }
+        // A request filed for somebody else is then pending approval.
+        for (const target of ['user-002', 'user-004', 'nobody']) {
+          expect(await file('user-001', target)).toEqual([
+            201,
+            'pending_approval',
+          ]);
+        }
+        // Duplicates, and the account check of the group manager.
+        expect(await file('user-002', undefined)).toEqual([
+          409,
+          'DUPLICATE_REQUEST',
+        ]);
+        expect(await file('user-003', 'user-002')).toEqual([
+          409,
+          'DUPLICATE_REQUEST',
+        ]);
+        expect(await file('user-003', 'somebody-else')).toEqual([
+          503,
+          'UPSTREAM_UNAVAILABLE',
+        ]);
+        expect(await file('user-001', 'nobody')).toEqual([
+          409,
+          'DUPLICATE_REQUEST',
+        ]);
       });
 
       it('refuses a catalog e-mail outside the suite format and logs the address once, from the identity resolver', async () => {

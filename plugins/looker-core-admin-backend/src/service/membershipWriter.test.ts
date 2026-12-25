@@ -98,20 +98,27 @@ describe('membership writer (shadow write boundary)', () => {
   it.each([
     ['unknown', []],
     ['inactive', [{ ...group, active: false }]],
-  ])(
-    'refuses a %s group before reaching Cloud Identity',
-    async (_n, groups) => {
-      const h = setup(false, groups as ManagedGroup[]);
-      await expect(h.writer.add(op)).rejects.toBeInstanceOf(
-        NotManagedGroupError,
-      );
-      await expect(h.writer.remove(op)).rejects.toBeInstanceOf(
-        NotManagedGroupError,
-      );
-      expect(h.addMember).not.toHaveBeenCalled();
-      expect(h.removeMember).not.toHaveBeenCalled();
-    },
-  );
+  ])('refuses to add to a %s group', async (_n, groups) => {
+    const h = setup(false, groups as ManagedGroup[]);
+    await expect(h.writer.add(op)).rejects.toBeInstanceOf(NotManagedGroupError);
+    expect(h.addMember).not.toHaveBeenCalled();
+  });
+
+  it('refuses to remove from a group that was never managed', async () => {
+    const h = setup(false, []);
+    await expect(h.writer.remove(op)).rejects.toBeInstanceOf(
+      NotManagedGroupError,
+    );
+    expect(h.removeMember).not.toHaveBeenCalled();
+  });
+
+  it('still removes from a group dropped from the configuration (#39)', async () => {
+    const h = setup(false, [{ ...group, active: false }]);
+    expect(await h.writer.remove(op)).toEqual({ executed: true });
+    expect(h.audit.entries.map(e => e.action)).toEqual([
+      'looker.membership.remove',
+    ]);
+  });
 
   it('audits a failed write and rethrows it', async () => {
     const h = setup(false);

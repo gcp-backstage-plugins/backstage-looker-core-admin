@@ -11,7 +11,10 @@ import {
 } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
 import { callOrigin } from './callOrigin';
 
-/** The group is not an active entry of the managed registry: the write never reaches Cloud Identity. @public */
+/**
+ * The group is not an entry of the managed registry (or, to add, not an active one): the write never reaches Cloud
+ * Identity. @public
+ */
 export class NotManagedGroupError extends Error {
   readonly name = 'NotManagedGroupError';
 }
@@ -36,7 +39,8 @@ export interface MembershipWriter {
 
 /**
  * The only path from the plugin to a Cloud Identity write (spec §3.1, SUITE.md §5 Writes). It refuses any group
- * outside the active managed registry, then goes through gcp-core `shadowWrite()`: in shadow mode nothing is
+ * outside the managed registry, and adds only to an active one (a removal from a group dropped from the
+ * configuration still runs, operator decision of 2026-12-07, #39), then goes through gcp-core `shadowWrite()`: in shadow mode nothing is
  * called and one `shadow_skip` row is audited; otherwise the client is called once and the outcome is audited.
  * Shadow mode is decided per environment (`lookerCoreAdmin.shadowMode` or the environment's own).
  *
@@ -53,7 +57,7 @@ export function createMembershipWriter(options: {
 }): MembershipWriter {
   const write = async (kind: 'add' | 'remove', op: MembershipOperation) => {
     const group = await options.getGroup(op.groupId);
-    if (!group || !group.active) {
+    if (!group || (kind === 'add' && !group.active)) {
       throw new NotManagedGroupError(
         `group ${op.groupId} is not an active managed group`,
       );

@@ -500,6 +500,21 @@ describe('readLookerCoreAdminConfig', () => {
     ]);
   });
 
+  it('reads the maximum age of an approved grant, 7 days by default, 0 for never', () => {
+    const value = (c: any) => {
+      const r = read(c);
+      return r.configured && r.config?.governance.approvedGrantMaxAge;
+    };
+    expect(value(base())).toBe(7);
+    const c = base();
+    c.governance.approvedGrantMaxAge = '0';
+    expect(value(c)).toBe(0);
+    c.governance.approvedGrantMaxAge = -1;
+    expect(paths(c)).toEqual([
+      'lookerCoreAdmin.governance.approvedGrantMaxAge',
+    ]);
+  });
+
   describe('values substituted from environment variables (strings)', () => {
     // Numbers are offsets from `num` so that the inactivity thresholds stay ordered when `num` is valid.
     const withStrings = (v: { flag: string; num: string }) => {
