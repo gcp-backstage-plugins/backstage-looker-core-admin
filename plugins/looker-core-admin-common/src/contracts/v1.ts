@@ -151,9 +151,12 @@ const isoDate = z.iso.datetime({
 });
 const pageInt = (max: number) => z.coerce.number().int().min(0).max(max);
 
+/** The actor of what a job does. */
+const systemActor = z.string().regex(/^system:[a-z0-9-]+$/);
+
 /** Query of `GET /v1/audit` (spec §4.4: actor, target, action, group, date range; paginated). @public */
 export const auditQuerySchema = z.strictObject({
-  actor: email.optional(),
+  actor: z.union([email, systemActor]).optional(),
   target: email.optional(),
   action: nonBlank(128).optional(),
   groupId: nonBlank(400).optional(),
@@ -182,7 +185,7 @@ export const accessRequestSchema = z.looseObject({
   id: z.string(),
   requestType: z.string(),
   // A removal a job files is requested by `system:<job>`, not by a person.
-  requesterEmail: z.union([email, z.string().regex(/^system:[a-z0-9-]+$/)]),
+  requesterEmail: z.union([email, systemActor]),
   targetEmail: email,
   groupId: z.string(),
   justification: z.string().optional(),

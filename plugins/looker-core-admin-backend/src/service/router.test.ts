@@ -799,6 +799,30 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect(writes.body.items[0].details.outcome).toBe('failed');
   });
 
+  it('filters the audit log by a job as actor', async () => {
+    const { app, store } = await setup();
+    for (const actor of ['system:looker-sync', 'user-001@example.com']) {
+      await store.appendAudit({
+        actor,
+        action: 'looker.request.revoke',
+        target: 'user-002@example.com',
+        dryRun: false,
+      });
+    }
+    const audit = (actor: string) =>
+      request(app)
+        .get('/api/looker-core-admin/v1/audit')
+        .query({ actor })
+        .set(as('manager'));
+    const res = await audit('system:looker-sync');
+    expect([res.status, res.body.total, res.body.items?.[0].actor]).toEqual([
+      200,
+      1,
+      'system:looker-sync',
+    ]);
+    expect((await audit('system:')).status).toBe(400);
+  });
+
   it('keeps the internal fields of a request out of the answers', async () => {
     const { app, store } = await setup();
     const at = new Date().toISOString();
