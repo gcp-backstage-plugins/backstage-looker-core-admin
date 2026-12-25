@@ -860,6 +860,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       createdAt: at,
       confirmedAt: at,
       addAttemptedAt: at,
+      wasMember: true,
       undoes: '00000000-0000-4000-8000-000000000000',
     });
     const res = await request(app)
@@ -869,6 +870,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     const served = Object.keys(res.body.requests[0]);
     expect(served).not.toContain('confirmedAt');
     expect(served).not.toContain('addAttemptedAt');
+    expect(served).not.toContain('wasMember');
     expect(served).not.toContain('undoes');
   });
 

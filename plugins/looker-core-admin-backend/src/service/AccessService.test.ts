@@ -1155,6 +1155,159 @@ describe.each(databases.eachSupportedId())(
       });
     });
 
+    describe('a member who was in the group before the request (#85)', () => {
+      const VIEWERS = 'looker-alpha-viewers@example.com';
+      const who = 'user-001@example.com';
+      const admin = { isAdmin: true };
+      type Setup = Awaited<ReturnType<typeof setup>>;
+      /** A member of the group the plugin holds no seat for: there before the plugin was. */
+      async function existing(opts: Opts = {}) {
+        const h = await setup(opts);
+        await h.groups.addMember(VIEWERS, who);
+        return h;
+      }
+      const addFails = (h: Setup) =>
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockRejectedValueOnce(new Error('timeout'));
+      const cancelPending = async (h: Setup) => {
+        const [r] = await h.store.listRequests({ statuses: ['approved'] });
+        await h.service.cancel(r.id, 'admin@example.com', 'No', admin);
+      };
+      const kept = async (h: Setup) => {
+        expect(h.members(VIEWERS)).toContain(who);
+        expect(await h.store.listRequests({ statuses: ['approved'] })).toEqual(
+          [],
+        );
+      };
+      const keptRows = () =>
+        knex(LOOKER_TABLES.audit)
+          .where('action', 'looker.request.keep_member')
+          .then(rows => rows.map(r => r.details_json.membershipBefore));
+
+      it('stays when a grant whose add failed is cancelled, audited', async () => {
+        const h = await existing();
+        addFails(h);
+        await h.service.createRequest(who, grant(who));
+        await cancelPending(h);
+        await kept(h);
+        expect(await keptRows()).toEqual(['member']);
+      });
+
+      it('stays when a retry rejects the grant', async () => {
+        const h = await existing();
+        addFails(h);
+        await h.service.createRequest(who, grant(who));
+        h.activity[who] = 'inactive';
+        await h.service.retryApproved();
+        await kept(h);
+      });
+
+      it('stays when the grant is cancelled during an add that errors', async () => {
+        const h = await existing();
+        jest.spyOn(h.groups, 'addMember').mockImplementationOnce(async () => {
+          await cancelPending(h);
+          throw new Error('timeout');
+        });
+        await h.service.createRequest(who, grant(who));
+        await kept(h);
+      });
+
+      it('stays when the replacement bringing them in is rejected', async () => {
+        const h = await setup();
+        await h.service.createRequest(
+          'user-002@example.com',
+          grant('user-002@example.com'),
+        );
+        await h.groups.addMember(VIEWERS, who);
+        addFails(h);
+        await h.service.replace(
+          'manager@example.com',
+          {
+            groupId: VIEW,
+            outgoingUserEmail: 'user-002@example.com',
+            incomingUserEmail: who,
+            reason: 'Team change',
+          },
+          { isAdmin: false },
+        );
+        await h.service.createRequest('user-002@example.com', revoke());
+        await h.service.retryApproved();
+        await kept(h);
+      });
+
+      it('is taken back all the same when the first look showed them absent', async () => {
+        const h = await setup();
+        const add = h.groups.addMember.bind(h.groups);
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockImplementationOnce(async (group, member) => {
+            await add(group, member);
+            throw new Error('timeout');
+          })
+          .mockRejectedValueOnce(new Error('timeout'));
+        await h.service.createRequest(who, grant(who));
+        // The retry finds them in the group: its own first add put them there.
+        await h.service.retryApproved();
+        await cancelPending(h);
+        expect(h.members(VIEWERS)).toEqual([]);
+      });
+
+      it('stays when the group could not be read, which is not the same as absent', async () => {
+        const h = await setup();
+        jest
+          .spyOn(h.groups, 'listMembers')
+          .mockRejectedValue(new Error('forbidden'));
+        const add = h.groups.addMember.bind(h.groups);
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockImplementationOnce(async (group, member) => {
+            await add(group, member);
+            throw new Error('timeout');
+          });
+        await h.service.createRequest(who, grant(who));
+        await cancelPending(h);
+        await kept(h);
+        expect(await keptRows()).toEqual(['unknown']);
+      });
+
+      it('reads nothing in shadow mode', async () => {
+        const h = await setup({ shadowMode: true });
+        const read = jest.spyOn(h.groups, 'listMembers');
+        await h.service.createRequest(who, grant(who));
+        expect(read).not.toHaveBeenCalled();
+      });
+
+      it('stays when a removal filed before the upgrade is still pending', async () => {
+        const h = await existing();
+        const at = '2026-01-10T00:00:00.000Z';
+        const closed = await h.store.insertRequest({
+          requestType: 'grant',
+          requesterEmail: who,
+          targetEmail: who,
+          groupId: VIEW,
+          status: 'rejected',
+          createdAt: at,
+          addAttemptedAt: at,
+        });
+        const removal = await h.store.insertRequest({
+          requestType: 'revoke',
+          requesterEmail: who,
+          targetEmail: who,
+          groupId: VIEW,
+          status: 'approved',
+          createdAt: at,
+          undoes: closed.id,
+        });
+        await h.service.retryApproved();
+        await kept(h);
+        expect(await h.store.getRequest(removal.id)).toMatchObject({
+          status: 'rejected',
+          decisionReason: 'MEMBER_KEPT',
+        });
+      });
+    });
+
     describe('a removal still pending on an account (#41)', () => {
       const VIEWERS = 'looker-alpha-viewers@example.com';
       /** An undo of user-001 is pending: the add landed, the request was closed, the removal failed once. */

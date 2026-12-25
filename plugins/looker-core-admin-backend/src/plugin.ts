@@ -137,6 +137,9 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           shadowModeFor: envId =>
             cfg.environments.find(e => e.id === envId)?.shadowMode ?? true,
           getGroup: id => store.getGroup(id),
+          writesRefused:
+            cfg.providers.cloudIdentity === 'google' &&
+            deps.gcpCore.settings.shadowMode,
           // A write is only ever sent to a real client: live writes on a simulated one stop the start.
           telemetry,
         });

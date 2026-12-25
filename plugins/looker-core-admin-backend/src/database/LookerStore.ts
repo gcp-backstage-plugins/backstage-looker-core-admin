@@ -46,6 +46,8 @@ export interface StoredRequest {
   addAttemptedAt?: string;
   /** On a removal that takes such an add back: the request it undoes. */
   undoes?: string;
+  /** Whether the account was in the group before the first add (#85); absent: not known. */
+  wasMember?: boolean;
 }
 
 /** @public */
@@ -61,6 +63,7 @@ export type RequestPatch = Partial<
     | 'provisionedAt'
     | 'queuedAt'
     | 'confirmedAt'
+    | 'wasMember'
   >
 > & {
   /** `null` clears the position (the request left the queue). */
@@ -189,6 +192,7 @@ function toRequest(r: any): StoredRequest {
       confirmedAt: iso(r.confirmed_at),
       addAttemptedAt: iso(r.add_attempted_at),
       undoes: opt(r.undoes),
+      wasMember: opt(r.was_member),
     }),
   );
 }
@@ -218,6 +222,7 @@ const requestColumns = (
     confirmed_at: p.confirmedAt,
     add_attempted_at: p.addAttemptedAt,
     undoes: p.undoes,
+    was_member: p.wasMember,
   });
 
 function toMembership(r: any): StoredMembership {
@@ -384,6 +389,11 @@ export class LookerStore {
     if (!row)
       throw new ConflictError(`request is not in status ${from.join(' or ')}`);
     return toRequest(row);
+  }
+
+  /** Records what the group held before an add, whatever became of the request meanwhile. */
+  async recordMembershipBefore(id: string, wasMember: boolean): Promise<void> {
+    await this.db(T.requests).where({ id }).update({ was_member: wasMember });
   }
 
   /** Requests by creation time, then id (the waitlist order itself is the engine's: queue entry time, #38). */

@@ -19,7 +19,11 @@ const group: ManagedGroup = {
   active: true,
 };
 
-function setup(shadowMode: boolean, groups: ManagedGroup[] = [group]) {
+function setup(
+  shadowMode: boolean,
+  groups: ManagedGroup[] = [group],
+  writesRefused = false,
+) {
   const client = createSimulatedCloudIdentityGroupsClient({
     [group.groupEmail]: [],
   });
@@ -32,6 +36,7 @@ function setup(shadowMode: boolean, groups: ManagedGroup[] = [group]) {
     logger: mockServices.logger.mock(),
     shadowModeFor: () => shadowMode,
     getGroup: async id => groups.find(g => g.id === id),
+    writesRefused,
   });
   return { client, addMember, removeMember, audit, writer };
 }
@@ -119,6 +124,29 @@ describe('membership writer (shadow write boundary)', () => {
       'looker.membership.remove',
     ]);
   });
+
+  it('tells whether an account is in the group, whatever the case of its address', async () => {
+    const h = setup(false);
+    await h.client.addMember(group.groupEmail, 'user-001@example.com');
+    await expect(h.writer.isMember(op)).resolves.toBe(true);
+    await expect(
+      h.writer.isMember({ ...op, email: 'user-002@example.com' }),
+    ).resolves.toBe(false);
+  });
+
+  it.each([
+    ['shadow mode', true, false, [group]],
+    ['gcp-core refusing writes', false, true, [group]],
+    ['a group no longer managed', false, false, [{ ...group, active: false }]],
+  ])(
+    'cannot tell, and reads nothing, in %s',
+    async (_n, shadowMode, writesRefused, groups) => {
+      const h = setup(shadowMode, groups as ManagedGroup[], writesRefused);
+      const read = jest.spyOn(h.client, 'listMembers');
+      await expect(h.writer.isMember(op)).resolves.toBeUndefined();
+      expect(read).not.toHaveBeenCalled();
+    },
+  );
 
   it('audits a failed write and rethrows it', async () => {
     const h = setup(false);

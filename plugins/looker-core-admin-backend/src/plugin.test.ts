@@ -239,17 +239,19 @@ describe('lookerCoreAdminPlugin', () => {
           // One look at the account when filing, one before the write.
           'UX directory accounts.get ok',
           'UX directory accounts.get ok',
+          'UX cloudidentity memberships.list ok',
           'UX cloudidentity memberships.add error',
         ]);
 
         await request(server)
           .post('/api/looker-core-admin/v1/admin/sync')
           .set(asUser);
-        for (let i = 0; i < 100 && (await rows()).length < 5; i++) {
+        for (let i = 0; i < 100 && (await rows()).length < 7; i++) {
           await new Promise(r => setTimeout(r, 50));
         }
-        expect((await rows()).slice(3)).toEqual([
+        expect((await rows()).slice(4)).toEqual([
           'JOB directory accounts.get ok',
+          'JOB cloudidentity memberships.list ok',
           'JOB cloudidentity memberships.add ok',
         ]);
         expect(
