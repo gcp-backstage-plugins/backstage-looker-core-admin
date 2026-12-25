@@ -20,6 +20,7 @@ import {
 import {
   approveRequestBodySchema,
   auditQuerySchema,
+  cancelRequestBodySchema,
   createRequestBodySchemaWith,
   errorBody,
   exportQuerySchema,
@@ -286,6 +287,20 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
   );
 
   router.post(
+    '/v1/requests/:id/cancel',
+    route(async (req, res) => {
+      const { email } = await guard(req, lookerAdminManagePermission);
+      writable();
+      const id = requestId(req);
+      const body = cancelRequestBodySchema.parse(req.body ?? {});
+      const r = await o.service.cancel(id, email, body.reason, {
+        isAdmin: true, // the permission just checked
+      });
+      res.json(toDto(r));
+    }),
+  );
+
+  router.post(
     '/v1/replacements',
     route(async (req, res) => {
       const { credentials, email } = await guard(
@@ -449,7 +464,7 @@ async function runSync(o: RouterOptions, jobRunId: string): Promise<void> {
 }
 
 /** The API shape of a request (`accessRequestSchema`): the stored fields plus `decidedBy` and `reason`. */
-function toDto(r: StoredRequest) {
+function toDto({ confirmedAt: _internal, ...r }: StoredRequest) {
   return {
     ...r,
     decidedBy: r.approverEmail ?? null,

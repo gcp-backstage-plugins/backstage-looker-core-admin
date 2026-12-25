@@ -75,7 +75,10 @@ export interface ActorContext {
 /** Statuses of a request that is still open on its group (blocks a duplicate). */
 const OPEN = ['pending_approval', 'queued', 'approved'] as const;
 
-type Locked = { tx: LookerStore; group: ManagedGroup; tier: TierPolicy };
+/** `tier` is absent once the tier of a group dropped from the configuration is gone too. */
+type Locked = { tx: LookerStore; group: ManagedGroup; tier?: TierPolicy };
+
+const DAY_MS = 86_400_000;
 
 /**
  * The access workflow of spec §3.3–§3.4 and §4.1: requests, approvals, the FIFO waitlist, self-revocation and
@@ -221,6 +224,50 @@ export class AccessService {
       await this.auditRequest(tx, 'reject', actor, r, why);
       return r;
     });
+  }
+
+  /**
+   * Closes an approved request on an administrator's order (#39), with their reason: the seat it reserved is freed
+   * and the head of the queue promoted in the same transaction.
+   */
+  async cancel(
+    id: string,
+    actorEmail: string,
+    reason: string,
+    ctx: ActorContext,
+  ): Promise<StoredRequest> {
+    const actor = normalizeEmail(actorEmail);
+    if (!ctx.isAdmin) {
+      throw new AccessError(
+        'NOT_ALLOWED',
+        'Only an admin may cancel a request',
+      );
+    }
+    const why = reason.trim();
+    if (!why)
+      throw new AccessError('REASON_REQUIRED', 'A cancellation needs a reason');
+    const { done, promoted } = await this.o.store.transaction(async tx => {
+      const first = await tx.getRequest(id);
+      if (!first) throw new AccessError('NOT_FOUND', 'Unknown request');
+      const { tier } = await this.lockedGroup(tx, first.groupId);
+      const r = (await tx.getRequest(id))!;
+      if (r.status !== 'approved') {
+        throw new AccessError('NOT_APPROVED', `The request is ${r.status}`);
+      }
+      const cancelled = await tx.transitionRequest(id, ['approved'], {
+        status: 'rejected',
+        approverEmail: actor,
+        decisionReason: why,
+        decidedAt: this.iso(),
+      });
+      await this.auditRequest(tx, 'cancel', actor, cancelled, why);
+      return {
+        done: cancelled,
+        promoted: await this.promoteInTx(tx, tier, actor),
+      };
+    });
+    await this.completeAll(promoted, 'system:queue');
+    return done;
   }
 
   // --- Replacement (spec §4.1 replace-user) ---
@@ -473,7 +520,8 @@ export class AccessService {
     request: StoredRequest,
     actor: string,
   ): Promise<StoredRequest> {
-    const activity = await this.accountActivity(request.targetEmail);
+    const lookup = await this.lookUp(request.targetEmail);
+    const activity = lookup === 'unreachable' ? 'unknown' : lookup;
     const check = await this.locked(
       request.groupId,
       async ({ tx, group, tier }) => {
@@ -483,7 +531,20 @@ export class AccessService {
         if (!group.active) {
           return { done: await this.rejectBySystem(tx, r, 'GROUP_INACTIVE') };
         }
-        if (activity === 'unknown') return { done: r }; // retried later, never decided on a guess
+        if (activity === 'unknown') {
+          // Retried later, never decided on a guess. Past the age limit, a directory that answers and still does not
+          // confirm the account ends it (#39); a directory that cannot be reached never does.
+          if (lookup !== 'unknown' || !this.tooOld(r)) return { done: r };
+          const rejected = await this.rejectBySystem(
+            tx,
+            r,
+            'TARGET_UNCONFIRMED',
+          );
+          return {
+            done: rejected,
+            promoted: await this.promoteInTx(tx, tier, actor),
+          };
+        }
         if (activity === 'inactive') {
           const rejected = await this.rejectBySystem(tx, r, 'TARGET_INACTIVE');
           return {
@@ -495,7 +556,11 @@ export class AccessService {
           // Already seated (written by an earlier attempt or seen by a sync): finish without a second write.
           return { done: await this.markProvisioned(tx, r, actor) };
         }
-        return { write: r };
+        return {
+          write: await tx.transitionRequest(r.id, ['approved'], {
+            confirmedAt: this.iso(),
+          }),
+        };
       },
     );
     if (!check.write) {
@@ -690,6 +755,13 @@ export class AccessService {
     return done;
   }
 
+  /** Whether an approved grant has waited longer than `approvedGrantMaxAge` for the directory (#39). */
+  private tooOld(r: StoredRequest) {
+    const days = this.o.config.governance.approvedGrantMaxAge;
+    const since = r.confirmedAt ?? r.decidedAt ?? r.createdAt;
+    return days > 0 && this.now().getTime() - Date.parse(since) > days * DAY_MS;
+  }
+
   private async markProvisioned(
     tx: LookerStore,
     r: StoredRequest,
@@ -744,8 +816,7 @@ export class AccessService {
           return { done: r ?? request, promoted: [], changed: false };
         if (r.requestType === 'revoke') {
           const seat = await tx.getSeat(r.groupId, r.targetEmail);
-          if (seat)
-            await tx.updateMembership(seat.id, { status: 'reclaimed' });
+          if (seat) await tx.updateMembership(seat.id, { status: 'reclaimed' });
         }
         const failed = await tx.transitionRequest(r.id, ['approved'], {
           status: 'failed',
@@ -832,7 +903,7 @@ export class AccessService {
   ): Promise<R> {
     return this.o.store.transaction(async tx => {
       const { group, tier } = await this.lockedGroup(tx, groupId);
-      if (!group || !tier) throw new AccessError('UNKNOWN_GROUP');
+      if (!group) throw new AccessError('UNKNOWN_GROUP');
       return fn({ tx, group, tier });
     });
   }
@@ -892,9 +963,10 @@ export class AccessService {
   /** Promotes, inside the caller's locked transaction, the queued requests that have a seat now. */
   private async promoteInTx(
     tx: LookerStore,
-    tier: TierPolicy,
+    tier: TierPolicy | undefined,
     actor: string,
   ): Promise<StoredRequest[]> {
+    if (!tier) return [];
     const ids = planPromotions(await this.seatState(tx, tier));
     const out: StoredRequest[] = [];
     for (const id of ids) {
@@ -961,8 +1033,16 @@ export class AccessService {
     if (activity === 'unknown') throw directoryUnavailable();
   }
 
-  /** Directory activity, with the domain rule applied first: an account outside the domains is never active. */
+  /** Directory activity; a directory that cannot be reached is `unknown`. */
   private async accountActivity(email: string): Promise<DirectoryActivity> {
+    const activity = await this.lookUp(email);
+    return activity === 'unreachable' ? 'unknown' : activity;
+  }
+
+  /** The domain rule applies first: an account outside the domains is never active. */
+  private async lookUp(
+    email: string,
+  ): Promise<DirectoryActivity | 'unreachable'> {
     if (
       !isAllowedUserEmail(
         email,
@@ -975,7 +1055,7 @@ export class AccessService {
       return await this.o.activityOf(email);
     } catch (e) {
       this.o.logger.warn(`Directory lookup failed (${errorName(e)})`);
-      return 'unknown';
+      return 'unreachable';
     }
   }
 

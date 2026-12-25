@@ -29,6 +29,7 @@ interface Opts {
   viewerTierCap?: number;
   devSeatCap?: number;
   allowedUserEmailDomains?: string[];
+  approvedGrantMaxAge?: number;
 }
 
 function config(o: Opts): LookerCoreAdminConfig {
@@ -55,6 +56,9 @@ function config(o: Opts): LookerCoreAdminConfig {
       },
       governance: {
         defaultApprovers: ['approver@example.com'],
+        ...(o.approvedGrantMaxAge === undefined
+          ? {}
+          : { approvedGrantMaxAge: o.approvedGrantMaxAge }),
         ...(o.allowedUserEmailDomains
           ? { allowedUserEmailDomains: o.allowedUserEmailDomains }
           : {}),
@@ -157,7 +161,12 @@ describe.each(databases.eachSupportedId())(
         ).map(r => [r.action, r.target, r.details_json.status]);
       const members = (email: string) =>
         [...(groups.state.get(email) ?? [])].sort();
+      const advance = (days: number) => {
+        clock += days * 86_400_000;
+      };
       return {
+        advance,
+        cfg,
         service,
         store,
         groups,
@@ -307,7 +316,9 @@ describe.each(databases.eachSupportedId())(
       // The entry time is the creation time itself, not a fallback read from `created_at`.
       expect(stored!.queuedAt).toBeDefined();
       expect(stored!.queuedAt).toBe(stored!.createdAt);
-      const raw = await knex(LOOKER_TABLES.requests).where({ id: q.id }).first();
+      const raw = await knex(LOOKER_TABLES.requests)
+        .where({ id: q.id })
+        .first();
       expect(raw.queued_at).not.toBeNull();
     });
 
@@ -691,6 +702,132 @@ describe.each(databases.eachSupportedId())(
       },
     );
 
+    describe('an approved grant the directory does not confirm (#39)', () => {
+      /** user-001 holds the only seat as an approved grant, user-002 waits behind it. */
+      async function stuck(opts: Opts = {}) {
+        const h = await setup({
+          activity: { 'user-001@example.com': 'active' },
+          ...opts,
+        });
+        h.setShadowMode(true);
+        const first = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        const next = await h.service.createRequest(
+          'user-002@example.com',
+          grant('user-002@example.com'),
+        );
+        h.setShadowMode(false);
+        h.activity['user-001@example.com'] = 'unknown';
+        const state = async () => [
+          (await h.store.getRequest(first.id))!.status,
+          (await h.store.getRequest(next.id))!.status,
+        ];
+        return { ...h, first, next, state };
+      }
+
+      it('is rejected as TARGET_UNCONFIRMED after 7 days by default, and the queue moves up', async () => {
+        const h = await stuck();
+        h.advance(6);
+        await h.service.retryApproved();
+        expect(await h.state()).toEqual(['approved', 'queued']);
+        h.advance(2);
+        await h.service.retryApproved();
+        expect(await h.state()).toEqual(['rejected', 'provisioned']);
+        expect((await h.store.getRequest(h.first.id))!.decisionReason).toBe(
+          'TARGET_UNCONFIRMED',
+        );
+        expect(await h.requestAudit()).toContainEqual([
+          'looker.request.reject',
+          'user-001@example.com',
+          'rejected',
+        ]);
+        expect(h.members('looker-alpha-viewers@example.com')).toEqual([
+          'user-002@example.com',
+        ]);
+      });
+
+      it('counts from the last time the directory confirmed it', async () => {
+        const h = await stuck({ approvedGrantMaxAge: 3 });
+        h.setShadowMode(true);
+        h.advance(10);
+        h.activity['user-001@example.com'] = 'active';
+        await h.service.retryApproved();
+        h.activity['user-001@example.com'] = 'unknown';
+        h.advance(2);
+        await h.service.retryApproved();
+        expect(await h.state()).toEqual(['approved', 'queued']);
+        h.advance(2);
+        await h.service.retryApproved();
+        expect((await h.state())[0]).toBe('rejected');
+      });
+
+      it.each([
+        ['the directory cannot be reached', 'throw' as const, undefined],
+        ['the limit is 0', 'unknown' as const, 0],
+      ])('is kept when %s', async (_n, state, approvedGrantMaxAge) => {
+        const h = await stuck({ approvedGrantMaxAge });
+        h.activity['user-001@example.com'] = state;
+        h.advance(400);
+        await h.service.retryApproved();
+        expect(await h.state()).toEqual(['approved', 'queued']);
+      });
+
+      it('is cancelled by an administrator with a reason, audited, and the queue moves up', async () => {
+        const h = await stuck();
+        const admin = { isAdmin: true };
+        await expect(
+          h.service.cancel(h.first.id, 'manager@example.com', 'Left', {
+            isAdmin: false,
+          }),
+        ).rejects.toMatchObject({ code: 'NOT_ALLOWED' });
+        await expect(
+          h.service.cancel(h.next.id, 'admin@example.com', 'Left', admin),
+        ).rejects.toMatchObject({ code: 'NOT_APPROVED', status: 409 });
+        await expect(
+          h.service.cancel(h.first.id, 'admin@example.com', '  ', admin),
+        ).rejects.toMatchObject({ code: 'REASON_REQUIRED' });
+        const r = await h.service.cancel(
+          h.first.id,
+          'admin@example.com',
+          'Left the company',
+          admin,
+        );
+        expect(r).toMatchObject({
+          status: 'rejected',
+          approverEmail: 'admin@example.com',
+          decisionReason: 'Left the company',
+        });
+        expect(await h.state()).toEqual(['rejected', 'provisioned']);
+        expect(await h.requestAudit()).toContainEqual([
+          'looker.request.cancel',
+          'user-001@example.com',
+          'rejected',
+        ]);
+      });
+    });
+
+    it('removes the member of an approved revoke on a group removed from the configuration (#39)', async () => {
+      const h = await setup();
+      await h.service.createRequest(
+        'user-001@example.com',
+        grant('user-001@example.com'),
+      );
+      h.setShadowMode(true);
+      const r = await h.service.createRequest('user-001@example.com', revoke());
+      await h.store.syncManagedGroups(
+        h.cfg.governance.managedGroups.filter(g => g.id !== VIEW),
+      );
+      h.setShadowMode(false);
+      await h.service.retryApproved();
+      expect((await h.store.getRequest(r.id))!.status).toBe('revoked');
+      expect(h.members('looker-alpha-viewers@example.com')).toEqual([]);
+      expect(await h.store.getSeat(VIEW, 'user-001@example.com')).toBe(
+        undefined,
+      );
+    });
+
     it('keeps retrying the other requests when one fails', async () => {
       const h = await setup({ shadowMode: true });
       const a = await h.service.createRequest(
@@ -1018,7 +1155,9 @@ describe.each(databases.eachSupportedId())(
           await h.store.getSeat(VIEW, 'user-002@example.com'),
         ).toBeDefined();
         expect(h.logger.warn).toHaveBeenCalledWith(
-          `Request ${removal!.id}: Cloud Identity refused the revoke for good (INVALID_REQUEST); request failed, seat released; the account may still be in the group: remove it by hand`,
+          `Request ${
+            removal!.id
+          }: Cloud Identity refused the revoke for good (INVALID_REQUEST); request failed, seat released; the account may still be in the group: remove it by hand`,
         );
       });
 

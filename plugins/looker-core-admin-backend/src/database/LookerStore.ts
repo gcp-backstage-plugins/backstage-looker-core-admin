@@ -40,6 +40,8 @@ export interface StoredRequest {
   queuedAt?: string;
   decidedAt?: string;
   provisionedAt?: string;
+  /** Last time the directory confirmed the account of an approved grant (#39). */
+  confirmedAt?: string;
 }
 
 /** @public */
@@ -54,6 +56,7 @@ export type RequestPatch = Partial<
     | 'decidedAt'
     | 'provisionedAt'
     | 'queuedAt'
+    | 'confirmedAt'
   >
 > & {
   /** `null` clears the position (the request left the queue). */
@@ -177,6 +180,7 @@ function toRequest(r: any): StoredRequest {
       queuedAt: iso(r.queued_at),
       decidedAt: iso(r.decided_at),
       provisionedAt: iso(r.provisioned_at),
+      confirmedAt: iso(r.confirmed_at),
     }),
   );
 }
@@ -202,6 +206,7 @@ const requestColumns = (
     queued_at: p.queuedAt,
     decided_at: p.decidedAt,
     provisioned_at: p.provisionedAt,
+    confirmed_at: p.confirmedAt,
   });
 
 function toMembership(r: any): StoredMembership {

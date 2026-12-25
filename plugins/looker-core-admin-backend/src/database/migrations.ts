@@ -171,6 +171,21 @@ const migrations: Migration[] = [
       });
     },
   },
+  {
+    // Last time the directory confirmed the account of an approved request (#39). Additive and nullable: an instance
+    // of the previous version ignores it.
+    name: '20261225000000_request_confirmed_at',
+    async up(knex) {
+      await knex.schema.alterTable(T.requests, t => {
+        t.timestamp('confirmed_at', { useTz: true });
+      });
+    },
+    async down(knex) {
+      await knex.schema.alterTable(T.requests, t => {
+        t.dropColumn('confirmed_at');
+      });
+    },
+  },
 ];
 
 const source: Knex.MigrationSource<Migration> = {

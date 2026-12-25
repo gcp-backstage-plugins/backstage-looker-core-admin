@@ -84,6 +84,13 @@ export const rejectRequestBodySchema = z.strictObject({
 /** @public */
 export type RejectRequestBody = z.infer<typeof rejectRequestBodySchema>;
 
+/** Body of `POST /v1/requests/{id}/cancel`: a reason is required. @public */
+export const cancelRequestBodySchema = z.strictObject({
+  reason: nonBlank(2000),
+});
+/** @public */
+export type CancelRequestBody = z.infer<typeof cancelRequestBodySchema>;
+
 /** Body of `POST /v1/replacements` (spec §4.1 `looker-core:access:replace-user`, §5.2). @public */
 export const replacementBodySchema = z
   .strictObject({

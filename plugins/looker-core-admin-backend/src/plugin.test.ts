@@ -168,6 +168,35 @@ describe('lookerCoreAdminPlugin', () => {
         expect([res.status, res.body.status]).toEqual([201, 'approved']);
       });
 
+      it('lets an administrator cancel an approved request through POST /v1/requests/{id}/cancel (#39)', async () => {
+        const { server } = await start();
+        const created = await request(server)
+          .post('/api/looker-core-admin/v1/requests')
+          .set(asUser)
+          .send({
+            requestType: 'grant',
+            groupId: 'dev:looker-alpha-viewers@example.com',
+            justification: 'Dashboards',
+          });
+        const cancel = (body: object) =>
+          request(server)
+            .post(
+              `/api/looker-core-admin/v1/requests/${created.body.id}/cancel`,
+            )
+            .set(asUser)
+            .send(body);
+        expect((await cancel({})).status).toBe(400);
+        const res = await cancel({ reason: 'No longer wanted' });
+        expect([res.status, res.body.status, res.body.reason]).toEqual([
+          200,
+          'rejected',
+          'No longer wanted',
+        ]);
+        expect((await cancel({ reason: 'Again' })).body.error.code).toBe(
+          'NOT_APPROVED',
+        );
+      });
+
       it('refuses a catalog e-mail outside the suite format and logs the address once, from the identity resolver', async () => {
         const { server, logger } = await start(undefined, [
           {

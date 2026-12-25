@@ -582,6 +582,19 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     ]);
   });
 
+  it('reserves POST /requests/{id}/cancel to looker.admin.manage', async () => {
+    const { app } = await setup({
+      allowed: ALL.filter(p => p !== 'looker.admin.manage'),
+    });
+    const res = await request(app)
+      .post(
+        '/api/looker-core-admin/v1/requests/00000000-0000-4000-8000-000000000000/cancel',
+      )
+      .set(as('manager'))
+      .send({ reason: 'No' });
+    expect([res.status, res.body.error.code]).toEqual([403, 'FORBIDDEN']);
+  });
+
   it('replaces a user through POST /replacements', async () => {
     const h = await setup();
     await request(h.app)
