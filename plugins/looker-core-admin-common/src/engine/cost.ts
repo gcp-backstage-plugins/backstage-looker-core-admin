@@ -37,6 +37,8 @@ export interface SeatSummary {
   byTier: TierRow[];
   byDomain: SeatRow[];
   byCostCenter: SeatRow[];
+  /** By the environment of the seat's group. */
+  byEnvironment: SeatRow[];
   totals: SeatRow;
 }
 
@@ -109,7 +111,7 @@ const sortRows = <T extends SeatRow>(rows: Iterable<T>) =>
   [...rows].sort((a, b) => (a.key < b.key ? -1 : 1));
 
 /**
- * Seats, idle seats and estimated cost per tier, domain and cost centre (spec §4.4 KPIs and breakdown). Only seats
+ * Seats, idle seats and estimated cost per tier, domain, cost centre and environment (spec §4.4 KPIs and breakdown). Only seats
  * in an active status of a known group count. Costs are estimates from configured unit costs, no currency conversion.
  *
  * @public
@@ -127,6 +129,7 @@ export function summariseSeats(
   const byTier = new Map<string, TierRow>();
   const byDomain = new Map<string, SeatRow>();
   const byCostCenter = new Map<string, SeatRow>();
+  const byEnvironment = new Map<string, SeatRow>();
   const totals = emptyRow('total');
   const row = <T extends SeatRow>(
     map: Map<string, T>,
@@ -169,6 +172,11 @@ export function summariseSeats(
       m.idleDays,
       cost,
     );
+    addSeat(
+      row(byEnvironment, group.env, () => emptyRow(group.env)),
+      m.idleDays,
+      cost,
+    );
     addSeat(totals, m.idleDays, cost);
   }
   for (const r of byTier.values()) {
@@ -202,6 +210,7 @@ export function summariseSeats(
     ),
     byDomain: sortRows(byDomain.values()),
     byCostCenter: sortRows(byCostCenter.values()),
+    byEnvironment: sortRows(byEnvironment.values()),
     totals,
   };
 }

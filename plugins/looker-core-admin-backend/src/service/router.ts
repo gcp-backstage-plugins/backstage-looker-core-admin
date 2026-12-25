@@ -204,7 +204,10 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
         lookerRequestReadPermission,
       );
       const q = listRequestsQuerySchema.parse(req.query);
-      const statuses = q.status ? [q.status] : undefined;
+      const filter = {
+        statuses: q.status ? [q.status] : undefined,
+        env: q.env,
+      };
       let items: StoredRequest[];
       if (q.scope === 'all') {
         if (!(await allowed(credentials, lookerAdminReadPermission))) {
@@ -214,7 +217,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
             `Missing permission ${lookerAdminReadPermission.name}`,
           );
         }
-        items = await o.store.listRequests({ statuses });
+        items = await o.store.listRequests(filter);
       } else if (q.scope === 'managed') {
         // A default approver decides on every group; a manager on the groups they manage.
         const approver = o.config.governance.defaultApprovers.includes(email);
@@ -223,10 +226,10 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
           .filter(g => approver || g.managerEmail === email)
           .map(g => g.id);
         items = groupIds.length
-          ? await o.store.listRequests({ statuses, groupIds })
+          ? await o.store.listRequests({ ...filter, groupIds })
           : [];
       } else {
-        items = await o.store.listRequests({ statuses, involving: email });
+        items = await o.store.listRequests({ ...filter, involving: email });
       }
       res.json({ items: items.map(toDto) });
     }),

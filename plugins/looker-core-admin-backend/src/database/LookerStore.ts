@@ -374,6 +374,8 @@ export class LookerStore {
   async listRequests(filter: {
     statuses?: readonly RequestStatus[];
     groupIds?: readonly string[];
+    /** Environment of the request's group. */
+    env?: string;
     /** Requester or target. */
     involving?: string;
     targetEmail?: string;
@@ -384,6 +386,12 @@ export class LookerStore {
     ]);
     if (filter.statuses) q.whereIn('status', filter.statuses);
     if (filter.groupIds) q.whereIn('group_id', filter.groupIds);
+    if (filter.env) {
+      q.whereIn(
+        'group_id',
+        this.db(T.groups).select('id').where('env', filter.env),
+      );
+    }
     if (filter.targetEmail)
       q.where('target_email', normalizeEmail(filter.targetEmail));
     if (filter.involving) {

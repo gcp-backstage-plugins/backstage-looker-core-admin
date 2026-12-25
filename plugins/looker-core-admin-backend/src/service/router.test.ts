@@ -36,7 +36,7 @@ const ALL = [
   'looker.admin.manage',
 ];
 
-function config(): LookerCoreAdminConfig {
+function config(secondEnv = false): LookerCoreAdminConfig {
   const r = readLookerCoreAdminConfig(
     {
       shadowMode: false,
@@ -46,6 +46,15 @@ function config(): LookerCoreAdminConfig {
           lookerBaseUrl: 'https://looker-a.example.test',
           authentication: 'google-oauth',
         },
+        ...(secondEnv
+          ? [
+              {
+                id: 'env-b',
+                lookerBaseUrl: 'https://looker-b.example.test',
+                authentication: 'google-oauth',
+              },
+            ]
+          : []),
       ],
       providers: {
         cloudIdentity: { mode: 'google' },
@@ -81,6 +90,18 @@ function config(): LookerCoreAdminConfig {
             groupEmail: 'looker-alpha-developers@example.com',
             managerEmail: 'manager@example.com',
           },
+          ...(secondEnv
+            ? [
+                {
+                  env: 'env-b',
+                  domain: 'domain-beta',
+                  roleTier: 'viewer',
+                  groupEmail: 'looker-beta-viewers@example.com',
+                  managerEmail: 'manager@example.com',
+                  preApproved: true,
+                },
+              ]
+            : []),
         ],
       },
     },
@@ -106,6 +127,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       allowed?: string[];
       health?: 'ok' | 'degraded';
       identityError?: Error;
+      secondEnv?: boolean;
     } = {},
   ) {
     for (const t of [
@@ -118,13 +140,14 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     ]) {
       await knex(t).del();
     }
-    const cfg = config();
+    const cfg = config(opts.secondEnv);
     const store = new LookerStore(knex);
     await store.syncManagedGroups(cfg.governance.managedGroups);
     const groups = createSimulatedCloudIdentityGroupsClient({
       'looker-alpha-viewers@example.com': [],
       'looker-alpha-developers@example.com': [],
       'looker-gamma-viewers@example.com': [],
+      'looker-beta-viewers@example.com': [],
     });
     const audit = createLookerAuditLog(knex);
     const logger = mockServices.logger.mock();
@@ -470,6 +493,74 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       .get('/api/looker-core-admin/v1/requests?scope=all')
       .set(as('user-001'));
     expect(res.status).toBe(403);
+  });
+
+  it('filters GET /requests by the environment of the group, in every scope', async () => {
+    const h = await setup({ secondEnv: true });
+    const BETA = 'env-b:looker-beta-viewers@example.com';
+    for (const [u, g] of [
+      ['user-001', DEV],
+      ['user-001', BETA],
+      ['user-002', BETA],
+    ]) {
+      const res = await request(h.app)
+        .post('/api/looker-core-admin/v1/requests')
+        .set(as(u))
+        .send(grant(g));
+      expect(res.status).toBe(201);
+    }
+    const found = async (user: string, query: string) => {
+      const res = await request(h.app)
+        .get(`/api/looker-core-admin/v1/requests?${query}`)
+        .set(as(user));
+      expect(res.status).toBe(200);
+      return res.body.items
+        .map((r: any) => `${r.targetEmail.split('@')[0]} ${r.groupId}`)
+        .sort();
+    };
+    expect(await found('user-001', 'env=env-b')).toEqual([`user-001 ${BETA}`]);
+    expect(await found('user-001', 'env=env-a')).toEqual([`user-001 ${DEV}`]);
+    expect(await found('manager', 'scope=managed&env=env-b')).toEqual([
+      `user-001 ${BETA}`,
+      `user-002 ${BETA}`,
+    ]);
+    expect(await found('user-009', 'scope=all&env=env-a')).toEqual([
+      `user-001 ${DEV}`,
+    ]);
+    expect(
+      await found('user-009', 'scope=all&env=env-b&status=rejected'),
+    ).toEqual([]);
+    expect(await found('user-009', 'scope=all&env=env-unknown')).toEqual([]);
+  });
+
+  it('keeps the admin permission on scope=all with an environment', async () => {
+    const h = await setup({
+      allowed: ALL.filter(p => p !== 'looker.admin.read'),
+    });
+    const res = await request(h.app)
+      .get('/api/looker-core-admin/v1/requests?scope=all&env=env-a')
+      .set(as('user-009'));
+    expect(res.status).toBe(403);
+  });
+
+  it('breaks the reporting summary down by environment', async () => {
+    const h = await setup({ secondEnv: true });
+    for (const g of [VIEW, 'env-b:looker-beta-viewers@example.com']) {
+      await request(h.app)
+        .post('/api/looker-core-admin/v1/requests')
+        .set(as('user-001'))
+        .send(grant(g));
+    }
+    const res = await request(h.app)
+      .get('/api/looker-core-admin/v1/reporting/summary')
+      .set(as('user-001'));
+    expect(res.status).toBe(200);
+    expect(
+      res.body.byEnvironment.map((r: any) => [r.key, r.seats, r.monthlyCost]),
+    ).toEqual([
+      ['env-a', 1, 30],
+      ['env-b', 1, 30],
+    ]);
   });
 
   it('lifts the approver check only for looker.admin.manage', async () => {

@@ -132,6 +132,8 @@ void allRequestStatusesListed;
 export const listRequestsQuerySchema = z.strictObject({
   scope: z.enum(['mine', 'managed', 'all']).optional(),
   status: z.enum(knownRequestStatuses).optional(),
+  /** Environment of the request's group; an unknown id matches nothing. */
+  env: nonBlank(64).optional(),
 });
 /** @public */
 export type ListRequestsQuery = z.infer<typeof listRequestsQuerySchema>;
@@ -251,6 +253,8 @@ export const reportingSummaryResponseSchema = z.looseObject({
   ),
   byDomain: z.array(seatRowSchema),
   byCostCenter: z.array(seatRowSchema),
+  // Absent from the answer of a server older than this field.
+  byEnvironment: z.array(seatRowSchema).optional(),
   totals: seatRowSchema,
 });
 
