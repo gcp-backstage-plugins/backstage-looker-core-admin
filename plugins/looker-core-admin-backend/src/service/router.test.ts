@@ -777,6 +777,28 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     );
   });
 
+  it('shows an administrator a removal that keeps failing', async () => {
+    const { app, groups } = await setup();
+    const call = (user: string) => (path: string) =>
+      request(app).get(`/api/looker-core-admin${path}`).set(as(user));
+    await request(app)
+      .post('/api/looker-core-admin/v1/requests')
+      .set(as('user-001'))
+      .send(grant());
+    jest
+      .spyOn(groups, 'removeMember')
+      .mockRejectedValue(new Error('upstream down'));
+    await request(app)
+      .post('/api/looker-core-admin/v1/requests')
+      .set(as('user-001'))
+      .send(grant(VIEW, { requestType: 'revoke' }));
+    const admin = call('manager');
+    const open = await admin('/v1/requests?scope=all&status=approved');
+    expect(open.body.items.map((r: any) => r.requestType)).toEqual(['revoke']);
+    const writes = await admin('/v1/audit?action=looker.membership.remove');
+    expect(writes.body.items[0].details.outcome).toBe('failed');
+  });
+
   it('keeps the internal fields of a request out of the answers', async () => {
     const { app, store } = await setup();
     const at = new Date().toISOString();
