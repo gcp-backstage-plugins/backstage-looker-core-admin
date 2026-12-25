@@ -584,6 +584,19 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     ]);
   });
 
+  it('reserves POST /requests/{id}/cancel to looker.admin.manage', async () => {
+    const { app } = await setup({
+      allowed: ALL.filter(p => p !== 'looker.admin.manage'),
+    });
+    const res = await request(app)
+      .post(
+        '/api/looker-core-admin/v1/requests/00000000-0000-4000-8000-000000000000/cancel',
+      )
+      .set(as('manager'))
+      .send({ reason: 'No' });
+    expect([res.status, res.body.error.code]).toEqual([403, 'FORBIDDEN']);
+  });
+
   describe('the reason of a request closed by the system', () => {
     const reasons = [
       'TARGET_INACTIVE',
@@ -675,6 +688,30 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect((await store.getRequest(filed.body.id))!.status).toBe(
       'pending_approval',
     );
+  });
+
+  it('keeps the internal fields of a request out of the answers', async () => {
+    const { app, store } = await setup();
+    const at = new Date().toISOString();
+    await store.insertRequest({
+      requestType: 'revoke',
+      requesterEmail: 'user-001@example.com',
+      targetEmail: 'user-001@example.com',
+      groupId: VIEW,
+      status: 'approved',
+      createdAt: at,
+      confirmedAt: at,
+      addAttemptedAt: at,
+      undoes: '00000000-0000-4000-8000-000000000000',
+    });
+    const res = await request(app)
+      .get('/api/looker-core-admin/v1/me')
+      .set(as('user-001'));
+    expect(res.body.requests).toHaveLength(1);
+    const served = Object.keys(res.body.requests[0]);
+    expect(served).not.toContain('confirmedAt');
+    expect(served).not.toContain('addAttemptedAt');
+    expect(served).not.toContain('undoes');
   });
 
   it('replaces a user through POST /replacements', async () => {

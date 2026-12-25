@@ -44,5 +44,8 @@ Deviations from the spec that an agent proposes (each with its ADR and a `status
 bind until the operator accepts them; the accepted one moves to the table above as `in force`. Kept outside the
 table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 
+- `looker.cancel.scope` (#39, proposed 2026-12-25): `POST /v1/requests/{id}/cancel` closes approved grants and
+  replacements only; an approved revoke answers `409 NOT_CANCELLABLE` and is retried until written, because its removal
+  may already have landed. Open: how an administrator ends a removal that can never be written.
 - `spec.suite-alignment` (#29) and `tiers.official` (#30) were accepted by the operator on 2026-12-06 and moved to the
   table above.

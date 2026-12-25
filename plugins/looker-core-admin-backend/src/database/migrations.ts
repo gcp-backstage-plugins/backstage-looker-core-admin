@@ -171,6 +171,38 @@ const migrations: Migration[] = [
       });
     },
   },
+  {
+    // Last time the directory confirmed the account of an approved request (#39). Additive and nullable: an instance
+    // of the previous version ignores it.
+    name: '20261225000000_request_confirmed_at',
+    async up(knex) {
+      await knex.schema.alterTable(T.requests, t => {
+        t.timestamp('confirmed_at', { useTz: true });
+      });
+    },
+    async down(knex) {
+      await knex.schema.alterTable(T.requests, t => {
+        t.dropColumn('confirmed_at');
+      });
+    },
+  },
+  {
+    // Taking back an add that may have landed (#40): when the plugin first tried it, and, on the removal that takes
+    // it back, the request it undoes. Additive and nullable.
+    name: '20261225000001_request_add_attempted',
+    async up(knex) {
+      await knex.schema.alterTable(T.requests, t => {
+        t.timestamp('add_attempted_at', { useTz: true });
+        t.uuid('undoes');
+      });
+    },
+    async down(knex) {
+      await knex.schema.alterTable(T.requests, t => {
+        t.dropColumn('add_attempted_at');
+        t.dropColumn('undoes');
+      });
+    },
+  },
 ];
 
 const source: Knex.MigrationSource<Migration> = {

@@ -40,6 +40,12 @@ export interface StoredRequest {
   queuedAt?: string;
   decidedAt?: string;
   provisionedAt?: string;
+  /** Last time the directory confirmed the account of an approved grant (#39). */
+  confirmedAt?: string;
+  /** When a Cloud Identity add of this request was first tried: it may have landed (#40). */
+  addAttemptedAt?: string;
+  /** On a removal that takes such an add back: the request it undoes. */
+  undoes?: string;
 }
 
 /** @public */
@@ -54,10 +60,13 @@ export type RequestPatch = Partial<
     | 'decidedAt'
     | 'provisionedAt'
     | 'queuedAt'
+    | 'confirmedAt'
   >
 > & {
   /** `null` clears the position (the request left the queue). */
   queuePosition?: number | null;
+  /** `null` forgets the attempt (the write was skipped). */
+  addAttemptedAt?: string | null;
 };
 
 /** A seat or a former seat (spec §5.1 `memberships`). @public */
@@ -177,13 +186,17 @@ function toRequest(r: any): StoredRequest {
       queuedAt: iso(r.queued_at),
       decidedAt: iso(r.decided_at),
       provisionedAt: iso(r.provisioned_at),
+      confirmedAt: iso(r.confirmed_at),
+      addAttemptedAt: iso(r.add_attempted_at),
+      undoes: opt(r.undoes),
     }),
   );
 }
 
 const requestColumns = (
-  p: Partial<Omit<StoredRequest, 'queuePosition'>> & {
+  p: Partial<Omit<StoredRequest, 'queuePosition' | 'addAttemptedAt'>> & {
     queuePosition?: number | null;
+    addAttemptedAt?: string | null;
   },
 ) =>
   defined({
@@ -202,6 +215,9 @@ const requestColumns = (
     queued_at: p.queuedAt,
     decided_at: p.decidedAt,
     provisioned_at: p.provisionedAt,
+    confirmed_at: p.confirmedAt,
+    add_attempted_at: p.addAttemptedAt,
+    undoes: p.undoes,
   });
 
 function toMembership(r: any): StoredMembership {

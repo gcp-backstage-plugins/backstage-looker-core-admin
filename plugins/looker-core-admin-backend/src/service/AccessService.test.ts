@@ -29,6 +29,7 @@ interface Opts {
   viewerTierCap?: number;
   devSeatCap?: number;
   allowedUserEmailDomains?: string[];
+  approvedGrantMaxAge?: number;
 }
 
 function config(o: Opts): LookerCoreAdminConfig {
@@ -55,6 +56,9 @@ function config(o: Opts): LookerCoreAdminConfig {
       },
       governance: {
         defaultApprovers: ['approver@example.com'],
+        ...(o.approvedGrantMaxAge === undefined
+          ? {}
+          : { approvedGrantMaxAge: o.approvedGrantMaxAge }),
         ...(o.allowedUserEmailDomains
           ? { allowedUserEmailDomains: o.allowedUserEmailDomains }
           : {}),
@@ -157,7 +161,12 @@ describe.each(databases.eachSupportedId())(
         ).map(r => [r.action, r.target, r.details_json.status]);
       const members = (email: string) =>
         [...(groups.state.get(email) ?? [])].sort();
+      const advance = (days: number) => {
+        clock += days * 86_400_000;
+      };
       return {
+        advance,
+        cfg,
         service,
         store,
         groups,
@@ -692,6 +701,522 @@ describe.each(databases.eachSupportedId())(
         ]);
       },
     );
+
+    it('records in the audit row that a refused write released a seat (#47)', async () => {
+      const h = await setup();
+      await h.service.createRequest(
+        'user-001@example.com',
+        grant('user-001@example.com'),
+      );
+      const refuse = new GcpCoreError('INVALID_REQUEST', 'refused');
+      jest.spyOn(h.groups, 'removeMember').mockRejectedValueOnce(refuse);
+      await h.service.createRequest('user-001@example.com', revoke());
+      jest.spyOn(h.groups, 'addMember').mockRejectedValueOnce(refuse);
+      await h.service.createRequest(
+        'user-002@example.com',
+        grant('user-002@example.com'),
+      );
+      const rows = await knex(LOOKER_TABLES.audit)
+        .where('action', 'looker.request.fail')
+        .orderBy('id');
+      expect(rows.map(r => [r.target, r.details_json.seatReleased])).toEqual([
+        ['user-001@example.com', true],
+        ['user-002@example.com', true],
+      ]);
+    });
+
+    describe('an approved grant the directory does not confirm (#39)', () => {
+      /** user-001 holds the only seat as an approved grant, user-002 waits behind it. */
+      async function stuck(opts: Opts = {}) {
+        const h = await setup({
+          activity: { 'user-001@example.com': 'active' },
+          ...opts,
+        });
+        h.setShadowMode(true);
+        const first = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        const next = await h.service.createRequest(
+          'user-002@example.com',
+          grant('user-002@example.com'),
+        );
+        h.setShadowMode(false);
+        h.activity['user-001@example.com'] = 'unknown';
+        const state = async () => [
+          (await h.store.getRequest(first.id))!.status,
+          (await h.store.getRequest(next.id))!.status,
+        ];
+        return { ...h, first, next, state };
+      }
+
+      it('is rejected as TARGET_UNCONFIRMED after 7 days by default, and the queue moves up', async () => {
+        const h = await stuck();
+        h.advance(6);
+        await h.service.retryApproved();
+        expect(await h.state()).toEqual(['approved', 'queued']);
+        h.advance(2);
+        await h.service.retryApproved();
+        expect(await h.state()).toEqual(['rejected', 'provisioned']);
+        expect((await h.store.getRequest(h.first.id))!.decisionReason).toBe(
+          'TARGET_UNCONFIRMED',
+        );
+        expect(await h.requestAudit()).toContainEqual([
+          'looker.request.reject',
+          'user-001@example.com',
+          'rejected',
+        ]);
+        expect(h.members('looker-alpha-viewers@example.com')).toEqual([
+          'user-002@example.com',
+        ]);
+      });
+
+      it('counts from the last time the directory confirmed it', async () => {
+        const h = await stuck({ approvedGrantMaxAge: 3 });
+        h.setShadowMode(true);
+        h.advance(10);
+        h.activity['user-001@example.com'] = 'active';
+        await h.service.retryApproved();
+        h.activity['user-001@example.com'] = 'unknown';
+        h.advance(2);
+        await h.service.retryApproved();
+        expect(await h.state()).toEqual(['approved', 'queued']);
+        h.advance(2);
+        await h.service.retryApproved();
+        expect((await h.state())[0]).toBe('rejected');
+      });
+
+      it.each([
+        ['the directory cannot be reached', 'throw' as const, undefined],
+        ['the limit is 0', 'unknown' as const, 0],
+      ])('is kept when %s', async (_n, state, approvedGrantMaxAge) => {
+        const h = await stuck({ approvedGrantMaxAge });
+        h.activity['user-001@example.com'] = state;
+        h.advance(400);
+        await h.service.retryApproved();
+        expect(await h.state()).toEqual(['approved', 'queued']);
+      });
+
+      it('leaves a removal to be written: only grants and replacements are cancelled', async () => {
+        const h = await setup();
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        const remove = h.groups.removeMember.bind(h.groups);
+        jest
+          .spyOn(h.groups, 'removeMember')
+          .mockImplementationOnce(async (group, member) => {
+            await remove(group, member);
+            throw new Error('timeout');
+          });
+        const r = await h.service.createRequest(
+          'user-001@example.com',
+          revoke(),
+        );
+        await expect(
+          h.service.cancel(r.id, 'admin@example.com', 'Stuck', {
+            isAdmin: true,
+          }),
+        ).rejects.toMatchObject({ code: 'NOT_CANCELLABLE', status: 409 });
+        await h.service.retryApproved();
+        expect((await h.store.getRequest(r.id))!.status).toBe('revoked');
+        expect(await h.store.listSeats({ groupId: VIEW })).toEqual([]);
+      });
+
+      it('is cancelled by an administrator with a reason, audited, and the queue moves up', async () => {
+        const h = await stuck();
+        const admin = { isAdmin: true };
+        await expect(
+          h.service.cancel(h.first.id, 'manager@example.com', 'Left', {
+            isAdmin: false,
+          }),
+        ).rejects.toMatchObject({ code: 'NOT_ALLOWED' });
+        await expect(
+          h.service.cancel(h.next.id, 'admin@example.com', 'Left', admin),
+        ).rejects.toMatchObject({ code: 'NOT_APPROVED', status: 409 });
+        await expect(
+          h.service.cancel(h.first.id, 'admin@example.com', '  ', admin),
+        ).rejects.toMatchObject({ code: 'REASON_REQUIRED' });
+        const r = await h.service.cancel(
+          h.first.id,
+          'admin@example.com',
+          'Left the company',
+          admin,
+        );
+        expect(r).toMatchObject({
+          status: 'rejected',
+          approverEmail: 'admin@example.com',
+          decisionReason: 'Left the company',
+        });
+        expect(await h.state()).toEqual(['rejected', 'provisioned']);
+        expect(await h.requestAudit()).toContainEqual([
+          'looker.request.cancel',
+          'user-001@example.com',
+          'rejected',
+        ]);
+      });
+    });
+
+    it('removes the member of an approved revoke on a group removed from the configuration (#39)', async () => {
+      const h = await setup();
+      await h.service.createRequest(
+        'user-001@example.com',
+        grant('user-001@example.com'),
+      );
+      h.setShadowMode(true);
+      const r = await h.service.createRequest('user-001@example.com', revoke());
+      await h.store.syncManagedGroups(
+        h.cfg.governance.managedGroups.filter(g => g.id !== VIEW),
+      );
+      h.setShadowMode(false);
+      await h.service.retryApproved();
+      expect((await h.store.getRequest(r.id))!.status).toBe('revoked');
+      expect(h.members('looker-alpha-viewers@example.com')).toEqual([]);
+      expect(await h.store.getSeat(VIEW, 'user-001@example.com')).toBe(
+        undefined,
+      );
+    });
+
+    describe('an add that may have landed is taken back (#40)', () => {
+      const VIEWERS = 'looker-alpha-viewers@example.com';
+      /** The next add reaches Cloud Identity, then answers an error. */
+      function landsThenFails(h: Awaited<ReturnType<typeof setup>>) {
+        const add = h.groups.addMember.bind(h.groups);
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockImplementationOnce(async (group, member) => {
+            await add(group, member);
+            throw new Error('timeout');
+          });
+      }
+      /** At rest: the members of the group are the users holding a seat. */
+      async function expectNoMemberWithoutSeat(
+        h: Awaited<ReturnType<typeof setup>>,
+      ) {
+        const seats = await h.store.listSeats({ groupId: VIEW });
+        expect(h.members(VIEWERS)).toEqual(seats.map(s => s.userEmail).sort());
+      }
+
+      it('when the outgoing user of the replacement left meanwhile', async () => {
+        const h = await setup();
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        await h.service.createRequest(
+          'user-003@example.com',
+          grant('user-003@example.com'),
+        );
+        landsThenFails(h);
+        const r = await h.service.replace(
+          'manager@example.com',
+          {
+            groupId: VIEW,
+            outgoingUserEmail: 'user-001@example.com',
+            incomingUserEmail: 'user-002@example.com',
+            reason: 'Team change',
+          },
+          { isAdmin: false },
+        );
+        expect(r.status).toBe('approved');
+        await h.service.createRequest('user-001@example.com', revoke());
+        await h.service.retryApproved();
+        expect((await h.store.getRequest(r.id))!.status).toBe('rejected');
+        expect(h.members(VIEWERS)).toEqual(['user-003@example.com']);
+        await expectNoMemberWithoutSeat(h);
+      });
+
+      it('when the account of a grant goes inactive before the retry', async () => {
+        const h = await setup();
+        landsThenFails(h);
+        const r = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        h.activity['user-001@example.com'] = 'inactive';
+        await h.service.retryApproved();
+        expect((await h.store.getRequest(r.id))!.status).toBe('rejected');
+        expect(h.members(VIEWERS)).toEqual([]);
+      });
+
+      it('when an administrator cancels the request, after or during the add', async () => {
+        const h = await setup();
+        const admin = { isAdmin: true };
+        landsThenFails(h);
+        const first = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        await h.service.cancel(first.id, 'admin@example.com', 'No', admin);
+        expect(h.members(VIEWERS)).toEqual([]);
+
+        const add = h.groups.addMember.bind(h.groups);
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockImplementationOnce(async (group, member) => {
+            const [pending] = await h.store.listRequests({
+              statuses: ['approved'],
+            });
+            await h.service.cancel(
+              pending.id,
+              'admin@example.com',
+              'No',
+              admin,
+            );
+            await add(group, member);
+          });
+        await h.service.createRequest(
+          'user-002@example.com',
+          grant('user-002@example.com'),
+        );
+        await h.service.retryApproved();
+        expect(h.members(VIEWERS)).toEqual([]);
+        await expectNoMemberWithoutSeat(h);
+      });
+
+      /** The next add waits for `during`, then lands and answers an error. */
+      function failsAfter(
+        h: Awaited<ReturnType<typeof setup>>,
+        during: () => Promise<void>,
+      ) {
+        const add = h.groups.addMember.bind(h.groups);
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockImplementationOnce(async (group, member) => {
+            await during();
+            await add(group, member);
+            throw new Error('timeout');
+          });
+      }
+      const cancelPending = async (h: Awaited<ReturnType<typeof setup>>) => {
+        const [pending] = await h.store.listRequests({
+          statuses: ['approved'],
+        });
+        await h.service.cancel(pending.id, 'admin@example.com', 'No', {
+          isAdmin: true,
+        });
+      };
+
+      it('when a grant is cancelled during an add that lands and then errors', async () => {
+        const h = await setup();
+        failsAfter(h, () => cancelPending(h));
+        const r = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        expect(r.status).toBe('rejected');
+        expect(h.members(VIEWERS)).toEqual([]);
+      });
+
+      it('when a replacement is cancelled during an add that lands and then errors', async () => {
+        const h = await setup();
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        failsAfter(h, () => cancelPending(h));
+        const r = await h.service.replace(
+          'manager@example.com',
+          {
+            groupId: VIEW,
+            outgoingUserEmail: 'user-001@example.com',
+            incomingUserEmail: 'user-002@example.com',
+            reason: 'Team change',
+          },
+          { isAdmin: false },
+        );
+        expect(r.status).toBe('rejected');
+        expect(h.members(VIEWERS)).toEqual(['user-001@example.com']);
+        await expectNoMemberWithoutSeat(h);
+      });
+
+      it('when another run rejects the request during an add that errors', async () => {
+        const h = await setup();
+        failsAfter(h, async () => {
+          h.activity['user-001@example.com'] = 'inactive';
+          await h.service.retryApproved();
+        });
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        expect(h.members(VIEWERS)).toEqual([]);
+      });
+
+      it('when the seat is given up while a second attempt of the same add is in flight', async () => {
+        const h = await setup();
+        const add = h.groups.addMember.bind(h.groups);
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockImplementationOnce(async (group, member) => {
+            // A retry finishes the request, then the user gives the seat up; this attempt lands after both.
+            await h.service.retryApproved();
+            await h.service.createRequest('user-001@example.com', revoke());
+            await add(group, member);
+          });
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        expect(h.members(VIEWERS)).toEqual([]);
+        await expectNoMemberWithoutSeat(h);
+      });
+
+      it('leaves alone a later grant still waiting for its write', async () => {
+        const h = await setup();
+        failsAfter(h, async () => {
+          await cancelPending(h);
+          jest
+            .spyOn(h.groups, 'addMember')
+            .mockRejectedValueOnce(new Error('down'));
+          await h.service.createRequest(
+            'user-001@example.com',
+            grant('user-001@example.com'),
+          );
+        });
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        const requests = await h.store.listRequests({});
+        // The one removal is that of the cancellation: none is added against the grant now waiting.
+        expect(
+          requests.map(r => `${r.requestType} ${r.status}`).sort(),
+        ).toEqual(['grant approved', 'grant rejected', 'revoke revoked']);
+      });
+
+      it('keeps a member who holds a seat by another way', async () => {
+        const h = await setup();
+        landsThenFails(h);
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        await h.store.insertMembership({
+          userEmail: 'user-001@example.com',
+          groupId: VIEW,
+          source: 'sync',
+          provisionedAt: '2026-01-10T00:00:00.000Z',
+          status: 'active',
+        });
+        await cancelPending(h);
+        expect(h.members(VIEWERS)).toEqual(['user-001@example.com']);
+        expect(await h.store.listRequests({})).toHaveLength(1);
+      });
+
+      it('remembers a real attempt when a later one is skipped by shadow mode', async () => {
+        const h = await setup();
+        landsThenFails(h);
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        h.setShadowMode(true);
+        await h.service.retryApproved();
+        await cancelPending(h);
+        h.setShadowMode(false);
+        await h.service.retryApproved();
+        expect(h.members(VIEWERS)).toEqual([]);
+      });
+
+      it('writes no removal for an add that shadow mode skipped', async () => {
+        const h = await setup({ shadowMode: true });
+        const r = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        h.activity['user-001@example.com'] = 'inactive';
+        await h.service.retryApproved();
+        expect(await h.store.listRequests({})).toEqual([
+          expect.objectContaining({ id: r.id, status: 'rejected' }),
+        ]);
+      });
+    });
+
+    describe('a removal still pending on an account (#41)', () => {
+      const VIEWERS = 'looker-alpha-viewers@example.com';
+      /** An undo of user-001 is pending: the add landed, the request was closed, the removal failed once. */
+      async function pendingUndo() {
+        const h = await setup();
+        const add = h.groups.addMember.bind(h.groups);
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockImplementationOnce(async (group, member) => {
+            await add(group, member);
+            throw new Error('timeout');
+          });
+        const first = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        jest
+          .spyOn(h.groups, 'removeMember')
+          .mockRejectedValueOnce(new Error('upstream down'));
+        await h.service.cancel(first.id, 'admin@example.com', 'No', {
+          isAdmin: true,
+        });
+        return h;
+      }
+
+      it('refuses a new grant until the removal is written, so no grant is undone', async () => {
+        const h = await pendingUndo();
+        const again = () =>
+          h.service.createRequest(
+            'user-001@example.com',
+            grant('user-001@example.com'),
+          );
+        await expect(again()).rejects.toMatchObject({
+          code: 'REMOVAL_PENDING',
+          status: 409,
+        });
+        await h.service.retryApproved();
+        expect((await again()).status).toBe('provisioned');
+        await h.service.retryApproved();
+        expect(h.members(VIEWERS)).toEqual(['user-001@example.com']);
+        expect(
+          await h.store.getSeat(VIEW, 'user-001@example.com'),
+        ).toBeDefined();
+      });
+
+      it('refuses the approval of a grant filed for that account too', async () => {
+        const h = await pendingUndo();
+        const filed = await h.service.createRequest(
+          'user-009@example.com',
+          grant('user-001@example.com'),
+        );
+        await expect(
+          h.service.approve(
+            filed.id,
+            'manager@example.com',
+            {},
+            { isAdmin: false },
+          ),
+        ).rejects.toMatchObject({ code: 'REMOVAL_PENDING' });
+      });
+
+      it('closes the removal as superseded, audited, when the account holds a seat', async () => {
+        const h = await pendingUndo();
+        // Seated by another way (a sync) while the removal waited.
+        await h.store.insertMembership({
+          userEmail: 'user-001@example.com',
+          groupId: VIEW,
+          source: 'sync',
+          provisionedAt: '2026-01-10T00:00:00.000Z',
+          status: 'active',
+        });
+        await h.service.retryApproved();
+        expect(h.members(VIEWERS)).toEqual(['user-001@example.com']);
+        expect(await h.store.listRequests({ statuses: ['approved'] })).toEqual(
+          [],
+        );
+        expect(await h.requestAudit()).toContainEqual([
+          'looker.request.reject',
+          'user-001@example.com',
+          'rejected',
+        ]);
+      });
+    });
 
     it('keeps retrying the other requests when one fails', async () => {
       const h = await setup({ shadowMode: true });
