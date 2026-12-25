@@ -116,7 +116,13 @@ export class AccessService {
     if (body.requestType === 'revoke') {
       return this.createRevoke(actor, target, body, ctx);
     }
-    await this.assertAccountMayHoldSeat(target);
+    // Same order for everybody: the address rule, then the group, then, for who may act for this account, the
+    // account. Anybody else is told nothing about somebody else's account: the request goes to the approvers.
+    this.assertAllowedDomain(target);
+    const asked = await this.validateGroup(body.groupId);
+    const actsForTarget =
+      target === actor || ctx.isAdmin || isManagerOf(asked, actor);
+    if (actsForTarget) await this.assertAccountMayHoldSeat(target);
     const { created, promoted } = await this.o.store.transaction(async tx => {
       const { group, tier } = await this.lockedGroup(tx, body.groupId);
       // Seats freed since the last decision go to the head of the queue before any new request.
@@ -128,8 +134,6 @@ export class AccessService {
       const open = group
         ? await tx.listRequests({ statuses: OPEN, groupIds: [group.id] })
         : [];
-      const isManager =
-        !!group?.managerEmail && normalizeEmail(group.managerEmail) === actor;
       const decision = decideRequest({
         targetEmail: target,
         requesterEmail: actor,
@@ -137,13 +141,18 @@ export class AccessService {
         tier,
         preApprovedDomains: this.o.config.governance.preApprovedDomains,
         defaultApprovers: this.o.config.governance.defaultApprovers,
-        groupMembers: seats.map(s => s.userEmail),
+        // Without that right, only the caller's own open requests are reported back to them.
+        groupMembers: actsForTarget ? seats.map(s => s.userEmail) : [],
         openRequestTargets: open
-          .filter(r => r.requestType !== 'revoke')
+          .filter(
+            r =>
+              r.requestType !== 'revoke' &&
+              (actsForTarget || r.requesterEmail === actor),
+          )
           .map(r => r.targetEmail),
         seatAvailable:
           !!group && !!state && seatAvailability(state, group.id).available,
-        requesterMayActForOthers: isManager || ctx.isAdmin,
+        requesterMayActForOthers: actsForTarget,
       });
       if (decision.outcome === 'refuse') throw new AccessError(decision.reason);
       const at = this.iso();
@@ -178,8 +187,28 @@ export class AccessService {
     ctx: ActorContext,
   ): Promise<StoredRequest> {
     const actor = normalizeEmail(actorEmail);
+    // A request for somebody else may have been filed without any look at the account: confirm it before a seat is
+    // reserved. Directory call outside the locks; its answer is used only once the actor is known to be an approver.
+    const filed = await this.o.store.getRequest(id);
+    const activity =
+      filed && filed.requesterEmail !== filed.targetEmail
+        ? await this.accountActivity(filed.targetEmail)
+        : undefined;
     const { decided, promoted } = await this.o.store.transaction(async tx => {
-      const { group, tier } = await this.decidable(tx, id, actor, ctx);
+      const { request, group, tier } = await this.decidable(tx, id, actor, ctx);
+      if (activity === 'unknown') throw directoryUnavailable();
+      // One account, one seat per group: never a second reservation.
+      if (await tx.getSeat(group.id, request.targetEmail)) {
+        throw new AccessError('ALREADY_MEMBER');
+      }
+      const reserved = await tx.listRequests({
+        statuses: ['approved', 'queued'],
+        groupIds: [group.id],
+        targetEmail: request.targetEmail,
+      });
+      if (reserved.some(r => r.requestType !== 'revoke')) {
+        throw new AccessError('DUPLICATE_REQUEST');
+      }
       const promotedFirst = await this.promoteInTx(tx, tier, 'system:queue');
       const state = await this.seatState(tx, tier);
       const free = seatAvailability(state, group.id).available;
@@ -263,10 +292,16 @@ export class AccessService {
       // Only now: a non-manager learns nothing about the directory.
       if (activity === 'unknown') throw directoryUnavailable();
       // Idempotence: one open operation per user and group.
-      const open = await tx.listRequests({
-        statuses: OPEN,
-        groupIds: [group.id],
-      });
+      // A grant still waiting for a decision for somebody who already has a seat holds nothing: not an operation.
+      const seated = new Set(seats.map(s => s.userEmail));
+      const open = (
+        await tx.listRequests({ statuses: OPEN, groupIds: [group.id] })
+      ).filter(
+        r =>
+          r.status !== 'pending_approval' ||
+          r.requestType !== 'grant' ||
+          !seated.has(r.targetEmail),
+      );
       if (
         open.some(
           r =>
@@ -348,9 +383,7 @@ export class AccessService {
     const created = await this.o.store.transaction(async tx => {
       const { group } = await this.lockedGroup(tx, body.groupId);
       if (!group) throw new AccessError('UNKNOWN_GROUP');
-      const isManager =
-        !!group.managerEmail && normalizeEmail(group.managerEmail) === actor;
-      if (target !== actor && !ctx.isAdmin && !isManager) {
+      if (target !== actor && !ctx.isAdmin && !isManagerOf(group, actor)) {
         throw new AccessError(
           'NOT_ALLOWED',
           'Only the user, the group manager or an admin may revoke a seat',
@@ -938,8 +971,18 @@ export class AccessService {
 
   // --- Internals: accounts ---
 
-  /** Refuses a seat for an account outside the allowed e-mail domains, inactive, or that the directory cannot confirm. */
-  private async assertAccountMayHoldSeat(email: string) {
+  /** The group a seat may be asked for; refuses an unknown or inactive one. */
+  private async validateGroup(groupId: string): Promise<ManagedGroup> {
+    const group = await this.o.store.getGroup(groupId);
+    if (!group) throw new AccessError('UNKNOWN_GROUP');
+    if (!group.active) throw new AccessError('GROUP_INACTIVE');
+    if (!this.o.config.tiers[group.roleTier]) {
+      throw new AccessError('UNKNOWN_TIER');
+    }
+    return group;
+  }
+
+  private assertAllowedDomain(email: string) {
     if (
       !isAllowedUserEmail(
         email,
@@ -951,6 +994,10 @@ export class AccessService {
         'This account is outside the allowed e-mail domains',
       );
     }
+  }
+
+  /** Refuses a seat for an account that is inactive, or that the directory cannot confirm. */
+  private async assertAccountMayHoldSeat(email: string) {
     const activity = await this.accountActivity(email);
     if (activity === 'inactive') {
       throw new AccessError(
@@ -1010,6 +1057,12 @@ export class AccessService {
   private iso() {
     return this.now().toISOString();
   }
+}
+
+function isManagerOf(group: ManagedGroup, email: string) {
+  return (
+    !!group.managerEmail && normalizeEmail(group.managerEmail) === email
+  );
 }
 
 function directoryUnavailable() {
