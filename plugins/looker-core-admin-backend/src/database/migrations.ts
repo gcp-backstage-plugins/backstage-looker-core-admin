@@ -203,6 +203,21 @@ const migrations: Migration[] = [
       });
     },
   },
+  {
+    // Whether the account was in the group before the plugin first tried to add it (#85). Additive and nullable:
+    // without a value, the membership is never taken back.
+    name: '20261225000002_request_was_member',
+    async up(knex) {
+      await knex.schema.alterTable(T.requests, t => {
+        t.boolean('was_member');
+      });
+    },
+    async down(knex) {
+      await knex.schema.alterTable(T.requests, t => {
+        t.dropColumn('was_member');
+      });
+    },
+  },
 ];
 
 const source: Knex.MigrationSource<Migration> = {

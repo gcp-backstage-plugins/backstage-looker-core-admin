@@ -33,6 +33,13 @@ export interface MembershipOperation {
 
 /** @public */
 export interface MembershipWriter {
+  /**
+   * Whether the account is a direct member of the group now. `undefined` when it cannot be told: the group could not
+   * be read, or nothing is sent for its environment (shadow mode). `undefined` is never "absent".
+   */
+  isMember(
+    op: Pick<MembershipOperation, 'groupId' | 'email'>,
+  ): Promise<boolean | undefined>;
   add(op: MembershipOperation): Promise<{ executed: boolean }>;
   remove(op: MembershipOperation): Promise<{ executed: boolean }>;
 }
@@ -52,6 +59,8 @@ export function createMembershipWriter(options: {
   logger: LoggerService;
   shadowModeFor: (env: string) => boolean;
   getGroup: (id: string) => Promise<ManagedGroup | undefined>;
+  /** The groups client refuses every write (`gcpCore.shadowMode`): nothing is read either. */
+  writesRefused?: boolean;
   /** Records each call really sent; absent when the groups client is simulated. */
   telemetry?: TelemetryRecorder;
 }): MembershipWriter {
@@ -97,7 +106,42 @@ export function createMembershipWriter(options: {
     });
     return { executed: result.executed };
   };
+  const isMember = async (
+    op: Pick<MembershipOperation, 'groupId' | 'email'>,
+  ) => {
+    const group = await options.getGroup(op.groupId);
+    if (
+      !group?.active ||
+      options.writesRefused ||
+      options.shadowModeFor(group.env)
+    ) {
+      return undefined;
+    }
+    const list = () => options.groupsClient.listMembers(group.groupEmail);
+    try {
+      const members = await (options.telemetry
+        ? options.telemetry.track(
+            {
+              target: 'cloudidentity',
+              operation: 'memberships.list',
+              origin: callOrigin(),
+            },
+            list,
+          )
+        : list());
+      const email = normalizeEmail(op.email);
+      return members.some(m => normalizeEmail(m.email) === email);
+    } catch (e) {
+      options.logger.warn(
+        `Members of group ${group.id} could not be read (${
+          e instanceof Error ? e.name : 'unknown error'
+        })`,
+      );
+      return undefined;
+    }
+  };
   return {
+    isMember,
     add: op => write('add', op),
     remove: op => write('remove', op),
   };

@@ -510,6 +510,7 @@ function toDto({
   confirmedAt: _confirmed,
   addAttemptedAt: _attempted,
   undoes: _undoes,
+  wasMember: _wasMember,
   ...r
 }: StoredRequest) {
   return {

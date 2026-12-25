@@ -116,6 +116,7 @@ describe.each(databases.eachSupportedId())(
           shadowModeFor: env =>
             cfg.environments.find(e => e.id === env)!.shadowMode,
           getGroup: id => store.getGroup(id),
+          writesRefused: core.settings.shadowMode,
         }),
         config: cfg,
         activityOf: async () => 'active',

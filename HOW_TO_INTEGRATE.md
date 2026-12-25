@@ -55,6 +55,19 @@ Status: **pre-alpha**. The packages are not published yet; phases 4 to 6 become 
 
 - GitHub Actions or GitLab CI; whether Workload Identity Federation is set up for the deployer.
 
+#### Members who are already in a group
+
+You can start with groups that have members. The plugin holds no seat for them and removes none of them on its own:
+
+- Right before it adds an account, it reads the group's direct members. It only takes a membership back (after an add
+  that failed, was cancelled or rejected) when it saw the account absent. When the account was there, or the group
+  could not be read, it stays, and the audit log says so (`looker.request.keep_member`, `details.membershipBefore`
+  `member` or `unknown`). Give the service account the right to list the members of each managed group.
+- A request made before this behaviour has no such record: nothing is taken back for it.
+- A member without a seat is counted by no cap. The drift engine reports it as `unseated_group_member`; the sync that
+  will raise the finding is not built yet, so compare each group with the seats yourself.
+- A request for such a member gives them a seat. From then on a revoke or a replacement removes them like anybody else.
+
 ## Phase 2. Configure
 
 - Copy the `lookerCoreAdmin` section of `templates/app-config.example.yaml` into your app-config, keep

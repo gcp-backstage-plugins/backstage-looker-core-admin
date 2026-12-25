@@ -642,6 +642,7 @@ export class AccessService {
       await this.completeAll(check.promoted ?? [], actor);
       return check.done!;
     }
+    await this.lookBeforeAdd(request, check.first);
     const added = await this.write('add', request, request.targetEmail, actor);
     if (added === 'refused') return this.failBySystem(request, actor);
     if (added === 'skipped' && check.first) {
@@ -680,6 +681,10 @@ export class AccessService {
         // A removal that takes an add back never removes somebody who holds a seat by now (#41).
         if (r.undoes && (await tx.getSeat(r.groupId, r.targetEmail))) {
           return this.rejectBySystem(tx, r, 'SUPERSEDED', actor);
+        }
+        // A take-back filed before the look was recorded (#85).
+        if (r.undoes && (await tx.getRequest(r.undoes))?.wasMember !== false) {
+          return this.rejectBySystem(tx, r, 'MEMBER_KEPT', actor);
         }
         return { write: r };
       },
@@ -759,6 +764,7 @@ export class AccessService {
       return check.done;
     }
     if (check.write) {
+      await this.lookBeforeAdd(request, check.first);
       const added = await this.write('add', request, incoming, actor);
       if (added === 'refused') return this.failBySystem(request, actor);
       if (added === 'skipped' && check.first) {
@@ -907,6 +913,19 @@ export class AccessService {
     }
   }
 
+  /**
+   * Looks, right before an add, whether the account is in the group already (#85): only one seen absent is ever taken
+   * back. Once an add has been tried, finding the account proves nothing, since that add may have put it there.
+   */
+  private async lookBeforeAdd(request: StoredRequest, first?: boolean) {
+    const present = await this.o.writer.isMember({
+      groupId: request.groupId,
+      email: request.targetEmail,
+    });
+    if (present === undefined || (present && !first)) return;
+    await this.o.store.recordMembershipBefore(request.id, present);
+  }
+
   /** Recorded before the add is sent: from here on, closing the request takes the membership back (#40). */
   private markAddAttempt(
     tx: LookerStore,
@@ -957,6 +976,13 @@ export class AccessService {
     if (!closed.addAttemptedAt) return undefined;
     const { groupId, targetEmail } = closed;
     if (await tx.getSeat(groupId, targetEmail)) return undefined;
+    // Only a membership seen absent before the add is the plugin's to take back (#85).
+    if (closed.wasMember !== false) {
+      await this.auditRequest(tx, 'keep_member', actor, closed, undefined, {
+        membershipBefore: closed.wasMember ? 'member' : 'unknown',
+      });
+      return undefined;
+    }
     const pending = await tx.listRequests({
       statuses: ['approved'],
       groupIds: [groupId],
@@ -969,6 +995,8 @@ export class AccessService {
       for (const later of waiting) {
         await tx.transitionRequest(later.id, ['approved'], {
           addAttemptedAt: later.addAttemptedAt ?? closed.addAttemptedAt,
+          // What the earlier request saw came before anything the later one can have seen.
+          wasMember: closed.wasMember ?? later.wasMember,
         });
       }
       return undefined;
