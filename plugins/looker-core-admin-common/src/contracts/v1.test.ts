@@ -431,3 +431,48 @@ describe('every response schema tolerates new fields', () => {
     ).toBe(true);
   });
 });
+
+describe('environment filter and breakdown (#64)', () => {
+  const row = {
+    key: 'env-a',
+    seats: 1,
+    idleOver30: 0,
+    idleOver60: 0,
+    monthlyCost: null,
+    annualCost: null,
+    unpricedSeats: 1,
+  };
+  const olderServer = {
+    byTier: [],
+    byDomain: [],
+    byCostCenter: [],
+    totals: row,
+  };
+
+  it('accepts env on the requests query, not a blank one', () => {
+    expect(listRequestsQuerySchema.parse({ env: 'env-a' })).toEqual({
+      env: 'env-a',
+    });
+    expect(refusedPaths(listRequestsQuerySchema, { env: ' ' })).toEqual([
+      'env',
+    ]);
+  });
+
+  it('reads the summary of a server with and without the breakdown', () => {
+    expect(
+      reportingSummaryResponseSchema.parse(olderServer).byEnvironment,
+    ).toBeUndefined();
+    expect(
+      reportingSummaryResponseSchema.parse({
+        ...olderServer,
+        byEnvironment: [row],
+      }).byEnvironment,
+    ).toEqual([row]);
+    expect(
+      refusedPaths(reportingSummaryResponseSchema, {
+        ...olderServer,
+        byEnvironment: [{ key: 'env-a' }],
+      }),
+    ).toContain('byEnvironment.0.seats');
+  });
+});

@@ -54,7 +54,7 @@ answers 403 with the suite error envelope.
 |---|---|---|
 | none (signed-in user) | `GET /v1/me`, `GET /v1/groups` | |
 | `looker.request.create` | `POST /v1/requests` | grant or self-revoke; revoking someone else needs the group manager or `looker.admin.manage` |
-| `looker.request.read` | `GET /v1/requests` | `scope=mine` (default) or `managed` (groups you manage; every group for a default approver) |
+| `looker.request.read` | `GET /v1/requests` | `scope=mine` (default) or `managed` (groups you manage; every group for a default approver); `env` keeps one environment |
 | `looker.request.approve` | `POST /v1/requests/{id}/approve`, `/reject` | the caller must also be an approver of that request (or hold `looker.admin.manage`), never its requester or target |
 | `looker.user.replace` | `POST /v1/replacements` | the caller must also be the group manager or hold `looker.admin.manage` |
 | `looker.reporting.read` | `GET /v1/reporting/summary`, `GET /v1/reporting/export.csv` | |
