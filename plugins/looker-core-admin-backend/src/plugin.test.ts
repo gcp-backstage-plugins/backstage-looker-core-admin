@@ -6,6 +6,12 @@ import {
 } from '@backstage/backend-test-utils';
 import { catalogServiceMock } from '@backstage/plugin-catalog-node/testUtils';
 import request from 'supertest';
+import { createServiceFactory } from '@backstage/backend-plugin-api';
+import {
+  createSimulatedCloudIdentityGroupsClient,
+  gcpCoreServiceRef,
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { LOOKER_TABLES, migrateLatest } from './database/migrations';
 import { activityFor, lookerCoreAdminPlugin, providerProblems } from './plugin';
 import { readLookerCoreAdminConfig } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
 
@@ -111,6 +117,8 @@ describe('lookerCoreAdminPlugin', () => {
       async function start(
         prepare?: (knex: any) => Promise<void>,
         entities: any[] = [userEntity],
+        data: Record<string, unknown> = { lookerCoreAdmin: validSection },
+        features: any[] = [],
       ) {
         const knex = await databases.init(databaseId);
         await prepare?.(knex);
@@ -121,9 +129,8 @@ describe('lookerCoreAdminPlugin', () => {
             logger.factory,
             mockServices.database.factory({ knex }),
             catalogServiceMock.factory({ entities }),
-            mockServices.rootConfig.factory({
-              data: { lookerCoreAdmin: validSection },
-            }),
+            mockServices.rootConfig.factory({ data: data as any }),
+            ...features,
           ],
         });
         return { ...backend, logger, knex };
@@ -166,6 +173,116 @@ describe('lookerCoreAdminPlugin', () => {
             justification: 'Dashboards',
           });
         expect([res.status, res.body.status]).toEqual([201, 'approved']);
+      });
+
+      /** Real-looking providers whose clients the test holds: gcp-core is replaced, nothing leaves the process. */
+      function liveProviders() {
+        const groups = createSimulatedCloudIdentityGroupsClient({
+          'looker-alpha-viewers@example.com': [],
+        });
+        const gcpCore = createServiceFactory({
+          service: gcpCoreServiceRef,
+          deps: {},
+          factory: () =>
+            ({
+              settings: { clientsMode: 'google', directoryMode: 'http' },
+              clients: { cloudIdentityGroups: groups },
+              directory: {
+                getAccount: async (email: string) => ({
+                  email,
+                  activity: 'active',
+                  attributes: {},
+                }),
+              },
+            } as any),
+        });
+        const data = {
+          lookerCoreAdmin: {
+            ...validSection,
+            shadowMode: false,
+            providers: {
+              cloudIdentity: { mode: 'google' },
+              directory: { mode: 'gcp-core' },
+            },
+          },
+        };
+        return { groups, data, features: [gcpCore] };
+      }
+
+      it('records its outbound calls in the telemetry table, without any address (#14)', async () => {
+        const live = liveProviders();
+        const add = live.groups.addMember.bind(live.groups);
+        jest
+          .spyOn(live.groups, 'addMember')
+          .mockRejectedValueOnce(new Error('upstream down'))
+          .mockImplementation(add);
+        const { server, knex } = await start(
+          undefined,
+          [userEntity],
+          live.data,
+          live.features,
+        );
+        const rows = async () =>
+          (await knex(LOOKER_TABLES.telemetry).orderBy('id')).map(
+            (r: any) => `${r.origin} ${r.target} ${r.operation} ${r.outcome}`,
+          );
+        await request(server)
+          .post('/api/looker-core-admin/v1/requests')
+          .set(asUser)
+          .send({
+            requestType: 'grant',
+            groupId: 'dev:looker-alpha-viewers@example.com',
+            justification: 'Dashboards',
+          });
+        expect(await rows()).toEqual([
+          // One look at the account when filing, one before the write.
+          'UX directory accounts.get ok',
+          'UX directory accounts.get ok',
+          'UX cloudidentity memberships.add error',
+        ]);
+
+        await request(server)
+          .post('/api/looker-core-admin/v1/admin/sync')
+          .set(asUser);
+        for (let i = 0; i < 100 && (await rows()).length < 5; i++) {
+          await new Promise(r => setTimeout(r, 50));
+        }
+        expect((await rows()).slice(3)).toEqual([
+          'JOB directory accounts.get ok',
+          'JOB cloudidentity memberships.add ok',
+        ]);
+        expect(
+          JSON.stringify(await knex(LOOKER_TABLES.telemetry)),
+        ).not.toContain('@');
+      });
+
+      it('purges telemetry older than 10 days, and records nothing for simulated providers (#14)', async () => {
+        const event = (daysAgo: number, operation: string) => ({
+          occurred_at: new Date(Date.now() - daysAgo * 86_400_000),
+          target: 'looker',
+          operation,
+          origin: 'JOB',
+          duration_ms: 1,
+          outcome: 'ok',
+        });
+        const { server, knex } = await start(async db => {
+          await migrateLatest(db);
+          await db(LOOKER_TABLES.telemetry).insert([
+            event(11, 'old'),
+            event(9, 'recent'),
+          ]);
+        });
+        await request(server)
+          .post('/api/looker-core-admin/v1/requests')
+          .set(asUser)
+          .send({
+            requestType: 'grant',
+            groupId: 'dev:looker-alpha-viewers@example.com',
+            justification: 'Dashboards',
+          });
+        expect(
+          (await knex(LOOKER_TABLES.telemetry)).map((r: any) => r.operation),
+        ).toEqual(['recent']);
       });
 
       it('refuses a catalog e-mail outside the suite format and logs the address once, from the identity resolver', async () => {
