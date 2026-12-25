@@ -1086,6 +1086,27 @@ describe.each(databases.eachSupportedId())(
         ).toEqual(['grant approved', 'grant rejected', 'revoke revoked']);
       });
 
+      it('takes the member back when the grant it was left to is cancelled untried', async () => {
+        const h = await setup();
+        failsAfter(h, async () => {
+          await cancelPending(h);
+          // A later grant waits, its own add not sent yet.
+          h.setShadowMode(true);
+          await h.service.createRequest(
+            'user-001@example.com',
+            grant('user-001@example.com'),
+          );
+          h.setShadowMode(false);
+        });
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        expect(h.members(VIEWERS)).toEqual(['user-001@example.com']);
+        await cancelPending(h);
+        expect(h.members(VIEWERS)).toEqual([]);
+      });
+
       it('keeps a member who holds a seat by another way', async () => {
         const h = await setup();
         landsThenFails(h);

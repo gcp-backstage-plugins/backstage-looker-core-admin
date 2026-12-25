@@ -962,8 +962,18 @@ export class AccessService {
       groupIds: [groupId],
       targetEmail,
     });
+    // A later request still waiting for its own write keeps the member, and inherits the attempt: closing it takes
+    // the member back in its turn.
+    const waiting = pending.filter(p => p.requestType !== 'revoke');
+    if (waiting.length > 0) {
+      for (const later of waiting) {
+        await tx.transitionRequest(later.id, ['approved'], {
+          addAttemptedAt: later.addAttemptedAt ?? closed.addAttemptedAt,
+        });
+      }
+      return undefined;
+    }
     // A second removal beside a pending one is harmless; one already in flight may have left before the add landed.
-    if (pending.some(p => p.requestType !== 'revoke')) return undefined;
     return this.insertRevoke(tx, {
       actor,
       target: targetEmail,
