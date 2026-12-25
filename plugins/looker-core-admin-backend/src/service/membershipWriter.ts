@@ -36,6 +36,8 @@ export interface MembershipWriter {
   /**
    * Whether the account is a direct member of the group now. `undefined` when it cannot be told: the group could not
    * be read, or nothing is sent for its environment (shadow mode). `undefined` is never "absent".
+   * Asked with the client's direct look-up (`lookupMember`); the group is listed when the client has none, or when the
+   * look-up cannot confirm an absence (`unconfirmed`, every non-member of a group over 1,000 members).
    */
   isMember(
     op: Pick<MembershipOperation, 'groupId' | 'email'>,
@@ -117,27 +119,36 @@ export function createMembershipWriter(options: {
     ) {
       return undefined;
     }
-    const list = () => options.groupsClient.listMembers(group.groupEmail);
-    try {
-      const members = await (options.telemetry
+    const client = options.groupsClient;
+    const email = normalizeEmail(op.email);
+    const read = <T>(operation: string, send: () => Promise<T>) =>
+      options.telemetry
         ? options.telemetry.track(
-            {
-              target: 'cloudidentity',
-              operation: 'memberships.list',
-              origin: callOrigin(),
-            },
-            list,
+            { target: 'cloudidentity', operation, origin: callOrigin() },
+            send,
           )
-        : list());
-      const email = normalizeEmail(op.email);
-      return members.some(m => normalizeEmail(m.email) === email);
-    } catch (e) {
+        : send();
+    const unreadable = (why: string) => {
       options.logger.warn(
-        `Members of group ${group.id} could not be read (${
-          e instanceof Error ? e.name : 'unknown error'
-        })`,
+        `Members of group ${group.id} could not be read (${why})`,
       );
       return undefined;
+    };
+    try {
+      if (client.lookupMember) {
+        const found = await read('memberships.lookup', () =>
+          client.lookupMember!(group.groupEmail, email),
+        );
+        if (found.status !== 'unknown') return found.status === 'member';
+        // What a non-member of a group larger than one page (1,000) reads: only the whole list can tell.
+        if (found.reason !== 'unconfirmed') return unreadable(found.reason);
+      }
+      const members = await read('memberships.list', () =>
+        client.listMembers(group.groupEmail),
+      );
+      return members.some(m => normalizeEmail(m.email) === email);
+    } catch (e) {
+      return unreadable(e instanceof Error ? e.name : 'unknown error');
     }
   };
   return {

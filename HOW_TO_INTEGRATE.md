@@ -59,10 +59,15 @@ Status: **pre-alpha**. The packages are not published yet; phases 4 to 6 become 
 
 You can start with groups that have members. The plugin holds no seat for them and removes none of them on its own:
 
-- Right before it adds an account, it reads the group's direct members. It only takes a membership back (after an add
-  that failed, was cancelled or rejected) when it saw the account absent. When the account was there, or the group
-  could not be read, it stays, and the audit log says so (`looker.request.keep_member`, `details.membershipBefore`
-  `member` or `unknown`). Give the service account the right to list the members of each managed group.
+- Right before it adds an account, it asks whether the account is a direct member (gcp-core `lookupMember`). It only
+  takes a membership back (after an add that failed, was cancelled or rejected) when the answer was that the account is
+  absent. When the account was there, or it could not be told, it stays, and the audit log says so
+  (`looker.request.keep_member`, `details.membershipBefore` `member` or `unknown`).
+- It lists the group instead in two cases: your own Cloud Identity client has no `lookupMember`, or the look-up cannot
+  confirm an absence, which is what every non-member of a group over 1,000 members reads.
+- Give the service account the right to look up and list the members of each managed group
+  ([IAM](docs/iam-permissions.md)). Check on a real test group what Google answers for an account that is not a member
+  and for an alias: neither is documented.
 - A request made before this behaviour has no such record: nothing is taken back for it.
 - A member without a seat is counted by no cap. The drift engine reports it as `unseated_group_member`; the sync that
   will raise the finding is not built yet, so compare each group with the seats yourself.
@@ -179,8 +184,8 @@ install: the one of [README › Install](README.md#install), or the one of the p
 
 ```json
   "resolutions": {
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=7f3f283e21e5932024d295ccae680f09b0152825",
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=7f3f283e21e5932024d295ccae680f09b0152825",
+    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=dd90eec3991badb85523fe5c75ecb231d6316e5f",
+    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=dd90eec3991badb85523fe5c75ecb231d6316e5f",
     "@gcp-backstage/backstage-plugin-looker-core-admin": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin&commit=<sha>",
     "@gcp-backstage/backstage-plugin-looker-core-admin-backend": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin-backend&commit=<sha>",
     "@gcp-backstage/backstage-plugin-looker-core-admin-common": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin-common&commit=<sha>",
