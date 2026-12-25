@@ -113,12 +113,12 @@ preview: `docs/assets/*.html`, rendered to PNG with Playwright.
 
 <!-- Kept up to date by `/readme-update` at the end of each lot: one line per lot, state re-read from the issues. -->
 <!-- harness:begin progress -->
-| Lot | Scope | State | Issue / PR |
+| Lot | State | Done | Issue / PR |
 |---|---|---|---|
-| LOT-001 | M1 Contracts and pure engines | ⚪ to do | #1 (#5–#13) |
-| LOT-002 | M2 Backend core and simulators | ⚪ to do | #2 (#14–#19) |
-| LOT-003 | M3 Lifecycle jobs and Scaffolder | ⚪ to do | #3 (#20–#23) |
-| LOT-004 | M4 Frontend, catalog and release kit | ⚪ to do | #4 (#24–#28) |
+| LOT-001 — M1 Contracts and pure engines | 🟢 shipped | 11/11 | [#1](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/1) · [#37](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/37) |
+| LOT-002 — M2 Backend core and simulators | 🔵 in progress | 6/8 | [#2](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/2) |
+| LOT-003 — M3 Lifecycle jobs and Scaffolder | 🔴 blocked | 0/4 | [#3](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/3) |
+| LOT-004 — M4 Frontend, catalog and release kit | 🔴 blocked ⚠ #28: 2 status labels | 1/7 | [#4](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/4) |
 <!-- harness:end progress -->
 
 States: ⚪ to do · 🔵 in progress · 🟠 in review · 🔴 blocked · 🟢 shipped.
@@ -129,6 +129,8 @@ One root, `lookerCoreAdmin`, typed by [`config.d.ts`](plugins/looker-core-admin-
 in [`templates/app-config.example.yaml`](templates/app-config.example.yaml): environments (one Looker instance
 each), licence tiers with unit cost, caps and inactivity policy, managed groups, schedules, and providers
 (`simulated` for a zero-cloud demo). `shadowMode: true` is the default. Permissions: [docs/iam-permissions.md](docs/iam-permissions.md).
+The REST contract is described in
+[`openapi.json`](plugins/looker-core-admin-backend/openapi.json), generated from the Zod contracts (`yarn openapi:generate`).
 
 ## Source map
 
