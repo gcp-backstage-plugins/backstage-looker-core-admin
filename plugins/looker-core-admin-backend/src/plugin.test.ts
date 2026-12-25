@@ -231,21 +231,21 @@ describe('lookerCoreAdminPlugin', () => {
         // user-002 has a request of their own open.
         expect(await file('user-002', undefined)).toEqual([201, 'approved']);
 
-        // For somebody else, the group is validated first, whatever the address is.
+        // The group is validated before the account.
         for (const target of ['user-002', 'nobody']) {
           expect(await file('user-001', target, 'dev:none')).toEqual([
             404,
             'UNKNOWN_GROUP',
           ]);
         }
-        // ...and every address then goes to the approvers alike.
+        // A request filed for somebody else is then pending approval.
         for (const target of ['user-002', 'user-004', 'nobody']) {
           expect(await file('user-001', target)).toEqual([
             201,
             'pending_approval',
           ]);
         }
-        // One's own second request, the group manager's, and one already filed by the caller keep their reason.
+        // Duplicates, and the account check of the group manager.
         expect(await file('user-002', undefined)).toEqual([
           409,
           'DUPLICATE_REQUEST',

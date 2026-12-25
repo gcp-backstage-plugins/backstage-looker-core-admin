@@ -307,7 +307,9 @@ describe.each(databases.eachSupportedId())(
       // The entry time is the creation time itself, not a fallback read from `created_at`.
       expect(stored!.queuedAt).toBeDefined();
       expect(stored!.queuedAt).toBe(stored!.createdAt);
-      const raw = await knex(LOOKER_TABLES.requests).where({ id: q.id }).first();
+      const raw = await knex(LOOKER_TABLES.requests)
+        .where({ id: q.id })
+        .first();
       expect(raw.queued_at).not.toBeNull();
     });
 
@@ -780,7 +782,7 @@ describe.each(databases.eachSupportedId())(
         },
       );
 
-      it('looks up the account of somebody else only once an approver decides', async () => {
+      it('validates the account of a request for somebody else when it is approved', async () => {
         const h = await setup({
           activity: {
             'user-002@example.com': 'inactive',
@@ -799,22 +801,48 @@ describe.each(databases.eachSupportedId())(
         expect(h.logger.warn).not.toHaveBeenCalled();
         const decide = (id: string) =>
           h.service.approve(id, 'manager@example.com', {}, { isAdmin: false });
-        // An account the directory does not confirm takes no seat.
-        for (const r of [unseen, outage]) {
-          await expect(decide(r.id)).rejects.toMatchObject({
-            code: 'UPSTREAM_UNAVAILABLE',
-          });
+        // An account that cannot hold a seat, or that the directory does not confirm, takes none.
+        for (const [r, code] of [
+          [gone, 'TARGET_INACTIVE'],
+          [unseen, 'UPSTREAM_UNAVAILABLE'],
+          [outage, 'UPSTREAM_UNAVAILABLE'],
+        ] as const) {
+          await expect(decide(r.id)).rejects.toMatchObject({ code });
           expect((await h.store.getRequest(r.id))!.status).toBe(
             'pending_approval',
           );
+          // Eligibility is checked first.
+          await expect(
+            h.service.approve(
+              r.id,
+              'user-009@example.com',
+              {},
+              { isAdmin: false },
+            ),
+          ).rejects.toMatchObject({ code: 'NOT_AN_APPROVER' });
         }
-        expect(await decide(gone.id)).toMatchObject({
-          status: 'rejected',
-          decisionReason: 'TARGET_INACTIVE',
+      });
+
+      it('validates an administrator filing for somebody else like the group manager', async () => {
+        const h = await setup({
+          activity: { 'user-003@example.com': 'unknown' },
+        });
+        const asAdmin = (target: string) =>
+          h.service.createRequest('admin@example.com', grant(target), {
+            isAdmin: true,
+          });
+        await expect(asAdmin('user-003@example.com')).rejects.toMatchObject({
+          code: 'UPSTREAM_UNAVAILABLE',
+        });
+        expect((await asAdmin('user-001@example.com')).status).toBe(
+          'provisioned',
+        );
+        await expect(asAdmin('user-001@example.com')).rejects.toMatchObject({
+          code: 'ALREADY_MEMBER',
         });
       });
 
-      it('tells nobody but an approver that an account already has a seat or a request', async () => {
+      it('keeps one account to one seat per group across approvals', async () => {
         const h = await setup({ devSeatCap: 1 });
         const approve = (id: string) =>
           h.service.approve(id, 'approver@example.com', {}, { isAdmin: false });
@@ -1087,7 +1115,9 @@ describe.each(databases.eachSupportedId())(
           await h.store.getSeat(VIEW, 'user-002@example.com'),
         ).toBeDefined();
         expect(h.logger.warn).toHaveBeenCalledWith(
-          `Request ${removal!.id}: Cloud Identity refused the revoke for good (INVALID_REQUEST); request failed, seat released; the account may still be in the group: remove it by hand`,
+          `Request ${
+            removal!.id
+          }: Cloud Identity refused the revoke for good (INVALID_REQUEST); request failed, seat released; the account may still be in the group: remove it by hand`,
         );
       });
 
@@ -1235,9 +1265,18 @@ describe.each(databases.eachSupportedId())(
           'user-009@example.com',
           grant(body.outgoingUserEmail),
         );
-        await expect(h.service.replace(manager, body, ctx)).resolves.toMatchObject(
-          { status: 'provisioned' },
-        );
+        await expect(
+          h.service.replace(manager, body, ctx),
+        ).resolves.toMatchObject({ status: 'provisioned' });
+      });
+
+      it('checks who asks before answering about the incoming user', async () => {
+        const h = await withMember({
+          activity: { 'user-002@example.com': 'unknown' },
+        });
+        await expect(
+          h.service.replace('user-009@example.com', body, ctx),
+        ).rejects.toMatchObject({ code: 'NOT_ALLOWED' });
       });
 
       it('answers 503 when the directory cannot confirm the incoming user', async () => {

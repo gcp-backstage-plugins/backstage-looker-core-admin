@@ -117,7 +117,7 @@ export class AccessService {
       return this.createRevoke(actor, target, body, ctx);
     }
     // Same order for everybody: the address rule, then the group, then, for who may act for this account, the
-    // account. Anybody else is told nothing about somebody else's account: the request goes to the approvers.
+    // account. Every other request is validated when it is decided.
     this.assertAllowedDomain(target);
     const asked = await this.validateGroup(body.groupId);
     const actsForTarget =
@@ -141,7 +141,7 @@ export class AccessService {
         tier,
         preApprovedDomains: this.o.config.governance.preApprovedDomains,
         defaultApprovers: this.o.config.governance.defaultApprovers,
-        // Without that right, only the caller's own open requests are reported back to them.
+        // Without that right, a duplicate is one of the caller's own open requests.
         groupMembers: actsForTarget ? seats.map(s => s.userEmail) : [],
         openRequestTargets: open
           .filter(
@@ -187,16 +187,22 @@ export class AccessService {
     ctx: ActorContext,
   ): Promise<StoredRequest> {
     const actor = normalizeEmail(actorEmail);
-    // A request for somebody else may have been filed without any look at the account: confirm it before a seat is
-    // reserved. Directory call outside the locks; its answer is used only once the actor is known to be an approver.
+    // Directory call outside the locks; its answer counts only after the eligibility check.
     const filed = await this.o.store.getRequest(id);
-    const activity =
-      filed && filed.requesterEmail !== filed.targetEmail
-        ? await this.accountActivity(filed.targetEmail)
-        : undefined;
+    const activity = filed
+      ? await this.accountActivity(filed.targetEmail)
+      : undefined;
     const { decided, promoted } = await this.o.store.transaction(async tx => {
       const { request, group, tier } = await this.decidable(tx, id, actor, ctx);
-      if (activity === 'unknown') throw directoryUnavailable();
+      // Refused here, the request stays pending: the approver rejects it with their own reason, or tries again.
+      if (activity === 'inactive') throw inactiveAccount();
+      // A request of one's own was validated when filed: an approval recorded during an outage is retried.
+      if (
+        activity === 'unknown' &&
+        request.requesterEmail !== request.targetEmail
+      ) {
+        throw directoryUnavailable();
+      }
       // One account, one seat per group: never a second reservation.
       if (await tx.getSeat(group.id, request.targetEmail)) {
         throw new AccessError('ALREADY_MEMBER');
@@ -289,7 +295,7 @@ export class AccessService {
         incomingActive: activity !== 'inactive',
       });
       if (!plan.ok) throw new AccessError(plan.reason);
-      // Only now: a non-manager learns nothing about the directory.
+      // The requester was authorised by the plan above.
       if (activity === 'unknown') throw directoryUnavailable();
       // Idempotence: one open operation per user and group.
       // A grant still waiting for a decision for somebody who already has a seat holds nothing: not an operation.
@@ -777,8 +783,7 @@ export class AccessService {
           return { done: r ?? request, promoted: [], changed: false };
         if (r.requestType === 'revoke') {
           const seat = await tx.getSeat(r.groupId, r.targetEmail);
-          if (seat)
-            await tx.updateMembership(seat.id, { status: 'reclaimed' });
+          if (seat) await tx.updateMembership(seat.id, { status: 'reclaimed' });
         }
         const failed = await tx.transitionRequest(r.id, ['approved'], {
           status: 'failed',
@@ -999,12 +1004,7 @@ export class AccessService {
   /** Refuses a seat for an account that is inactive, or that the directory cannot confirm. */
   private async assertAccountMayHoldSeat(email: string) {
     const activity = await this.accountActivity(email);
-    if (activity === 'inactive') {
-      throw new AccessError(
-        'TARGET_INACTIVE',
-        'The directory reports this account as inactive',
-      );
-    }
+    if (activity === 'inactive') throw inactiveAccount();
     if (activity === 'unknown') throw directoryUnavailable();
   }
 
@@ -1060,8 +1060,13 @@ export class AccessService {
 }
 
 function isManagerOf(group: ManagedGroup, email: string) {
-  return (
-    !!group.managerEmail && normalizeEmail(group.managerEmail) === email
+  return !!group.managerEmail && normalizeEmail(group.managerEmail) === email;
+}
+
+function inactiveAccount() {
+  return new AccessError(
+    'TARGET_INACTIVE',
+    'The directory reports this account as inactive',
   );
 }
 

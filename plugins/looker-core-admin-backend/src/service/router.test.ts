@@ -128,6 +128,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       health?: 'ok' | 'degraded';
       identityError?: Error;
       secondEnv?: boolean;
+      inactive?: string[];
     } = {},
   ) {
     for (const t of [
@@ -162,7 +163,8 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       store,
       writer,
       config: cfg,
-      activityOf: async () => 'active',
+      activityOf: async email =>
+        opts.inactive?.includes(email) ? 'inactive' : 'active',
       logger,
     });
     const allowed = new Set(opts.allowed ?? ALL);
@@ -580,6 +582,99 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       403,
       'NOT_AN_APPROVER',
     ]);
+  });
+
+  describe('the reason of a request closed by the system', () => {
+    const reasons = [
+      'TARGET_INACTIVE',
+      'TARGET_UNCONFIRMED',
+      'TARGET_REFUSED',
+      'INCOMING_INACTIVE',
+      'ALREADY_MEMBER',
+      'NOT_A_MEMBER',
+      'SUPERSEDED',
+    ];
+    async function closed(allowed?: string[]) {
+      const h = await setup({ allowed });
+      for (const reason of [...reasons, 'GROUP_INACTIVE', 'Not this time']) {
+        await h.store.insertRequest({
+          requestType: 'grant',
+          requesterEmail: 'user-001@example.com',
+          targetEmail: 'user-002@example.com',
+          groupId: VIEW,
+          status: 'rejected',
+          decisionReason: reason,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      const read = async (user: string, path: string) => {
+        const res = await request(h.app)
+          .get(`/api/looker-core-admin${path}`)
+          .set(as(user));
+        const items = res.body.items ?? res.body.requests;
+        return items
+          .map((r: any) => {
+            expect(r.decisionReason).toBe(r.reason);
+            return r.reason;
+          })
+          .sort();
+      };
+      return { ...h, read };
+    }
+    const all = [...reasons, 'GROUP_INACTIVE', 'Not this time'].sort();
+    const neutral = [
+      ...reasons.map(() => 'CLOSED_BY_SYSTEM'),
+      'GROUP_INACTIVE',
+      'Not this time',
+    ].sort();
+    const notAdmin = ALL.filter(p => !p.startsWith('looker.admin'));
+
+    it.each([['/v1/me'], ['/v1/requests']])(
+      'is neutral on %s for a requester without a role on the request',
+      async path => {
+        const h = await closed(notAdmin);
+        expect(await h.read('user-001', path)).toEqual(neutral);
+      },
+    );
+
+    it.each([
+      ['the account itself', 'user-002', '/v1/me'],
+      ['the group manager', 'manager', '/v1/requests?scope=managed'],
+      ['an approver', 'approver', '/v1/requests?scope=managed'],
+    ])('is given to %s', async (_who, user, path) => {
+      const h = await closed(notAdmin);
+      expect(await h.read(user, path)).toEqual(all);
+    });
+
+    it.each([['looker.admin.read'], ['looker.admin.manage']])(
+      'is given to a holder of %s',
+      async permission => {
+        const h = await closed([...notAdmin, permission]);
+        expect(await h.read('user-001', '/v1/requests')).toEqual(all);
+      },
+    );
+  });
+
+  it('answers 409 to the approver and keeps the request pending for an account that cannot hold a seat', async () => {
+    const { app, store } = await setup({
+      inactive: ['user-002@example.com'],
+      allowed: ALL.filter(p => p !== 'looker.admin.manage'),
+    });
+    const filed = await request(app)
+      .post('/api/looker-core-admin/v1/requests')
+      .set(as('user-001'))
+      .send(grant(DEV, { targetEmail: 'user-002@example.com' }));
+    const res = await request(app)
+      .post(`/api/looker-core-admin/v1/requests/${filed.body.id}/approve`)
+      .set(as('approver'))
+      .send({});
+    expect([res.status, res.body.error?.code]).toEqual([
+      409,
+      'TARGET_INACTIVE',
+    ]);
+    expect((await store.getRequest(filed.body.id))!.status).toBe(
+      'pending_approval',
+    );
   });
 
   it('replaces a user through POST /replacements', async () => {
