@@ -799,6 +799,31 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect(writes.body.items[0].details.outcome).toBe('failed');
   });
 
+  it('gives everybody a comment on a request that was not closed, whatever it looks like', async () => {
+    const { app, store } = await setup({
+      allowed: ALL.filter(p => !p.startsWith('looker.admin')),
+    });
+    for (const status of ['provisioned', 'queued', 'approved'] as const) {
+      await store.insertRequest({
+        requestType: 'grant',
+        requesterEmail: 'user-001@example.com',
+        targetEmail: 'user-002@example.com',
+        groupId: VIEW,
+        status,
+        decisionReason: 'OK',
+        createdAt: new Date().toISOString(),
+      });
+    }
+    const res = await request(app)
+      .get('/api/looker-core-admin/v1/me')
+      .set(as('user-001'));
+    expect(res.body.requests.map((r: any) => r.reason)).toEqual([
+      'OK',
+      'OK',
+      'OK',
+    ]);
+  });
+
   it('filters the audit log by a job as actor', async () => {
     const { app, store } = await setup();
     for (const actor of ['system:looker-sync', 'user-001@example.com']) {

@@ -1403,6 +1403,57 @@ describe.each(databases.eachSupportedId())(
         expect(lookup).not.toHaveBeenCalled();
       });
 
+      it('checks eligibility again under the locks, when approving and replacing', async () => {
+        const h = await setup();
+        const filed = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-002@example.com', VIEW_B),
+        );
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        // The manager of the groups changes while the account is being looked up.
+        const handOver = () =>
+          Object.defineProperty(h.activity, 'user-002@example.com', {
+            configurable: true,
+            get: () =>
+              h.store
+                .syncManagedGroups(
+                  h.cfg.governance.managedGroups.map(g => ({
+                    ...g,
+                    managerEmail: 'user-008@example.com',
+                  })),
+                )
+                .then(() => 'active'),
+          });
+        const restore = () =>
+          h.store.syncManagedGroups(h.cfg.governance.managedGroups);
+        handOver();
+        await expect(
+          h.service.approve(
+            filed.id,
+            'manager@example.com',
+            {},
+            { isAdmin: false },
+          ),
+        ).rejects.toMatchObject({ code: 'NOT_AN_APPROVER' });
+        await restore();
+        handOver();
+        await expect(
+          h.service.replace(
+            'manager@example.com',
+            {
+              groupId: VIEW,
+              outgoingUserEmail: 'user-001@example.com',
+              incomingUserEmail: 'user-002@example.com',
+              reason: 'Team change',
+            },
+            { isAdmin: false },
+          ),
+        ).rejects.toMatchObject({ code: 'NOT_ALLOWED' });
+      });
+
       it('records the approval of a request of one’s own during a directory outage', async () => {
         const h = await setup();
         const filed = await h.service.createRequest(

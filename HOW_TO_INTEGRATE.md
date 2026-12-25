@@ -252,8 +252,8 @@ up first and counts an absent one as removed. That needs the service account to 
 is a missing right, restore the right. A removal marked `shadow_skip` is not sent at all: it waits for shadow mode to be
 off for its environment, and an environment taken out of the configuration counts as shadow mode, so put its entry back.
 
-Until the removal is written, the seat stays counted. When it is the take-back of an add, the account also gets no new
-grant on that group (`409 REMOVAL_PENDING`); other accounts are not affected.
+Until it is written, an ordinary removal keeps the seat counted. The take-back of an add holds no seat: the account
+gets no new grant on that group meanwhile (`409 REMOVAL_PENDING`). Other accounts are not affected.
 
 ## Phase 7. Report upstream
 

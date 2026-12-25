@@ -189,6 +189,8 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
         full ||
           r.targetEmail === viewer.email ||
           managers.get(r.groupId) === viewer.email ||
+          // Only a closed request carries a system reason: a comment on any other was typed by a person.
+          (r.status !== 'rejected' && r.status !== 'failed') ||
           tellsNothing(r.decisionReason)
           ? r
           : { ...r, decisionReason: 'CLOSED_BY_SYSTEM' },
