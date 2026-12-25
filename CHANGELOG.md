@@ -28,6 +28,11 @@ the date they reached `master` (UTC). Pending entries are in [changelog.d/](chan
 - A request closed after its add to the group was tried now takes the membership back, with a `revoke` request that is
   retried until written (#78).
 - Shared foundation `gcp-core` moved to commit `7f3f283` (#74).
+- Before an add, the account is looked up in the group instead of the group being listed. The group is still listed
+  for your own groups client without `lookupMember`, and when an absence cannot be confirmed (groups over 1,000
+  members). An account that is absent costs 3 reads in a small group and 13 in a group of 5,000 members: the gain is
+  safety for an account known by another address, not fewer calls (#88).
+- Shared foundation `gcp-core` moved to commit `dd90eec` (#88).
 
 ### Fixed
 
@@ -71,6 +76,11 @@ the date they reached `master` (UTC). Pending entries are in [changelog.d/](chan
   `409 ALREADY_MEMBER`, `409 DUPLICATE_REQUEST`, `409 REMOVAL_PENDING` or `503 UPSTREAM_UNAVAILABLE`
   and the request stays pending; `reason` may be `CLOSED_BY_SYSTEM` (#80).
 - Move the `gcp-core` lines of your `resolutions` with the plugin's (#74).
+- Keep the service account able to look up and list the members of each managed group
+  ([IAM](docs/iam-permissions.md)). Check on a real group what Google answers for an account that is not a member, and
+  for an alias: neither is documented (#88).
+- A groups client of your own may offer `lookupMember`; without it the group is listed, as before (#88).
+- Move the plugins of the suite you installed together: they pin gcp-core `dd90eec`, on every `gcp-core` line (#88).
 
 ## 2026-12-24
 
