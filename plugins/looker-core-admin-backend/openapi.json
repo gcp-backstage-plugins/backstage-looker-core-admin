@@ -1691,7 +1691,15 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^system:[a-z0-9-]+$"
+                }
+              ]
             }
           },
           {

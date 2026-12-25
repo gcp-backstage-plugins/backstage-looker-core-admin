@@ -210,11 +210,12 @@ export class AccessService {
     ctx: ActorContext,
   ): Promise<StoredRequest> {
     const actor = normalizeEmail(actorEmail);
-    // Directory call outside the locks; its answer counts only after the eligibility check.
-    const filed = await this.o.store.getRequest(id);
-    const activity = filed
-      ? await this.accountActivity(filed.targetEmail)
-      : undefined;
+    // Authorisation comes first: nobody is looked up for an actor who may not decide. The directory call stays
+    // outside the locks, and eligibility is checked again under them.
+    const filed = await this.o.store.transaction(
+      async tx => (await this.decidable(tx, id, actor, ctx)).request,
+    );
+    const activity = await this.accountActivity(filed.targetEmail);
     const { decided, promoted } = await this.o.store.transaction(async tx => {
       const { request, group, tier } = await this.decidable(tx, id, actor, ctx);
       // Refused here, the request stays pending: the approver rejects it with their own reason, or tries again.
@@ -358,7 +359,11 @@ export class AccessService {
         'This account is outside the allowed e-mail domains',
       );
     }
-    // Directory call outside the locks.
+    // Authorisation comes first (the plan below repeats it under the locks); the directory call is outside them.
+    const asked = await this.validateGroup(body.groupId);
+    if (!ctx.isAdmin && !isManagerOf(asked, actor)) {
+      throw new AccessError('NOT_ALLOWED');
+    }
     const activity = await this.accountActivity(incoming);
     const created = await this.o.store.transaction(async tx => {
       const { group } = await this.lockedGroup(tx, body.groupId);
@@ -957,8 +962,18 @@ export class AccessService {
       groupIds: [groupId],
       targetEmail,
     });
+    // A later request still waiting for its own write keeps the member, and inherits the attempt: closing it takes
+    // the member back in its turn.
+    const waiting = pending.filter(p => p.requestType !== 'revoke');
+    if (waiting.length > 0) {
+      for (const later of waiting) {
+        await tx.transitionRequest(later.id, ['approved'], {
+          addAttemptedAt: later.addAttemptedAt ?? closed.addAttemptedAt,
+        });
+      }
+      return undefined;
+    }
     // A second removal beside a pending one is harmless; one already in flight may have left before the add landed.
-    if (pending.some(p => p.requestType !== 'revoke')) return undefined;
     return this.insertRevoke(tx, {
       actor,
       target: targetEmail,

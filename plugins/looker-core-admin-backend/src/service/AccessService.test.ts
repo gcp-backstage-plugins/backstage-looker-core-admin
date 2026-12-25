@@ -1086,6 +1086,27 @@ describe.each(databases.eachSupportedId())(
         ).toEqual(['grant approved', 'grant rejected', 'revoke revoked']);
       });
 
+      it('takes the member back when the grant it was left to is cancelled untried', async () => {
+        const h = await setup();
+        failsAfter(h, async () => {
+          await cancelPending(h);
+          // A later grant waits, its own add not sent yet.
+          h.setShadowMode(true);
+          await h.service.createRequest(
+            'user-001@example.com',
+            grant('user-001@example.com'),
+          );
+          h.setShadowMode(false);
+        });
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        expect(h.members(VIEWERS)).toEqual(['user-001@example.com']);
+        await cancelPending(h);
+        expect(h.members(VIEWERS)).toEqual([]);
+      });
+
       it('keeps a member who holds a seat by another way', async () => {
         const h = await setup();
         landsThenFails(h);
@@ -1346,6 +1367,113 @@ describe.each(databases.eachSupportedId())(
             ),
           ).rejects.toMatchObject({ code: 'NOT_AN_APPROVER' });
         }
+      });
+
+      it('checks authorisation before any look-up, when approving and replacing', async () => {
+        const h = await setup();
+        const filed = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-002@example.com'),
+        );
+        const lookup = jest.fn(() => 'active' as const);
+        Object.defineProperty(h.activity, 'user-002@example.com', {
+          get: lookup,
+          configurable: true,
+        });
+        await expect(
+          h.service.approve(
+            filed.id,
+            'user-009@example.com',
+            {},
+            { isAdmin: false },
+          ),
+        ).rejects.toMatchObject({ code: 'NOT_AN_APPROVER' });
+        await expect(
+          h.service.replace(
+            'user-009@example.com',
+            {
+              groupId: VIEW,
+              outgoingUserEmail: 'user-001@example.com',
+              incomingUserEmail: 'user-002@example.com',
+              reason: 'Team change',
+            },
+            { isAdmin: false },
+          ),
+        ).rejects.toMatchObject({ code: 'NOT_ALLOWED' });
+        expect(lookup).not.toHaveBeenCalled();
+      });
+
+      it('checks eligibility again under the locks, when approving and replacing', async () => {
+        const h = await setup();
+        const filed = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-002@example.com', VIEW_B),
+        );
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        // The manager of the groups changes while the account is being looked up.
+        const handOver = () =>
+          Object.defineProperty(h.activity, 'user-002@example.com', {
+            configurable: true,
+            get: () =>
+              h.store
+                .syncManagedGroups(
+                  h.cfg.governance.managedGroups.map(g => ({
+                    ...g,
+                    managerEmail: 'user-008@example.com',
+                  })),
+                )
+                .then(() => 'active'),
+          });
+        const restore = () =>
+          h.store.syncManagedGroups(h.cfg.governance.managedGroups);
+        handOver();
+        await expect(
+          h.service.approve(
+            filed.id,
+            'manager@example.com',
+            {},
+            { isAdmin: false },
+          ),
+        ).rejects.toMatchObject({ code: 'NOT_AN_APPROVER' });
+        await restore();
+        handOver();
+        await expect(
+          h.service.replace(
+            'manager@example.com',
+            {
+              groupId: VIEW,
+              outgoingUserEmail: 'user-001@example.com',
+              incomingUserEmail: 'user-002@example.com',
+              reason: 'Team change',
+            },
+            { isAdmin: false },
+          ),
+        ).rejects.toMatchObject({ code: 'NOT_ALLOWED' });
+      });
+
+      it('records the approval of a request of one’s own during a directory outage', async () => {
+        const h = await setup();
+        const filed = await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com', DEV),
+        );
+        h.activity['user-001@example.com'] = 'throw';
+        const r = await h.service.approve(
+          filed.id,
+          'approver@example.com',
+          {},
+          { isAdmin: false },
+        );
+        expect(r.status).toBe('approved');
+        expect(h.members('looker-alpha-developers@example.com')).toEqual([]);
+        h.activity['user-001@example.com'] = 'active';
+        await h.service.retryApproved();
+        expect((await h.store.getRequest(filed.id))!.status).toBe(
+          'provisioned',
+        );
       });
 
       it('validates an administrator filing for somebody else like the group manager', async () => {

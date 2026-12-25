@@ -237,6 +237,24 @@ Register `templates/scaffolder/*/template.yaml` as catalog locations, and set `s
 - In shadow mode, compare the seat counts, drift findings and idle lists with Looker's Users page; only then set
   `shadowMode: false` (and `gcpCore.shadowMode: false`, Phase 2).
 
+### A removal that keeps failing
+
+A removal (a `revoke` request) that Cloud Identity does not accept stays `approved` and is tried again at each sync run
+(`POST /api/looker-core-admin/v1/admin/sync`; no schedule runs it yet). It cannot be cancelled. To see them:
+
+- `GET /api/looker-core-admin/v1/requests?scope=all&status=approved` (`looker.request.read` and `looker.admin.read`):
+  the items whose `requestType` is `revoke`;
+- `GET /api/looker-core-admin/v1/audit?action=looker.membership.remove` (`looker.admin.read`): each attempt, with
+  `details.outcome` `failed` or `shadow_skip` and `details.requestId`.
+
+To end one, remove the member from the Google group by hand, then run the sync: gcp-core's client looks the membership
+up first and counts an absent one as removed. That needs the service account to be able to look it up: if the failure
+is a missing right, restore the right. A removal marked `shadow_skip` is not sent at all: it waits for shadow mode to be
+off for its environment, and an environment taken out of the configuration counts as shadow mode, so put its entry back.
+
+Until it is written, an ordinary removal keeps the seat counted. The take-back of an add holds no seat: the account
+gets no new grant on that group meanwhile (`409 REMOVAL_PENDING`). Other accounts are not affected.
+
 ## Phase 7. Report upstream
 
 **Upstream first** (SUITE.md §7): every problem, missing hook or hard-coded value met while integrating is reported

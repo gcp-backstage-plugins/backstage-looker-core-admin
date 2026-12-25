@@ -691,6 +691,8 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       'ALREADY_MEMBER',
       'NOT_A_MEMBER',
       'SUPERSEDED',
+      // A code added later, unknown to the router.
+      'SOMETHING_NEW',
     ];
     async function closed(allowed?: string[]) {
       const h = await setup({ allowed });
@@ -773,6 +775,77 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect((await store.getRequest(filed.body.id))!.status).toBe(
       'pending_approval',
     );
+  });
+
+  it('shows an administrator a removal that keeps failing', async () => {
+    const { app, groups } = await setup();
+    const call = (user: string) => (path: string) =>
+      request(app).get(`/api/looker-core-admin${path}`).set(as(user));
+    await request(app)
+      .post('/api/looker-core-admin/v1/requests')
+      .set(as('user-001'))
+      .send(grant());
+    jest
+      .spyOn(groups, 'removeMember')
+      .mockRejectedValue(new Error('upstream down'));
+    await request(app)
+      .post('/api/looker-core-admin/v1/requests')
+      .set(as('user-001'))
+      .send(grant(VIEW, { requestType: 'revoke' }));
+    const admin = call('manager');
+    const open = await admin('/v1/requests?scope=all&status=approved');
+    expect(open.body.items.map((r: any) => r.requestType)).toEqual(['revoke']);
+    const writes = await admin('/v1/audit?action=looker.membership.remove');
+    expect(writes.body.items[0].details.outcome).toBe('failed');
+  });
+
+  it('gives everybody a comment on a request that was not closed, whatever it looks like', async () => {
+    const { app, store } = await setup({
+      allowed: ALL.filter(p => !p.startsWith('looker.admin')),
+    });
+    for (const status of ['provisioned', 'queued', 'approved'] as const) {
+      await store.insertRequest({
+        requestType: 'grant',
+        requesterEmail: 'user-001@example.com',
+        targetEmail: 'user-002@example.com',
+        groupId: VIEW,
+        status,
+        decisionReason: 'OK',
+        createdAt: new Date().toISOString(),
+      });
+    }
+    const res = await request(app)
+      .get('/api/looker-core-admin/v1/me')
+      .set(as('user-001'));
+    expect(res.body.requests.map((r: any) => r.reason)).toEqual([
+      'OK',
+      'OK',
+      'OK',
+    ]);
+  });
+
+  it('filters the audit log by a job as actor', async () => {
+    const { app, store } = await setup();
+    for (const actor of ['system:looker-sync', 'user-001@example.com']) {
+      await store.appendAudit({
+        actor,
+        action: 'looker.request.revoke',
+        target: 'user-002@example.com',
+        dryRun: false,
+      });
+    }
+    const audit = (actor: string) =>
+      request(app)
+        .get('/api/looker-core-admin/v1/audit')
+        .query({ actor })
+        .set(as('manager'));
+    const res = await audit('system:looker-sync');
+    expect([res.status, res.body.total, res.body.items?.[0].actor]).toEqual([
+      200,
+      1,
+      'system:looker-sync',
+    ]);
+    expect((await audit('system:')).status).toBe(400);
   });
 
   it('keeps the internal fields of a request out of the answers', async () => {
