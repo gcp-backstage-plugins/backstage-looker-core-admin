@@ -780,6 +780,75 @@ describe.each(databases.eachSupportedId())(
         },
       );
 
+      it('looks up the account of somebody else only once an approver decides', async () => {
+        const h = await setup({
+          activity: {
+            'user-002@example.com': 'inactive',
+            'user-003@example.com': 'unknown',
+            'user-004@example.com': 'throw',
+          },
+        });
+        const file = (target: string) =>
+          h.service.createRequest('user-001@example.com', grant(target));
+        const gone = await file('user-002@example.com');
+        const unseen = await file('user-003@example.com');
+        const outage = await file('user-004@example.com');
+        expect([gone.status, unseen.status, outage.status]).toEqual(
+          Array(3).fill('pending_approval'),
+        );
+        expect(h.logger.warn).not.toHaveBeenCalled();
+        const decide = (id: string) =>
+          h.service.approve(id, 'manager@example.com', {}, { isAdmin: false });
+        // An account the directory does not confirm takes no seat.
+        for (const r of [unseen, outage]) {
+          await expect(decide(r.id)).rejects.toMatchObject({
+            code: 'UPSTREAM_UNAVAILABLE',
+          });
+          expect((await h.store.getRequest(r.id))!.status).toBe(
+            'pending_approval',
+          );
+        }
+        expect(await decide(gone.id)).toMatchObject({
+          status: 'rejected',
+          decisionReason: 'TARGET_INACTIVE',
+        });
+      });
+
+      it('tells nobody but an approver that an account already has a seat or a request', async () => {
+        const h = await setup({ devSeatCap: 1 });
+        const approve = (id: string) =>
+          h.service.approve(id, 'approver@example.com', {}, { isAdmin: false });
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        const again = await h.service.createRequest(
+          'user-009@example.com',
+          grant('user-001@example.com'),
+        );
+        expect(again.status).toBe('pending_approval');
+        await expect(approve(again.id)).rejects.toMatchObject({
+          code: 'ALREADY_MEMBER',
+        });
+        // Two requests of two people for one account take one seat, never two.
+        const one = await h.service.createRequest(
+          'user-009@example.com',
+          grant('user-002@example.com', DEV),
+        );
+        const two = await h.service.createRequest(
+          'user-008@example.com',
+          grant('user-002@example.com', DEV),
+        );
+        h.setShadowMode(true);
+        expect((await approve(one.id)).status).toBe('approved');
+        await expect(approve(two.id)).rejects.toMatchObject({
+          code: 'DUPLICATE_REQUEST',
+        });
+        expect(
+          (await h.store.listRequests({ groupIds: [DEV] })).map(r => r.status),
+        ).toEqual(['approved', 'pending_approval']);
+      });
+
       it('refuses an account outside the allowed e-mail domains', async () => {
         const h = await setup({ allowedUserEmailDomains: ['example.com'] });
         await expect(
@@ -1158,6 +1227,17 @@ describe.each(databases.eachSupportedId())(
         expect(
           (await h.store.listSeats({ groupId: VIEW })).map(s => s.userEmail),
         ).toEqual(['user-003@example.com']);
+      });
+
+      it('is not held up by a request somebody filed for a member of the group', async () => {
+        const h = await withMember();
+        await h.service.createRequest(
+          'user-009@example.com',
+          grant(body.outgoingUserEmail),
+        );
+        await expect(h.service.replace(manager, body, ctx)).resolves.toMatchObject(
+          { status: 'provisioned' },
+        );
       });
 
       it('answers 503 when the directory cannot confirm the incoming user', async () => {
