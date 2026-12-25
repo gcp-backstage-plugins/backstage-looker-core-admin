@@ -19,10 +19,13 @@ plugin never needs a Looker admin, a Google Workspace super admin or a domain-wi
 |---|---|---|---|---|
 | `roles/looker.instanceUser` | each managed group | the Looker project | members can sign in ([access control](https://docs.cloud.google.com/looker/docs/looker-core-access-control)) | set once by Terraform |
 | `resourcemanager.projects.getIamPolicy` (custom role) | backend service account | the Looker project | detect direct user bindings (drift) | read |
-| Cloud Identity group role `MANAGER` | backend service account | each managed group only | list members (before an add), add and remove members (grant, replace, reclaim) through the `gcp-core` groups client | write, behind shadow mode |
+| Cloud Identity group role `MANAGER` | backend service account | each managed group only | before an add, look one account up (`groups.lookup`, `groups.memberships.lookup`, then `get` or `list`), or list the members; add and remove members (grant, replace, reclaim), through the `gcp-core` groups client | write, behind shadow mode |
 
 The exact Cloud Identity Groups API rights of a service account that is a group manager are owned by `gcp-core`
-(its `docs/iam-permissions.md`); this plugin needs nothing beyond what that client documents.
+(its `docs/iam-permissions.md`); this plugin needs nothing beyond what that client documents. The reads before an add
+accept the OAuth scope `cloud-identity.groups.readonly` or `cloud-platform`
+([memberships.lookup](https://docs.cloud.google.com/identity/docs/reference/rest/v1/groups.memberships/lookup)). Without
+the right, nothing is taken back. To verify on a real group: that the role `MANAGER` is enough for these reads.
 
 ## Looker (inside the instance)
 

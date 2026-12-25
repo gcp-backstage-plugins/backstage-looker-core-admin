@@ -177,7 +177,7 @@ describe('lookerCoreAdminPlugin', () => {
       });
 
       /** Real-looking providers whose clients the test holds: gcp-core is replaced, nothing leaves the process. */
-      function liveProviders() {
+      function liveProviders(coreShadow = false) {
         const groups = createSimulatedCloudIdentityGroupsClient({
           'looker-alpha-viewers@example.com': [],
         });
@@ -186,7 +186,11 @@ describe('lookerCoreAdminPlugin', () => {
           deps: {},
           factory: () =>
             ({
-              settings: { clientsMode: 'google', directoryMode: 'http' },
+              settings: {
+                clientsMode: 'google',
+                directoryMode: 'http',
+                shadowMode: coreShadow,
+              },
               clients: { cloudIdentityGroups: groups },
               directory: {
                 getAccount: async (email: string) => ({
@@ -239,7 +243,7 @@ describe('lookerCoreAdminPlugin', () => {
           // One look at the account when filing, one before the write.
           'UX directory accounts.get ok',
           'UX directory accounts.get ok',
-          'UX cloudidentity memberships.list ok',
+          'UX cloudidentity memberships.lookup ok',
           'UX cloudidentity memberships.add error',
         ]);
 
@@ -251,12 +255,35 @@ describe('lookerCoreAdminPlugin', () => {
         }
         expect((await rows()).slice(4)).toEqual([
           'JOB directory accounts.get ok',
-          'JOB cloudidentity memberships.list ok',
+          'JOB cloudidentity memberships.lookup ok',
           'JOB cloudidentity memberships.add ok',
         ]);
         expect(
           JSON.stringify(await knex(LOOKER_TABLES.telemetry)),
         ).not.toContain('@');
+      });
+
+      it('reads nothing of a group while gcpCore.shadowMode refuses the writes', async () => {
+        const live = liveProviders(true);
+        const lookup = jest.spyOn(live.groups, 'lookupMember');
+        const list = jest.spyOn(live.groups, 'listMembers');
+        const { server } = await start(
+          undefined,
+          [userEntity],
+          live.data,
+          live.features,
+        );
+        const res = await request(server)
+          .post('/api/looker-core-admin/v1/requests')
+          .set(asUser)
+          .send({
+            requestType: 'grant',
+            groupId: 'dev:looker-alpha-viewers@example.com',
+            justification: 'Dashboards',
+          });
+        expect(res.status).toBe(201);
+        expect(lookup).not.toHaveBeenCalled();
+        expect(list).not.toHaveBeenCalled();
       });
 
       it('purges telemetry older than 10 days, and records nothing for simulated providers (#14)', async () => {

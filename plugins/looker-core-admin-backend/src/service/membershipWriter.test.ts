@@ -135,6 +135,84 @@ describe('membership writer (shadow write boundary)', () => {
   });
 
   it.each([
+    ['member', true],
+    ['absent', false],
+  ] as const)(
+    'takes a direct look-up answering %s, without listing the group',
+    async (status, expected) => {
+      const h = setup(false);
+      const lookup = jest
+        .spyOn(h.client, 'lookupMember')
+        .mockResolvedValue({ status });
+      const list = jest.spyOn(h.client, 'listMembers');
+
+      await expect(h.writer.isMember(op)).resolves.toBe(expected);
+      expect(lookup).toHaveBeenCalledWith(
+        group.groupEmail,
+        'user-001@example.com',
+      );
+      expect(list).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    'denied',
+    'group_not_found',
+    'expired',
+    'unavailable',
+    'unreadable',
+  ] as const)(
+    'cannot tell, and does not list the group, when the look-up is unknown (%s)',
+    async reason => {
+      const h = setup(false);
+      jest
+        .spyOn(h.client, 'lookupMember')
+        .mockResolvedValue({ status: 'unknown', reason });
+      const list = jest.spyOn(h.client, 'listMembers');
+
+      await expect(h.writer.isMember(op)).resolves.toBeUndefined();
+      expect(list).not.toHaveBeenCalled();
+    },
+  );
+
+  // What a non-member of a group of more than one page (1,000 members) reads.
+  it.each([
+    ['a member', ['user-001@example.com'], true],
+    ['not a member', [], false],
+  ])(
+    'lists the group when the look-up cannot confirm that the account is %s',
+    async (_n, members, expected) => {
+      const h = setup(false);
+      for (const m of members) await h.client.addMember(group.groupEmail, m);
+      jest
+        .spyOn(h.client, 'lookupMember')
+        .mockResolvedValue({ status: 'unknown', reason: 'unconfirmed' });
+      const list = jest.spyOn(h.client, 'listMembers');
+
+      await expect(h.writer.isMember(op)).resolves.toBe(expected);
+      expect(list).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('lists the group with a client of the adopter that has no look-up', async () => {
+    const h = setup(false);
+    Object.assign(h.client, { lookupMember: undefined });
+    const list = jest.spyOn(h.client, 'listMembers');
+
+    await expect(h.writer.isMember(op)).resolves.toBe(false);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('cannot tell when the look-up fails', async () => {
+    const h = setup(false);
+    jest
+      .spyOn(h.client, 'lookupMember')
+      .mockRejectedValue(new Error('not an e-mail'));
+
+    await expect(h.writer.isMember(op)).resolves.toBeUndefined();
+  });
+
+  it.each([
     ['shadow mode', true, false, [group]],
     ['gcp-core refusing writes', false, true, [group]],
     ['a group no longer managed', false, false, [{ ...group, active: false }]],
@@ -143,8 +221,10 @@ describe('membership writer (shadow write boundary)', () => {
     async (_n, shadowMode, writesRefused, groups) => {
       const h = setup(shadowMode, groups as ManagedGroup[], writesRefused);
       const read = jest.spyOn(h.client, 'listMembers');
+      const lookup = jest.spyOn(h.client, 'lookupMember');
       await expect(h.writer.isMember(op)).resolves.toBeUndefined();
       expect(read).not.toHaveBeenCalled();
+      expect(lookup).not.toHaveBeenCalled();
     },
   );
 

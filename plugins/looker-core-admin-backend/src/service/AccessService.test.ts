@@ -1255,9 +1255,8 @@ describe.each(databases.eachSupportedId())(
 
       it('stays when the group could not be read, which is not the same as absent', async () => {
         const h = await setup();
-        jest
-          .spyOn(h.groups, 'listMembers')
-          .mockRejectedValue(new Error('forbidden'));
+        // The look-up answers `unknown` (`denied`): a missing right.
+        h.groups.denied.add(VIEWERS);
         const add = h.groups.addMember.bind(h.groups);
         jest
           .spyOn(h.groups, 'addMember')
@@ -1274,8 +1273,10 @@ describe.each(databases.eachSupportedId())(
       it('reads nothing in shadow mode', async () => {
         const h = await setup({ shadowMode: true });
         const read = jest.spyOn(h.groups, 'listMembers');
+        const lookup = jest.spyOn(h.groups, 'lookupMember');
         await h.service.createRequest(who, grant(who));
         expect(read).not.toHaveBeenCalled();
+        expect(lookup).not.toHaveBeenCalled();
       });
 
       it('stays when a removal filed before the upgrade is still pending', async () => {
