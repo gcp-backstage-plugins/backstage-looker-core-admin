@@ -702,6 +702,29 @@ describe.each(databases.eachSupportedId())(
       },
     );
 
+    it('records in the audit row that a refused write released a seat (#47)', async () => {
+      const h = await setup();
+      await h.service.createRequest(
+        'user-001@example.com',
+        grant('user-001@example.com'),
+      );
+      const refuse = new GcpCoreError('INVALID_REQUEST', 'refused');
+      jest.spyOn(h.groups, 'removeMember').mockRejectedValueOnce(refuse);
+      await h.service.createRequest('user-001@example.com', revoke());
+      jest.spyOn(h.groups, 'addMember').mockRejectedValueOnce(refuse);
+      await h.service.createRequest(
+        'user-002@example.com',
+        grant('user-002@example.com'),
+      );
+      const rows = await knex(LOOKER_TABLES.audit)
+        .where('action', 'looker.request.fail')
+        .orderBy('id');
+      expect(rows.map(r => [r.target, r.details_json.seatReleased])).toEqual([
+        ['user-001@example.com', true],
+        ['user-002@example.com', true],
+      ]);
+    });
+
     describe('an approved grant the directory does not confirm (#39)', () => {
       /** user-001 holds the only seat as an approved grant, user-002 waits behind it. */
       async function stuck(opts: Opts = {}) {

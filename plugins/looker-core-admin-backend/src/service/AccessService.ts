@@ -884,7 +884,8 @@ export class AccessService {
     closed: StoredRequest,
     actor: string,
   ): Promise<StoredRequest | undefined> {
-    if (closed.requestType === 'revoke' || !closed.addAttemptedAt) return undefined;
+    if (closed.requestType === 'revoke' || !closed.addAttemptedAt)
+      return undefined;
     const { groupId, targetEmail } = closed;
     if (await tx.getSeat(groupId, targetEmail)) return undefined;
     const pending = await tx.listRequests({
@@ -951,9 +952,12 @@ export class AccessService {
         const r = await tx.getRequest(request.id);
         if (r?.status !== 'approved')
           return { done: r ?? request, promoted: [], changed: false };
+        // A grant releases the seat it reserved; a revoke the seat it targeted; a replacement held none.
+        let seatReleased = r.requestType === 'grant';
         if (r.requestType === 'revoke') {
           const seat = await tx.getSeat(r.groupId, r.targetEmail);
           if (seat) await tx.updateMembership(seat.id, { status: 'reclaimed' });
+          seatReleased = !!seat;
         }
         const failed = await tx.transitionRequest(r.id, ['approved'], {
           status: 'failed',
@@ -966,6 +970,7 @@ export class AccessService {
           'system:write',
           failed,
           'TARGET_REFUSED',
+          { seatReleased },
         );
         return {
           done: failed,
@@ -1202,6 +1207,7 @@ export class AccessService {
     actor: string,
     r: StoredRequest,
     reason?: string,
+    details?: Record<string, unknown>,
   ) {
     await tx.appendAudit({
       actor,
@@ -1216,6 +1222,7 @@ export class AccessService {
         requestType: r.requestType,
         status: r.status,
         ...(r.replacedEmail ? { replacedEmail: r.replacedEmail } : {}),
+        ...details,
       },
     });
   }

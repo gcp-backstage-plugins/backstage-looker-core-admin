@@ -30,8 +30,16 @@ export interface DriftSnapshot {
   groups: ReadonlyArray<{
     id: string;
     licenceTier: LicenceTier;
-    /** `since`: when the member joined (or was first seen by the sync); absent: never reported as orphaned. */
-    members: ReadonlyArray<{ email: string; since?: string }>;
+    /**
+     * `since`: when the member joined (or was first seen by the sync); absent: never reported as orphaned.
+     * `seated`: whether the plugin holds (or has reserved) a seat for the member in this group; `false` is reported,
+     * absent is not.
+     */
+    members: ReadonlyArray<{
+      email: string;
+      since?: string;
+      seated?: boolean;
+    }>;
   }>;
   lookerUsers: ReadonlyArray<{
     email: string;
@@ -162,6 +170,23 @@ export function detectDrift(s: DriftSnapshot, now: number): DriftResult {
       ) {
         orphaned.add(email);
         add('orphaned_group_member', email, { groupId: group.id });
+      }
+    }
+  }
+
+  // A member of the group whom no seat accounts for (a removal Cloud Identity refused, a manual add): the group
+  // holds more members than the seats counted, whatever the sign-in history (#47).
+  const unseated = new Set<string>();
+  for (const group of s.groups) {
+    for (const member of group.members) {
+      const email = normalizeEmail(member.email);
+      if (
+        member.seated === false &&
+        !excluded.has(email) &&
+        !unseated.has(email)
+      ) {
+        unseated.add(email);
+        add('unseated_group_member', email, { groupId: group.id });
       }
     }
   }

@@ -9,7 +9,7 @@ type TestSnapshot = Omit<
   groups: Array<{
     id: string;
     licenceTier: 'viewer' | 'developer';
-    members: Array<{ email: string; since?: string }>;
+    members: Array<{ email: string; since?: string; seated?: boolean }>;
   }>;
   lookerUsers: Array<{
     email: string;
@@ -228,6 +228,28 @@ describe('detectDrift', () => {
       { email: 'user-015@example.com' },
     );
     expect(types(s)).toEqual([]);
+  });
+
+  it('flags a group member without a seat, whatever their sign-in history (#47)', () => {
+    const s = snapshot();
+    // user-001 signed in two days ago and holds no seat; user-030 never did; user-031 was never asked about.
+    s.groups[0].members[0].seated = false;
+    s.groups[0].members.push(
+      { email: 'user-030@example.com', since: daysAgo(100), seated: false },
+      { email: 'user-031@example.com', since: daysAgo(1) },
+      { email: 'looker-api@example.com', seated: false },
+    );
+    s.groups[1].members[0].seated = true;
+    expect(types(s)).toEqual([
+      'orphaned_group_member:user-030@example.com',
+      'unseated_group_member:user-001@example.com',
+      'unseated_group_member:user-030@example.com',
+    ]);
+    expect(
+      detectDrift(s, NOW).findings.find(
+        f => f.subjectEmail === 'user-001@example.com',
+      )!.details,
+    ).toEqual({ groupId: 'gV' });
   });
 
   it('skips the IAM check when no policy was read', () => {
