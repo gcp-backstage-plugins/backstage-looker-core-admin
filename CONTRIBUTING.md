@@ -34,14 +34,14 @@ file is the way in for everyone. The project is **pre-alpha**: the code is built
 
    | Job | Checks |
    |---|---|
-   | `Repository checks` | markdownlint, actionlint, JSON validity of `.github/*.json` and `.harness/config.json`, README standard, diagrams up to date, genericity guard and its tests |
+   | `Repository checks` | markdownlint, actionlint, JSON validity of `.github/*.json` and `.harness/config.json`, README standard, diagrams up to date, relative links, genericity guard and its tests |
    | `Node (install, tsc, lint, test, build)` | Node version (`engines`), `yarn install --immutable` (fails if `yarn.lock` is stale, with the cache of `actions/setup-node`), `yarn tsc`, `yarn lint` (with the ADR 0001 import boundaries), `yarn test --coverage` (coverage table in the log, no threshold yet), `yarn build`, `yarn check:generated` |
 
    `yarn check:generated` is the slot for generated files kept in the repository (a schema built from its type, an API
    report): it runs every root script named `check:generated:<name>` (all of them, then fails if one did) and passes
    with a message while none is registered. A lot that adds a generated file adds its check there.
    `harness.yml` holds a `docs` job (zizmor, relative links, operator decisions, job timeouts) and a `security` job
-   (SAST, dependency scan, secrets), both commented out today: `local-check.sh` still checks the links, the decisions
+   (SAST, dependency scan, secrets), both commented out today: CI checks the links, `local-check.sh` also the decisions
    and the timeouts. Every workflow pins its actions by full SHA, declares
    `permissions` and a `timeout-minutes` per job (`contents: read` only for these two jobs).
 5. **A draft PR**, `Closes #n` per issue, what was verified, what was not. "Ready for review"
