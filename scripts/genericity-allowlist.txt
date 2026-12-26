@@ -32,3 +32,4 @@ gcp-project-id  docs/spec/looker-core-admin-spec.md  acme-looker-core-dev  # fic
 gcp-project-id  docs/spec/looker-core-admin-spec.md  acme-looker-core-prod  # fictitious example of the specification (intent kept verbatim)
 url-host  plugins/*/src/*  expressjs.com  # official Express API documentation, cited for the express.json() error behaviour
 url-host  .github/workflows/ci.yml  github.com/rhysd  # pinned actionlint release binary (GitHub Releases, sha256 verified), replaces the Docker Hub image
+url-host  scripts/trivy-coverage-check.py  trivy.dev  # Trivy official documentation, cited for the JSON report format
