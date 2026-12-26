@@ -848,6 +848,31 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect((await audit('system:')).status).toBe(400);
   });
 
+  it('previews and withdraws with looker.request.create only', async () => {
+    const none = await setup({ allowed: [] });
+    const call = (app: typeof none.app, path: string, body: object) =>
+      request(app)
+        .post(`/api/looker-core-admin${path}`)
+        .set(as('user-001'))
+        .send(body);
+    const id = '00000000-0000-4000-8000-000000000000';
+    expect(
+      (await call(none.app, '/v1/requests/preview', { groupId: DEV })).status,
+    ).toBe(403);
+    expect(
+      (await call(none.app, `/v1/requests/${id}/withdraw`, {})).status,
+    ).toBe(403);
+    const { app } = await setup({ allowed: ['looker.request.create'] });
+    const preview = await call(app, '/v1/requests/preview', { groupId: DEV });
+    expect([preview.status, preview.body]).toEqual([
+      200,
+      { outcome: 'pending_approval' },
+    ]);
+    const filed = await call(app, '/v1/requests', grant(DEV));
+    const gone = await call(app, `/v1/requests/${filed.body.id}/withdraw`, {});
+    expect([gone.status, gone.body.reason]).toEqual([200, 'WITHDRAWN']);
+  });
+
   it('gives the screens their context: environments, tiers, permissions, never an address', async () => {
     const { app } = await setup({
       allowed: ['looker.request.create', 'looker.request.read'],
@@ -1005,6 +1030,8 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     );
     expect(mine.requests.length).toBeGreaterThan(0);
     await call('get', '/v1/context');
+    await call('post', '/v1/requests/preview', { body: { groupId: DEV } });
+    await act('withdraw', (await file('user-006', {}, DEV)).id, {}, 'user-006');
     await call('get', '/v1/health');
     await call('get', '/v1/groups');
     await call('get', '/v1/reporting/summary');

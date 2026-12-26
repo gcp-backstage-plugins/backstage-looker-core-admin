@@ -35,6 +35,7 @@ import {
   lookerRequestReadPermission,
   lookerUserReplacePermission,
   normalizeEmail,
+  previewRequestBodySchema,
   rejectRequestBodySchema,
   replacementBodySchema,
   summariseSeats,
@@ -91,7 +92,7 @@ const SYNC_JOB = 'looker-sync';
 /** A system reason is a code; a reason typed by a person is free text. */
 const SYSTEM_REASON = /^[A-Z]+(_[A-Z]+)*$/;
 /** The system reasons that say nothing about an account: every other one, known or not, is masked. */
-const OPEN_REASONS = new Set(['GROUP_INACTIVE']);
+const OPEN_REASONS = new Set(['GROUP_INACTIVE', 'WITHDRAWN']);
 const tellsNothing = (reason = '') =>
   !SYSTEM_REASON.test(reason) || OPEN_REASONS.has(reason);
 const idSchema = z.uuid();
@@ -321,6 +322,29 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       });
       const [dto] = await present([created], { credentials, email });
       res.status(201).json(dto);
+    }),
+  );
+
+  router.post(
+    '/v1/requests/preview',
+    route(async (req, res) => {
+      const { email } = await guard(req, lookerRequestCreatePermission);
+      const body = previewRequestBodySchema.parse(req.body);
+      res.json(await o.service.preview(email, body.groupId));
+    }),
+  );
+
+  router.post(
+    '/v1/requests/:id/withdraw',
+    route(async (req, res) => {
+      const { credentials, email } = await guard(
+        req,
+        lookerRequestCreatePermission,
+      );
+      writable();
+      const r = await o.service.withdraw(requestId(req), email);
+      const [dto] = await present([r], { credentials, email });
+      res.json(dto);
     }),
   );
 
