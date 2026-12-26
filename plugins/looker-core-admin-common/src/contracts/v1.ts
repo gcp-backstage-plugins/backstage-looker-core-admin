@@ -231,6 +231,46 @@ export const healthResponseSchema = z.looseObject({
   status: z.union([z.enum(['ok', 'degraded']), z.string()]),
 });
 
+/**
+ * `GET /v1/context`: what the screens need to draw themselves for the signed-in user. Never a secret, never an
+ * address. The permissions say what to show; every route checks its own.
+ *
+ * @public
+ */
+export const contextResponseSchema = z.looseObject({
+  shadowMode: z.boolean(),
+  minJustificationLength: z.number().int(),
+  environments: z.array(
+    z.looseObject({
+      id: z.string(),
+      name: z.string(),
+      url: z.string(),
+      shadowMode: z.boolean(),
+    }),
+  ),
+  tiers: z.array(
+    z.looseObject({
+      id: z.string(),
+      displayName: z.string(),
+      licenceTier: z.string(),
+      requiresApproval: z.boolean(),
+    }),
+  ),
+  permissions: z.looseObject({
+    request: z.boolean(),
+    readRequests: z.boolean(),
+    approve: z.boolean(),
+    replace: z.boolean(),
+    report: z.boolean(),
+    readAdmin: z.boolean(),
+    manage: z.boolean(),
+  }),
+  /** The user is the manager of a group, or a default approver. */
+  decides: z.boolean(),
+});
+/** @public */
+export type LookerContext = z.infer<typeof contextResponseSchema>;
+
 /** `GET /v1/me`: the caller's seats and requests with queue positions. @public */
 export const meResponseSchema = z.looseObject({
   email,

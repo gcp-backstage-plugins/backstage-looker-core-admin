@@ -210,6 +210,43 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
   });
 
   router.get(
+    '/v1/context',
+    route(async (req, res) => {
+      const { credentials, email } = await guard(req);
+      const permissions = {
+        request: await allowed(credentials, lookerRequestCreatePermission),
+        readRequests: await allowed(credentials, lookerRequestReadPermission),
+        approve: await allowed(credentials, lookerRequestApprovePermission),
+        replace: await allowed(credentials, lookerUserReplacePermission),
+        report: await allowed(credentials, lookerReportingReadPermission),
+        readAdmin: await allowed(credentials, lookerAdminReadPermission),
+        manage: await isAdmin(credentials),
+      };
+      const groups = await o.store.listGroups({ activeOnly: true });
+      res.json({
+        shadowMode: o.config.shadowMode,
+        minJustificationLength: o.config.governance.minJustificationLength,
+        environments: o.config.environments.map(e => ({
+          id: e.id,
+          name: e.name,
+          url: e.lookerBaseUrl,
+          shadowMode: e.shadowMode,
+        })),
+        tiers: Object.values(o.config.tiers).map(t => ({
+          id: t.id,
+          displayName: t.displayName,
+          licenceTier: t.licenceTier,
+          requiresApproval: t.requireApproval,
+        })),
+        permissions,
+        decides:
+          o.config.governance.defaultApprovers.includes(email) ||
+          groups.some(g => g.managerEmail === email),
+      });
+    }),
+  );
+
+  router.get(
     '/v1/me',
     route(async (req, res) => {
       const viewer = await guard(req);
