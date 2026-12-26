@@ -248,6 +248,16 @@ const routes: Array<['get' | 'post', string, Operation]> = [
   ],
   [
     'post',
+    '/v1/audit/search',
+    {
+      summary: 'The same search, for who filters on an address',
+      permission: 'looker.admin.read',
+      body: auditQuerySchema,
+      response: auditResponseSchema,
+    },
+  ],
+  [
+    'post',
     '/v1/admin/sync',
     {
       summary: 'Run the sync job now',

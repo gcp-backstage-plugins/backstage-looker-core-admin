@@ -44,6 +44,8 @@ The plugin page is `/looker-core`. Screenshots with sample data.
 
 <img src="docs/images/approvals.png" width="100%" alt="Approvals: the requests waiting for your decision, each with who asks and why, the seats taken against the cap, and buttons to approve or reject">
 
+<img src="docs/images/admin.png" width="100%" alt="Administration: seats by tier against their cap with the monthly cost, then the seats and cost by team and by cost centre, with CSV and JSON exports; other parts show the waiting requests, drift and the audit log">
+
 ## Install
 
 **Needs** Backstage 1.58 (1.57 with one more line), PostgreSQL, Yarn 4 and Node `^24.15.0 || ^26.13.0`. The packages

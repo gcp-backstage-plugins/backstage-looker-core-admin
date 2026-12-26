@@ -895,6 +895,25 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect(res.body.items[0].seats).toEqual({ used: 0, tierUsed: 0 });
   });
 
+  it('searches the audit log with the addresses in the body, for looker.admin.read only', async () => {
+    const search = async (allowed: string[]) => {
+      const { app, store } = await setup({ allowed });
+      await store.appendAudit({
+        actor: 'user-001@example.com',
+        action: 'looker.request.create',
+        target: 'user-002@example.com',
+        dryRun: false,
+      });
+      return request(app)
+        .post('/api/looker-core-admin/v1/audit/search')
+        .set(as('manager'))
+        .send({ target: 'User-002@example.com', limit: 10 });
+    };
+    expect((await search(['looker.request.read'])).status).toBe(403);
+    const res = await search(['looker.admin.read']);
+    expect([res.status, res.body.total]).toEqual([200, 1]);
+  });
+
   it('gives the screens their context: environments, tiers, permissions, never an address', async () => {
     const { app } = await setup({
       allowed: ['looker.request.create', 'looker.request.read'],
@@ -1053,6 +1072,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect(mine.requests.length).toBeGreaterThan(0);
     await file('user-007', {}, DEV);
     await call('get', '/v1/approvals', { as: 'approver' });
+    await call('post', '/v1/audit/search', { as: 'manager', body: {} });
     await call('get', '/v1/context');
     await call('post', '/v1/requests/preview', { body: { groupId: DEV } });
     await act('withdraw', (await file('user-006', {}, DEV)).id, {}, 'user-006');
