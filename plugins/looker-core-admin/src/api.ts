@@ -12,6 +12,7 @@ import {
 import {
   LOOKER_CORE_ADMIN_PLUGIN_ID,
   type AccessRequestDto,
+  type ApprovalsResponse,
   type CreateRequestBody,
   type LookerContext,
   type ManagedGroup,
@@ -30,6 +31,10 @@ export interface LookerApi {
   /** Asks for a seat, or gives one up (`requestType: revoke`). */
   createRequest(body: CreateRequestBody): Promise<AccessRequestDto>;
   withdrawRequest(id: string): Promise<AccessRequestDto>;
+  /** What the signed-in user may decide. */
+  listApprovals(): Promise<ApprovalsResponse['items']>;
+  approveRequest(id: string, comment?: string): Promise<AccessRequestDto>;
+  rejectRequest(id: string, reason: string): Promise<AccessRequestDto>;
 }
 
 /** @public */
@@ -80,6 +85,23 @@ export class LookerCoreAdminClient implements LookerApi {
 
   withdrawRequest(id: string): Promise<AccessRequestDto> {
     return this.post(`/v1/requests/${encodeURIComponent(id)}/withdraw`, {});
+  }
+
+  async listApprovals(): Promise<ApprovalsResponse['items']> {
+    return (await this.call<ApprovalsResponse>('/v1/approvals')).items;
+  }
+
+  approveRequest(id: string, comment?: string): Promise<AccessRequestDto> {
+    return this.post(
+      `/v1/requests/${encodeURIComponent(id)}/approve`,
+      comment ? { comment } : {},
+    );
+  }
+
+  rejectRequest(id: string, reason: string): Promise<AccessRequestDto> {
+    return this.post(`/v1/requests/${encodeURIComponent(id)}/reject`, {
+      reason,
+    });
   }
 
   private post<T>(path: string, body: unknown): Promise<T> {

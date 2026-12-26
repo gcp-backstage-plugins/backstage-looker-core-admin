@@ -1,4 +1,7 @@
-/** A confirmation, with a mandatory reason when one is asked: one call however often it is pressed. */
+/**
+ * A confirmation, with a mandatory reason when one is asked: one call however often it is pressed. No `destructive`
+ * button: the library's one has 3.8:1 of contrast in the dark theme, and the words say what it does.
+ */
 import {
   Alert,
   Button,
@@ -10,7 +13,7 @@ import {
   Text,
   TextAreaField,
 } from '@backstage/ui';
-import { FormEvent, useId, useState } from 'react';
+import { CSSProperties, FormEvent, useId, useState } from 'react';
 import { errorText, type ErrorText } from './format';
 import { words } from './text';
 
@@ -19,7 +22,6 @@ export function ConfirmDialog(props: {
   /** What confirming does. */
   effect: string;
   confirm: string;
-  destructive?: boolean;
   /** Asks for a reason, at least `minLength` characters. */
   reason?: { label: string; minLength?: number };
   onConfirm: (reason: string) => Promise<unknown>;
@@ -56,7 +58,14 @@ export function ConfirmDialog(props: {
     >
       <DialogHeader>{props.title}</DialogHeader>
       <DialogBody>
-        <form id={form} onSubmit={submit}>
+        <form
+          id={form}
+          onSubmit={submit}
+          // The library's "(Required)" lacks contrast on the dark dialog: it takes the main text colour.
+          style={
+            { '--bui-fg-secondary': 'var(--bui-fg-primary)' } as CSSProperties
+          }
+        >
           <Flex direction="column" gap="3">
             <Text as="p">{props.effect}</Text>
             {props.reason && (
@@ -88,12 +97,7 @@ export function ConfirmDialog(props: {
         <Button variant="secondary" isDisabled={busy} onPress={props.onClose}>
           Cancel
         </Button>
-        <Button
-          type="submit"
-          form={form}
-          destructive={props.destructive}
-          isPending={busy}
-        >
+        <Button type="submit" form={form} isPending={busy}>
           {props.confirm}
         </Button>
       </DialogFooter>
