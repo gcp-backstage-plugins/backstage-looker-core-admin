@@ -1,4 +1,5 @@
 import { PageBlueprint } from '@backstage/frontend-plugin-api';
+import { EntityProvider } from '@backstage/plugin-catalog-react';
 import { renderInTestApp, TestApiProvider } from '@backstage/test-utils';
 import { screen } from '@testing-library/react';
 import type { ReactElement } from 'react';
@@ -45,5 +46,43 @@ describe('looker-core-admin frontend plugin', () => {
   it('legacy export: the routed page is the same', async () => {
     const { LookerCoreAdminPage } = require('./plugin');
     await expectPage(<LookerCoreAdminPage />);
+  });
+
+  it('legacy export: the card and the tab of an entity', async () => {
+    const {
+      EntityLookerCoreCard,
+      EntityLookerCoreContent,
+    } = require('./plugin');
+    for (const Element of [EntityLookerCoreCard, EntityLookerCoreContent]) {
+      const view = await renderInTestApp(
+        <TestApiProvider
+          apis={[
+            [
+              lookerApiRef,
+              fakeApi({
+                getTeamSeats: async () => ({ groups: [], hidden: 0 }),
+              }),
+            ],
+          ]}
+        >
+          <EntityProvider
+            entity={{
+              apiVersion: 'backstage.io/v1alpha1',
+              kind: 'Domain',
+              metadata: {
+                name: 'alpha',
+                annotations: { 'looker-core.io/domain': 'domain-alpha' },
+              },
+            }}
+          >
+            <Element />
+          </EntityProvider>
+        </TestApiProvider>,
+      );
+      expect(
+        await screen.findByText('No managed group for this entity'),
+      ).toBeInTheDocument();
+      view.unmount();
+    }
   });
 });
