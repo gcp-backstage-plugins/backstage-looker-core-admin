@@ -69,7 +69,10 @@ describe('the page of the plugin', () => {
       );
     const first = await open(false);
     expect(screen.queryByText('secret')).not.toBeInTheDocument();
-    expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
+    expect(screen.queryByText('1')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('link', { name: 'Second' }),
+    ).not.toBeInTheDocument();
     first.unmount();
     await open(true);
     expect(screen.getByText('secret')).toBeInTheDocument();
@@ -96,5 +99,75 @@ describe('the page of the plugin', () => {
       screen.getByRole('link', { name: 'Open Looker (Development)' }),
     ).toHaveAttribute('href', 'https://looker-dev.example.com');
     expect(await violations()).toEqual([]);
+  });
+
+  it('says that a view may not be opened, instead of showing another one', async () => {
+    await renderPage(fakeApi(), '/looker-core?view=admin');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'You may not open this view',
+    );
+    expect(
+      screen.queryByRole('heading', { name: 'Environments' }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Open Looker')).not.toBeInTheDocument();
+  });
+
+  it('shows my access to who may only read their requests', async () => {
+    await renderPage(
+      fakeApi({
+        getContext: async () => context({ request: false, readRequests: true }),
+      }),
+    );
+    expect(
+      screen.getByRole('link', { name: 'Open Looker (Development)' }),
+    ).toBeInTheDocument();
+  });
+
+  it('tags an environment in shadow mode, and only that one', async () => {
+    const [dev] = context().environments;
+    await renderPage(
+      fakeApi({
+        getContext: async () =>
+          context(
+            {},
+            {
+              environments: [
+                { ...dev, shadowMode: true },
+                { ...dev, id: 'prod', name: 'Production' },
+              ],
+            },
+          ),
+      }),
+    );
+    expect(screen.getAllByText('Shadow mode')).toHaveLength(1);
+  });
+
+  it.each([
+    [401, 'Your session has expired'],
+    [403, 'You do not have permission to see looker access'],
+  ])('says what an HTTP %i means', async (status, words) => {
+    await renderPage(
+      fakeApi({
+        getContext: async () => {
+          throw new LookerApiError('X', 'y', status);
+        },
+      }),
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(words);
+  });
+
+  it('has one main landmark with the title of the page, unless the app shows it', async () => {
+    const view = await renderPage(fakeApi());
+    expect(screen.getByRole('main')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+      'Looker access',
+    );
+    view.unmount();
+    await renderInTestApp(
+      <TestApiProvider apis={[[lookerApiRef, fakeApi()]]}>
+        <LookerCorePage headed />
+      </TestApiProvider>,
+    );
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
   });
 });

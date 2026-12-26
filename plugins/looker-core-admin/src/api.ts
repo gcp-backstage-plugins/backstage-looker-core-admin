@@ -10,7 +10,9 @@ import {
   type FetchApi,
 } from '@backstage/core-plugin-api';
 import {
+  contextResponseSchema,
   LOOKER_CORE_ADMIN_PLUGIN_ID,
+  type ErrorDetail,
   type LookerContext,
 } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
 
@@ -30,6 +32,8 @@ export class LookerApiError extends Error {
     readonly code: string,
     message: string,
     readonly status?: number,
+    /** The fields the server refused, by key path; never their values. */
+    readonly details?: ErrorDetail[],
   ) {
     super(message);
     this.name = 'LookerApiError';
@@ -46,10 +50,15 @@ export class LookerCoreAdminClient implements LookerApi {
   ) {}
 
   getContext(): Promise<LookerContext> {
-    return this.call('/v1/context');
+    return this.call('/v1/context', contextResponseSchema);
   }
 
-  private async call<T>(path: string, init?: RequestInit): Promise<T> {
+  /** A success that is not of the shape of the contract is not an answer: the page never draws it. */
+  private async call<T>(
+    path: string,
+    schema: { safeParse(body: unknown): { success: boolean; data?: T } },
+    init?: RequestInit,
+  ): Promise<T> {
     const base = await this.deps.discoveryApi.getBaseUrl(
       LOOKER_CORE_ADMIN_PLUGIN_ID,
     );
@@ -63,19 +72,22 @@ export class LookerCoreAdminClient implements LookerApi {
     try {
       body = await res.json();
     } catch {
-      if (res.ok) {
-        throw new LookerApiError(
-          'INVALID_ANSWER',
-          'The answer of the server could not be read',
-          res.status,
-        );
-      }
+      body = undefined;
     }
-    if (res.ok) return body as T;
+    if (res.ok) {
+      const read = body === undefined ? undefined : schema.safeParse(body);
+      if (read?.success) return read.data as T;
+      throw new LookerApiError(
+        'INVALID_ANSWER',
+        'The answer of the server could not be read',
+        res.status,
+      );
+    }
     throw new LookerApiError(
       body?.error?.code ?? `HTTP_${res.status}`,
       body?.error?.message ?? res.statusText,
       res.status,
+      body?.error?.details,
     );
   }
 }

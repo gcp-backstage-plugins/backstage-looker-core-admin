@@ -78,6 +78,8 @@ export interface RouterOptions {
   service: AccessService;
   knex: Knex;
   health: () => HealthStatus;
+  /** gcp-core refuses every write to Cloud Identity (`gcpCore.shadowMode`). */
+  writesRefused?: boolean;
 }
 
 /** A refusal with a suite error code (SUITE.md §5 envelope). */
@@ -224,13 +226,14 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       };
       const groups = await o.store.listGroups({ activeOnly: true });
       res.json({
-        shadowMode: o.config.shadowMode,
+        // Either switch leaves Cloud Identity as it is: the screens must say so.
+        shadowMode: o.config.shadowMode || !!o.writesRefused,
         minJustificationLength: o.config.governance.minJustificationLength,
         environments: o.config.environments.map(e => ({
           id: e.id,
           name: e.name,
           url: e.lookerBaseUrl,
-          shadowMode: e.shadowMode,
+          shadowMode: e.shadowMode || !!o.writesRefused,
         })),
         tiers: Object.values(o.config.tiers).map(t => ({
           id: t.id,

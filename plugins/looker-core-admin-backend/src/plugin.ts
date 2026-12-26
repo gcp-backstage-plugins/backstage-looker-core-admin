@@ -130,6 +130,9 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
             await telemetry.purge();
           },
         });
+        const writesRefused =
+          cfg.providers.cloudIdentity === 'google' &&
+          deps.gcpCore.settings.shadowMode;
         const writer = createMembershipWriter({
           groupsClient: groupsClientFor(cfg, deps.gcpCore),
           audit,
@@ -137,9 +140,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           shadowModeFor: envId =>
             cfg.environments.find(e => e.id === envId)?.shadowMode ?? true,
           getGroup: id => store.getGroup(id),
-          writesRefused:
-            cfg.providers.cloudIdentity === 'google' &&
-            deps.gcpCore.settings.shadowMode,
+          writesRefused,
           // A write is only ever sent to a real client: live writes on a simulated one stop the start.
           telemetry,
         });
@@ -173,6 +174,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
             service,
             knex,
             health: () => health,
+            writesRefused,
           }),
         );
       },
