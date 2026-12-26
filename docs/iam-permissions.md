@@ -55,7 +55,8 @@ answers 403 with the suite error envelope.
 
 | Permission | Routes | Notes |
 |---|---|---|
-| none (signed-in user) | `GET /v1/me`, `GET /v1/groups` | |
+| none (signed-in user) | `GET /v1/me`, `GET /v1/groups`, `GET /v1/context` | |
+| group manager, `looker.admin.read`, `looker.admin.manage` or `looker.reporting.read` | `POST /v1/team-seats` | a team's seats; member addresses not for `looker.reporting.read` alone |
 | `looker.request.create` | `POST /v1/requests` | grant or self-revoke; revoking someone else needs the group manager or `looker.admin.manage` |
 | `looker.request.read` | `GET /v1/requests` | `scope=mine` (default) or `managed` (groups you manage; every group for a default approver); `env` keeps one environment |
 | `looker.admin.manage` | `POST /v1/requests/{id}/cancel` | closes an approved grant or replacement, with a reason (audited) |

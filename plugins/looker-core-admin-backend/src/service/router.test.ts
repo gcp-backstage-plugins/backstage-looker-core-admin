@@ -914,6 +914,65 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect([res.status, res.body.total]).toEqual([200, 1]);
   });
 
+  describe('the seats of a team', () => {
+    async function team(user: string, allowed: string[], body: object) {
+      const { app, store } = await setup({ allowed });
+      await store.insertMembership({
+        userEmail: 'user-002@example.com',
+        groupId: VIEW,
+        source: 'portal',
+        provisionedAt: '2026-01-10T00:00:00.000Z',
+        status: 'active',
+      });
+      return request(app)
+        .post('/api/looker-core-admin/v1/team-seats')
+        .set(as(user))
+        .send(body);
+    }
+    const asked = { domain: 'domain-alpha' };
+
+    it('shows the manager the seats, the members and what may be replaced', async () => {
+      const res = await team('manager', ['looker.user.replace'], asked);
+      expect(res.status).toBe(200);
+      const view = res.body.groups.find((g: any) => g.id === VIEW);
+      expect(view).toMatchObject({
+        seats: 1,
+        seatCap: 5,
+        monthlyCost: 30,
+        canReplace: true,
+        members: [{ userEmail: 'user-002@example.com' }],
+      });
+      expect(res.body.hidden).toBe(0);
+    });
+
+    it('gives a reporting reader the figures without any member address', async () => {
+      const res = await team('user-001', ['looker.reporting.read'], asked);
+      const view = res.body.groups.find((g: any) => g.id === VIEW);
+      expect([view.seats, view.canReplace, view.members]).toEqual([
+        1,
+        false,
+        undefined,
+      ]);
+    });
+
+    it('shows nothing to anybody else, and says how many groups are hidden', async () => {
+      const res = await team('user-001', ['looker.user.replace'], asked);
+      expect([res.body.groups, res.body.hidden]).toEqual([[], 2]);
+    });
+
+    it('selects by group address or catalog entity, in the body', async () => {
+      const byGroup = await team('manager', [], {
+        groupEmails: ['Looker-Alpha-Viewers@example.com'],
+      });
+      expect(byGroup.body.groups.map((g: any) => g.id)).toEqual([VIEW]);
+      const none = await team('manager', [], {
+        entityRef: 'group:default/nobody',
+      });
+      expect(none.body.groups).toEqual([]);
+      expect((await team('manager', [], {})).status).toBe(400);
+    });
+  });
+
   it('gives the screens their context: environments, tiers, permissions, never an address', async () => {
     const { app } = await setup({
       allowed: ['looker.request.create', 'looker.request.read'],
@@ -1073,6 +1132,10 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     await file('user-007', {}, DEV);
     await call('get', '/v1/approvals', { as: 'approver' });
     await call('post', '/v1/audit/search', { as: 'manager', body: {} });
+    await call('post', '/v1/team-seats', {
+      as: 'manager',
+      body: { domain: 'domain-alpha' },
+    });
     await call('get', '/v1/context');
     await call('post', '/v1/requests/preview', { body: { groupId: DEV } });
     await act('withdraw', (await file('user-006', {}, DEV)).id, {}, 'user-006');
