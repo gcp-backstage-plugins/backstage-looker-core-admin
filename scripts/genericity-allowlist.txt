@@ -22,6 +22,7 @@ url-host  LICENSE  www.apache.org  # Apache License 2.0, verbatim text
 url-host  CODE_OF_CONDUCT.md  www.contributor-covenant.org  # Contributor Covenant, the code of conduct's source
 url-host  docs/assets/*.html  fonts.googleapis.com  # Google Fonts stylesheet (Roboto, Roboto Mono) of the banner and social preview sources (SUITE.md §8)
 url-host  docs/iam-permissions.md  www.googleapis.com  # OAuth scope identifier cloud-identity.groups.readonly, a documented constant
+url-host  templates/ci/gitlab/*  docs.gitlab.com  # GitLab official documentation (ID token claims)
 url-host  templates/ci/gitlab/*  iam.googleapis.com  # Workload Identity Federation audience format (Google STS documentation)
 url-host  templates/ci/gitlab/*  sts.googleapis.com  # Google Security Token Service endpoint for WIF
 url-host  templates/ci/gitlab/*  iamcredentials.googleapis.com  # IAM Credentials API endpoint for service account impersonation
