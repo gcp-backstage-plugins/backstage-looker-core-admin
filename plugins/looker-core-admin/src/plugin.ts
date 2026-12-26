@@ -57,7 +57,7 @@ const lookerPage = PageBlueprint.make({
     title: 'Looker access',
     loader: () =>
       import('./components/LookerCorePage').then(m =>
-        createElement(m.LookerCorePage),
+        createElement(m.LookerCorePage, { headed: true }),
       ),
   },
 });

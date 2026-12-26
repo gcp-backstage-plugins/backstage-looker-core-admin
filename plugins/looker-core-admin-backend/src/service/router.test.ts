@@ -190,6 +190,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     opts: {
       allowed?: string[];
       health?: 'ok' | 'degraded';
+      writesRefused?: boolean;
       identityError?: Error;
       secondEnv?: boolean;
       inactive?: string[];
@@ -257,6 +258,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       service,
       knex,
       health: () => opts.health ?? 'ok',
+      writesRefused: opts.writesRefused,
     });
     const app = express().use('/api/looker-core-admin', router);
     return { app, router, store, groups, permissions, knex };
@@ -905,6 +907,33 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect(res.body.decides).toBe(false);
     expect((await get('manager')).body.decides).toBe(true);
     expect(JSON.stringify(res.body)).not.toContain('@');
+  });
+
+  it('says shadow mode when either switch refuses the writes', async () => {
+    const context = async (writesRefused: boolean) => {
+      const { app } = await setup({ writesRefused });
+      const { body } = await request(app)
+        .get('/api/looker-core-admin/v1/context')
+        .set(as('user-001'));
+      return [body.shadowMode, body.environments[0].shadowMode];
+    };
+    expect(await context(false)).toEqual([false, false]);
+    expect(await context(true)).toEqual([true, true]);
+  });
+
+  it('knows who decides: a default approver or the manager of an active group', async () => {
+    const { app, store } = await setup();
+    const decides = async (user: string) =>
+      (
+        await request(app)
+          .get('/api/looker-core-admin/v1/context')
+          .set(as(user))
+      ).body.decides;
+    expect(await decides('approver')).toBe(true);
+    expect(await decides('other-manager')).toBe(true);
+    expect(await decides('user-001')).toBe(false);
+    await store.syncManagedGroups([]);
+    expect(await decides('other-manager')).toBe(false);
   });
 
   it('keeps the internal fields of a request out of the answers', async () => {

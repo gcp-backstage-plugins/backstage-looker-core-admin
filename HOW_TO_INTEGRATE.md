@@ -233,8 +233,8 @@ _To do when you upgrade_ in [CHANGELOG.md](CHANGELOG.md) for every date you pass
 **To try it without cloud access**: configure PostgreSQL (above) and leave the `lookerCoreAdmin`
 section out: the backend warns that the plugin is not configured and `GET /api/looker-core-admin/v1/health` answers
 `200`. Do not paste `templates/app-config.example.yaml` with its `<…>` placeholders still in it: an invalid section
-stops the whole backend. There is no page and no Scaffolder action yet (they arrive with later lots, `docs/LOTS.md`):
-the two packages load and serve nothing more.
+stops the whole backend. The page at `/looker-core` then says it could not be loaded (`HTTP_404`). There is no Scaffolder action
+yet (it arrives with a later lot, `docs/LOTS.md`).
 
 **Outputs**: `yarn.lock` pins the commit. **Stop and ask the operator if**: the build machines cannot reach
 `github.com`, or company policy forbids dependencies built at install time.

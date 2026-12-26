@@ -11,6 +11,7 @@ jest.mock('@backstage/frontend-plugin-api', () => {
   return {
     ...actual,
     PageBlueprint: { make: jest.fn(o => actual.PageBlueprint.make(o)) },
+    createFrontendPlugin: jest.fn(o => actual.createFrontendPlugin(o)),
   };
 });
 
@@ -23,9 +24,7 @@ async function expectPage(element: ReactElement) {
     </TestApiProvider>,
     { routeEntries: ['/looker-core'] },
   );
-  expect(
-    await screen.findByRole('heading', { name: 'Looker access' }),
-  ).toBeInTheDocument();
+  expect(await screen.findByRole('main')).toBeInTheDocument();
 }
 
 describe('looker-core-admin frontend plugin', () => {
@@ -33,6 +32,17 @@ describe('looker-core-admin frontend plugin', () => {
     const { lookerCoreAdminPlugin } = require('./plugin');
     expect(require('./index').default).toBe(lookerCoreAdminPlugin);
     expect(lookerCoreAdminPlugin.pluginId).toBe('looker-core-admin');
+  });
+
+  it('gives the navigation entry an icon', () => {
+    const { createFrontendPlugin } = require('@backstage/frontend-plugin-api');
+    require('./plugin');
+    expect(createFrontendPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Looker access',
+        icon: expect.anything(),
+      }),
+    );
   });
 
   it('new frontend system: the page extension loads the page', async () => {
