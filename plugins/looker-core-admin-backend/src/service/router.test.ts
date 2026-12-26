@@ -873,6 +873,28 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect([gone.status, gone.body.reason]).toEqual([200, 'WITHDRAWN']);
   });
 
+  it('serves the approvals only with looker.request.approve', async () => {
+    const get = async (allowed: string[], user: string) => {
+      const { app } = await setup({ allowed });
+      await request(app)
+        .post('/api/looker-core-admin/v1/requests')
+        .set(as('user-001'))
+        .send(grant(DEV));
+      return request(app)
+        .get('/api/looker-core-admin/v1/approvals')
+        .set(as(user));
+    };
+    expect((await get(['looker.request.create'], 'approver')).status).toBe(403);
+    const res = await get(
+      ['looker.request.create', 'looker.request.approve'],
+      'approver',
+    );
+    expect(res.body.items.map((i: any) => i.request.targetEmail)).toEqual([
+      'user-001@example.com',
+    ]);
+    expect(res.body.items[0].seats).toEqual({ used: 0, tierUsed: 0 });
+  });
+
   it('gives the screens their context: environments, tiers, permissions, never an address', async () => {
     const { app } = await setup({
       allowed: ['looker.request.create', 'looker.request.read'],
@@ -1029,6 +1051,8 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       'system:looker-sync',
     );
     expect(mine.requests.length).toBeGreaterThan(0);
+    await file('user-007', {}, DEV);
+    await call('get', '/v1/approvals', { as: 'approver' });
     await call('get', '/v1/context');
     await call('post', '/v1/requests/preview', { body: { groupId: DEV } });
     await act('withdraw', (await file('user-006', {}, DEV)).id, {}, 'user-006');
