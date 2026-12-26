@@ -24,6 +24,8 @@ import {
   reportingSummaryResponseSchema,
   requestsResponseSchema,
   syncResponseSchema,
+  teamSeatsBodySchema,
+  teamSeatsResponseSchema,
 } from './v1';
 
 // The OpenAPI 3.1 description of the REST API, generated from the Zod contracts (`yarn openapi:generate`) and
@@ -109,6 +111,16 @@ const routes: Array<['get' | 'post', string, Operation]> = [
       summary: 'What the caller may decide, with the seats against the caps',
       permission: 'looker.request.approve',
       response: approvalsResponseSchema,
+    },
+  ],
+  [
+    'post',
+    '/v1/team-seats',
+    {
+      summary:
+        'The seats of a team, for its manager, administrators and reporting readers; members not for the latter',
+      body: teamSeatsBodySchema,
+      response: teamSeatsResponseSchema,
     },
   ],
   [

@@ -216,7 +216,9 @@ install: the one of [README › Install](README.md#install), or the one of the p
 
    The frontend needs no code when `app.packages` is `all`, else see
    [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx). Its screens use `@backstage/ui`: check that your
-   app imports `@backstage/ui/css/styles.css` once. The page is served at `/looker-core`.
+   app imports `@backstage/ui/css/styles.css` once. The page is served at `/looker-core`. A catalog entity annotated
+   for a team (Phase 1.4) gets a Looker card and tab: nothing to wire in the new frontend system, see the template for
+   the legacy one. Member addresses are shown only to the group manager and administrators.
 5. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit the `package.json` files
    and `yarn.lock`; a CI that runs `yarn install --immutable` then installs the same commit.
 

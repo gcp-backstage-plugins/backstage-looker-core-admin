@@ -285,6 +285,56 @@ export const contextResponseSchema = z.looseObject({
 /** @public */
 export type LookerContext = z.infer<typeof contextResponseSchema>;
 
+/**
+ * Body of `POST /v1/team-seats`: how a catalog entity names its team, by any of its domain, its groups' addresses or
+ * its entity reference.
+ *
+ * @public
+ */
+export const teamSeatsBodySchema = z
+  .strictObject({
+    entityRef: nonBlank(400).optional(),
+    domain: nonBlank(200).optional(),
+    groupEmails: z.array(email).max(100).optional(),
+  })
+  .refine(b => b.entityRef || b.domain || b.groupEmails?.length, {
+    message: 'Name the team',
+  });
+/** @public */
+export type TeamSeatsBody = z.infer<typeof teamSeatsBodySchema>;
+
+/** `POST /v1/team-seats`: the groups the caller may see; members only for who may know them. @public */
+export const teamSeatsResponseSchema = z.looseObject({
+  groups: z.array(
+    z.looseObject({
+      id: z.string(),
+      env: z.string(),
+      domain: z.string(),
+      roleTier: z.string(),
+      groupEmail: email,
+      seats: z.number().int(),
+      seatCap: z.number().int().optional(),
+      idleOver30: z.number().int(),
+      monthlyCost: z.number().nullable(),
+      canReplace: z.boolean(),
+      members: z
+        .array(
+          z.looseObject({
+            userEmail: email,
+            provisionedAt: z.string(),
+            lastLoginAt: z.string().optional(),
+            idleDays: z.number().optional(),
+          }),
+        )
+        .optional(),
+    }),
+  ),
+  /** Groups of the team the caller may not see. */
+  hidden: z.number().int(),
+});
+/** @public */
+export type TeamSeats = z.infer<typeof teamSeatsResponseSchema>;
+
 /** `GET /v1/me`: the caller's seats and requests with queue positions. @public */
 export const meResponseSchema = z.looseObject({
   email,

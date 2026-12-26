@@ -16,6 +16,9 @@ import {
   type AuditPage,
   type DriftResponse,
   type SummaryResponse,
+  type ReplacementBody,
+  type TeamSeats,
+  type TeamSeatsBody,
   type CreateRequestBody,
   type LookerContext,
   type ManagedGroup,
@@ -48,6 +51,9 @@ export interface LookerApi {
   /** The audit log, newest first; the filters travel in the body. */
   searchAudit(filters: AuditFilters): Promise<AuditPage>;
   runSync(): Promise<{ jobRunId: string }>;
+  /** The seats of a team named by a catalog entity; the selection travels in the body. */
+  getTeamSeats(team: TeamSeatsBody): Promise<TeamSeats>;
+  replaceMember(body: ReplacementBody): Promise<AccessRequestDto>;
 }
 
 /** @public */
@@ -161,6 +167,14 @@ export class LookerCoreAdminClient implements LookerApi {
 
   runSync(): Promise<{ jobRunId: string }> {
     return this.post('/v1/admin/sync', {});
+  }
+
+  getTeamSeats(team: TeamSeatsBody): Promise<TeamSeats> {
+    return this.post('/v1/team-seats', team);
+  }
+
+  replaceMember(body: ReplacementBody): Promise<AccessRequestDto> {
+    return this.post('/v1/replacements', body);
   }
 
   private post<T>(path: string, body: unknown): Promise<T> {
