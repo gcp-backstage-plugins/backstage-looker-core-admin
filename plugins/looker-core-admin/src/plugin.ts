@@ -1,13 +1,115 @@
-import { createFrontendPlugin } from '@backstage/frontend-plugin-api';
+import {
+  createApiFactory as createLegacyApiFactory,
+  createPlugin,
+  createRoutableExtension,
+  createRouteRef as createLegacyRouteRef,
+  discoveryApiRef as legacyDiscoveryApiRef,
+  fetchApiRef as legacyFetchApiRef,
+} from '@backstage/core-plugin-api';
+import {
+  ApiBlueprint,
+  createApiFactory,
+  createFrontendPlugin,
+  createRouteRef,
+  discoveryApiRef,
+  fetchApiRef,
+  PageBlueprint,
+} from '@backstage/frontend-plugin-api';
 import { LOOKER_CORE_ADMIN_PLUGIN_ID } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
+import { createElement } from 'react';
+import { lookerApiRef, LookerCoreAdminClient } from './api';
+
+/** Default path of the plugin page (spec §4.4); adopters change it with the page extension's `path` config. */
+export const LOOKER_CORE_PATH = '/looker-core';
+
+const rootRouteRef = createRouteRef();
+
+/** A magnifier over bars, drawn here so that the navigation entry costs no icon library. */
+const icon = createElement(
+  'svg',
+  {
+    viewBox: '0 0 24 24',
+    width: '1em',
+    height: '1em',
+    fill: 'currentColor',
+    'aria-hidden': true,
+  },
+  createElement('path', {
+    d: 'M10 2a8 8 0 0 1 6.3 12.9l5.4 5.4-1.4 1.4-5.4-5.4A8 8 0 1 1 10 2Zm0 2a6 6 0 1 0 0 12 6 6 0 0 0 0-12ZM7 9h2v5H7V9Zm4-3h2v8h-2V6Z',
+  }),
+);
+
+const lookerApi = ApiBlueprint.make({
+  params: defineParams =>
+    defineParams(
+      createApiFactory({
+        api: lookerApiRef,
+        deps: { discoveryApi: discoveryApiRef, fetchApi: fetchApiRef },
+        factory: deps => new LookerCoreAdminClient(deps),
+      }),
+    ),
+});
+
+const lookerPage = PageBlueprint.make({
+  params: {
+    path: LOOKER_CORE_PATH,
+    routeRef: rootRouteRef,
+    title: 'Looker access',
+    loader: () =>
+      import('./components/LookerCorePage').then(m =>
+        createElement(m.LookerCorePage),
+      ),
+  },
+});
 
 /**
- * Frontend plugin of looker-core-admin (new frontend system). Pages and the entity tab arrive with LOT-004.
+ * Frontend plugin of looker-core-admin (new frontend system).
  *
  * @public
  */
 export const lookerCoreAdminPlugin = createFrontendPlugin({
   pluginId: LOOKER_CORE_ADMIN_PLUGIN_ID,
+  title: 'Looker access',
+  icon,
   info: { packageJson: () => import('../package.json') },
-  extensions: [],
+  routes: { root: rootRouteRef },
+  extensions: [lookerApi, lookerPage],
 });
+
+const legacyRootRouteRef = createLegacyRouteRef({
+  id: LOOKER_CORE_ADMIN_PLUGIN_ID,
+});
+
+/**
+ * Legacy frontend system export of the same plugin (SUITE.md §3), for apps not yet on the new frontend system.
+ *
+ * @public
+ */
+export const lookerCoreAdminLegacyPlugin = createPlugin({
+  id: LOOKER_CORE_ADMIN_PLUGIN_ID,
+  apis: [
+    createLegacyApiFactory({
+      api: lookerApiRef,
+      deps: {
+        discoveryApi: legacyDiscoveryApiRef,
+        fetchApi: legacyFetchApiRef,
+      },
+      factory: deps => new LookerCoreAdminClient(deps),
+    }),
+  ],
+  routes: { root: legacyRootRouteRef },
+});
+
+/**
+ * The page of the plugin for the legacy frontend system: mount it at `/looker-core` in the app's routes.
+ *
+ * @public
+ */
+export const LookerCoreAdminPage = lookerCoreAdminLegacyPlugin.provide(
+  createRoutableExtension({
+    name: 'LookerCoreAdminPage',
+    component: () =>
+      import('./components/LookerCorePage').then(m => m.LookerCorePage),
+    mountPoint: legacyRootRouteRef,
+  }),
+);

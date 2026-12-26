@@ -5,6 +5,7 @@ import {
   auditQuerySchema,
   auditResponseSchema,
   cancelRequestBodySchema,
+  contextResponseSchema,
   createRequestBodySchema,
   driftQuerySchema,
   driftResponseSchema,
@@ -90,6 +91,14 @@ function operation(path: string, o: Operation) {
 }
 
 const routes: Array<['get' | 'post', string, Operation]> = [
+  [
+    'get',
+    '/v1/context',
+    {
+      summary: 'What the screens need to draw themselves',
+      response: contextResponseSchema,
+    },
+  ],
   [
     'get',
     '/v1/me',

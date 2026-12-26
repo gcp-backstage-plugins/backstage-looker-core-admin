@@ -848,6 +848,40 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect((await audit('system:')).status).toBe(400);
   });
 
+  it('gives the screens their context: environments, tiers, permissions, never an address', async () => {
+    const { app } = await setup({
+      allowed: ['looker.request.create', 'looker.request.read'],
+    });
+    const get = (user: string) =>
+      request(app).get('/api/looker-core-admin/v1/context').set(as(user));
+    const res = await get('user-001');
+    expect(res.status).toBe(200);
+    expect(res.body.permissions).toEqual({
+      request: true,
+      readRequests: true,
+      approve: false,
+      replace: false,
+      report: false,
+      readAdmin: false,
+      manage: false,
+    });
+    expect(res.body.environments).toEqual([
+      {
+        id: 'env-a',
+        name: 'env-a',
+        url: 'https://looker-a.example.test',
+        shadowMode: false,
+      },
+    ]);
+    expect(res.body.tiers.map((t: any) => [t.id, t.requiresApproval])).toEqual([
+      ['viewer', false],
+      ['developer', true],
+    ]);
+    expect(res.body.decides).toBe(false);
+    expect((await get('manager')).body.decides).toBe(true);
+    expect(JSON.stringify(res.body)).not.toContain('@');
+  });
+
   it('keeps the internal fields of a request out of the answers', async () => {
     const { app, store } = await setup();
     const at = new Date().toISOString();
@@ -970,6 +1004,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       'system:looker-sync',
     );
     expect(mine.requests.length).toBeGreaterThan(0);
+    await call('get', '/v1/context');
     await call('get', '/v1/health');
     await call('get', '/v1/groups');
     await call('get', '/v1/reporting/summary');
