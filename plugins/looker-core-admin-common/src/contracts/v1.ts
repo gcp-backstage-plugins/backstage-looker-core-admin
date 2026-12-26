@@ -317,6 +317,24 @@ const seatRowSchema = z.looseObject({
   unpricedSeats: z.number(),
 });
 
+/** `GET /v1/approvals`: what the caller may decide, with the seats taken against the caps. @public */
+export const approvalsResponseSchema = z.looseObject({
+  items: z.array(
+    z.looseObject({
+      request: accessRequestSchema,
+      group: managedGroupSchema,
+      seats: z.looseObject({
+        used: z.number().int(),
+        cap: z.number().int().optional(),
+        tierUsed: z.number().int(),
+        tierCap: z.number().int().optional(),
+      }),
+    }),
+  ),
+});
+/** @public */
+export type ApprovalsResponse = z.infer<typeof approvalsResponseSchema>;
+
 /** `GET /v1/reporting/summary` (the cost engine's `SeatSummary`). @public */
 export const reportingSummaryResponseSchema = z.looseObject({
   byTier: z.array(

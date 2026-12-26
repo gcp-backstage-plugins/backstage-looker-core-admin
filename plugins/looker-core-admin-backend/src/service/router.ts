@@ -248,6 +248,26 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
   );
 
   router.get(
+    '/v1/approvals',
+    route(async (req, res) => {
+      const { credentials, email } = await guard(
+        req,
+        lookerRequestApprovePermission,
+      );
+      const items = await o.service.approvals(email, {
+        isAdmin: await isAdmin(credentials),
+      });
+      const requests = await present(
+        items.map(i => i.request),
+        { credentials, email },
+      );
+      res.json({
+        items: items.map((i, n) => ({ ...i, request: requests[n] })),
+      });
+    }),
+  );
+
+  router.get(
     '/v1/me',
     route(async (req, res) => {
       const viewer = await guard(req);
