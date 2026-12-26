@@ -28,7 +28,7 @@ describe('the page of the plugin', () => {
     screen.getByRole('button', { name: 'Retry' }).focus();
     await userEvent.keyboard('{Enter}');
     expect(
-      await screen.findByRole('heading', { name: 'Environments' }),
+      await screen.findByRole('heading', { name: 'My seats' }),
     ).toBeInTheDocument();
   });
 

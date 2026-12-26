@@ -70,6 +70,20 @@ export const createRequestBodySchema = createRequestBodySchemaWith(
 /** @public */
 export type CreateRequestBody = z.infer<typeof createRequestBodySchema>;
 
+/** Body of `POST /v1/requests/preview`: the group one would ask for, for oneself. @public */
+export const previewRequestBodySchema = z.strictObject({
+  groupId: nonBlank(320),
+});
+
+/** `POST /v1/requests/preview`: the answer of the rules, before anything is filed. @public */
+export const previewResponseSchema = z.looseObject({
+  outcome: z.string(),
+  reason: z.string().optional(),
+  queuePosition: z.number().int().positive().optional(),
+});
+/** @public */
+export type PreviewResponse = z.infer<typeof previewResponseSchema>;
+
 /** Body of `POST /v1/requests/{id}/approve`. @public */
 export const approveRequestBodySchema = z.strictObject({
   comment: nonBlank(2000).optional(),
@@ -277,6 +291,11 @@ export const meResponseSchema = z.looseObject({
   seats: z.array(seatSchema),
   requests: z.array(accessRequestSchema),
 });
+
+/** @public */
+export type MeResponse = z.infer<typeof meResponseSchema>;
+/** @public */
+export type SeatDto = z.infer<typeof seatSchema>;
 
 /** `GET /v1/groups`. @public */
 export const groupsResponseSchema = z.looseObject({

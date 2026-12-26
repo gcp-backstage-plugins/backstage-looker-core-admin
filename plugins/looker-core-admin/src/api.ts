@@ -11,12 +11,25 @@ import {
 } from '@backstage/core-plugin-api';
 import {
   LOOKER_CORE_ADMIN_PLUGIN_ID,
+  type AccessRequestDto,
+  type CreateRequestBody,
   type LookerContext,
+  type ManagedGroup,
+  type MeResponse,
+  type PreviewResponse,
 } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
 
 /** @public */
 export interface LookerApi {
   getContext(): Promise<LookerContext>;
+  /** The signed-in user's seats and requests. */
+  getMe(): Promise<MeResponse>;
+  listGroups(): Promise<ManagedGroup[]>;
+  /** What a request for oneself on a group would give; nothing is written. */
+  previewRequest(groupId: string): Promise<PreviewResponse>;
+  /** Asks for a seat, or gives one up (`requestType: revoke`). */
+  createRequest(body: CreateRequestBody): Promise<AccessRequestDto>;
+  withdrawRequest(id: string): Promise<AccessRequestDto>;
 }
 
 /** @public */
@@ -47,6 +60,34 @@ export class LookerCoreAdminClient implements LookerApi {
 
   getContext(): Promise<LookerContext> {
     return this.call('/v1/context');
+  }
+
+  getMe(): Promise<MeResponse> {
+    return this.call('/v1/me');
+  }
+
+  async listGroups(): Promise<ManagedGroup[]> {
+    return (await this.call<{ items: ManagedGroup[] }>('/v1/groups')).items;
+  }
+
+  previewRequest(groupId: string): Promise<PreviewResponse> {
+    return this.post('/v1/requests/preview', { groupId });
+  }
+
+  createRequest(body: CreateRequestBody): Promise<AccessRequestDto> {
+    return this.post('/v1/requests', body);
+  }
+
+  withdrawRequest(id: string): Promise<AccessRequestDto> {
+    return this.post(`/v1/requests/${encodeURIComponent(id)}/withdraw`, {});
+  }
+
+  private post<T>(path: string, body: unknown): Promise<T> {
+    return this.call(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
   }
 
   private async call<T>(path: string, init?: RequestInit): Promise<T> {

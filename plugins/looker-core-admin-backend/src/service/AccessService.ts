@@ -76,6 +76,14 @@ export interface ActorContext {
   isAdmin: boolean;
 }
 
+/** What filing a request for oneself would give now. @public */
+export interface RequestPreview {
+  outcome: 'provision' | 'queue' | 'pending_approval' | 'refused';
+  /** Policy code of a refusal. */
+  reason?: string;
+  queuePosition?: number;
+}
+
 /** Statuses of a request that is still open on its group (blocks a duplicate). */
 const OPEN = ['pending_approval', 'queued', 'approved'] as const;
 
@@ -201,6 +209,100 @@ export class AccessService {
     await this.completeAll(promoted, 'system:queue');
     if (created.status === 'approved') await this.complete(created, actor);
     return this.reload(created.id);
+  }
+
+  /**
+   * The answer of the rules for one's own request on a group, before it is sent: nothing is written. A refusal is
+   * an answer; an unavailable directory stays an error.
+   */
+  async preview(actorEmail: string, groupId: string): Promise<RequestPreview> {
+    const actor = normalizeEmail(actorEmail);
+    try {
+      this.assertAllowedDomain(actor);
+      await this.validateGroup(groupId);
+      await this.assertAccountMayHoldSeat(actor);
+      return await this.o.store.transaction(async tx => {
+        const locked = await this.lockedGroup(tx, groupId);
+        const group = locked.group!;
+        const tier = locked.tier!;
+        // A seat freed since the last decision goes to the head of the queue first, as a request would do.
+        const state = await this.seatState(tx, tier);
+        const served = new Set(planPromotions(state));
+        const queue = state.queue.filter(q => !served.has(q.requestId));
+        const after = {
+          ...state,
+          queue,
+          activeSeats: [
+            ...state.activeSeats,
+            ...state.queue.filter(q => served.has(q.requestId)),
+          ],
+        };
+        const seats = await tx.listSeats({ groupId });
+        const open = await tx.listRequests({
+          statuses: OPEN,
+          groupIds: [groupId],
+        });
+        const decision = decideRequest({
+          targetEmail: actor,
+          requesterEmail: actor,
+          group,
+          tier,
+          preApprovedDomains: this.o.config.governance.preApprovedDomains,
+          defaultApprovers: this.o.config.governance.defaultApprovers,
+          groupMembers: seats.map(s => s.userEmail),
+          openRequestTargets: open
+            .filter(r => r.requestType !== 'revoke')
+            .map(r => r.targetEmail),
+          seatAvailable: seatAvailability(after, groupId).available,
+          requesterMayActForOthers: false,
+        });
+        if (decision.outcome === 'refuse') {
+          throw new AccessError(decision.reason);
+        }
+        await this.refuseWhileRemovalPending(tx, groupId, actor);
+        if (decision.outcome !== 'queue') return { outcome: decision.outcome };
+        return {
+          outcome: decision.outcome,
+          queuePosition: queue.filter(q => q.groupId === groupId).length + 1,
+        };
+      });
+    } catch (e) {
+      if (e instanceof AccessError && e.status < 500) {
+        return { outcome: 'refused', reason: e.code };
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * Gives up a request that is still waiting (for an approver or for a seat): by who filed it or for whom it was
+   * filed. An approved request is not withdrawn: its write may be in flight.
+   */
+  async withdraw(id: string, actorEmail: string): Promise<StoredRequest> {
+    const actor = normalizeEmail(actorEmail);
+    return this.o.store.transaction(async tx => {
+      const first = await tx.getRequest(id);
+      if (
+        !first ||
+        (first.requesterEmail !== actor && first.targetEmail !== actor)
+      ) {
+        throw new AccessError('NOT_FOUND', 'Unknown request');
+      }
+      const { tier } = await this.lockedGroup(tx, first.groupId);
+      const r = (await tx.getRequest(id))!;
+      if (r.status !== 'pending_approval' && r.status !== 'queued') {
+        throw new AccessError('NOT_PENDING', `The request is ${r.status}`);
+      }
+      const done = await tx.transitionRequest(id, [r.status], {
+        status: 'rejected',
+        decisionReason: 'WITHDRAWN',
+        decidedAt: this.iso(),
+        queuePosition: null,
+      });
+      await this.auditRequest(tx, 'withdraw', actor, done);
+      if (r.status === 'queued' && tier) await this.renumberQueue(tx, tier);
+      return done;
+    });
   }
 
   async approve(
