@@ -70,7 +70,7 @@ You can start with groups that have members. The plugin holds no seat for them a
   and for an alias: neither is documented.
 - A request made before this behaviour has no such record: nothing is taken back for it.
 - A member without a seat is counted by no cap. The drift engine reports it as `unseated_group_member`; the sync that
-  will raise the finding is not built yet, so compare each group with the seats yourself.
+  raises the finding once it has read every managed group (below).
 - A request for such a member gives them a seat. From then on a revoke or a replacement removes them like anybody else.
 
 ## Phase 2. Configure
@@ -122,6 +122,27 @@ You can start with groups that have members. The plugin holds no seat for them a
   `governance.approvedGrantMaxAge` days (default 7, `0` = never), and the head of the queue takes the seat. An
   administrator can close an approved grant or replacement with `POST /api/looker-core-admin/v1/requests/{id}/cancel` and a
   `reason`. A group dropped from the configuration still gets its pending removals.
+
+### The scheduled sync
+
+`looker-sync` runs on `schedule.syncCron` (first run five minutes after a start), one instance at a time. It retries the
+approved requests, serves the waiting lists, then reads:
+
+- the members of each managed group (Cloud Identity);
+- the Looker users, their roles and System Activity, with `providers.lookerApi.mode: live`: the view and field names of
+  System Activity are not documented by Looker, so set `providers.lookerApi.activityQuery` to the names of your
+  instance. With the simulated Looker API beside real groups, Looker is not read;
+- the directory status of each seat holder.
+
+It writes nothing to Looker. What it could not read is "not read": a seat's activity stays unknown (never "idle 0
+days"), and no finding is resolved on the strength of a source not read. Direct IAM bindings are not read yet.
+
+Departed users are only reported (`departed_user`). With `sync.offboardDeparted: true` their seats are removed through
+the shadow boundary, and a run that would remove more than `sync.maxRemovalShare` of all seats (at least one) removes
+nothing and is recorded as failed. An account the directory cannot confirm is never removed; gcp-core's `catalog`
+directory never reports anybody as inactive.
+
+Read what each run did at `GET /api/looker-core-admin/v1/admin/jobs` (`looker.admin.read`).
 
 ## Phase 3. IAM and Looker API access
 
@@ -258,7 +279,7 @@ Register `templates/scaffolder/*/template.yaml` as catalog locations, and set `s
 ### A removal that keeps failing
 
 A removal (a `revoke` request) that Cloud Identity does not accept stays `approved` and is tried again at each sync run
-(`POST /api/looker-core-admin/v1/admin/sync`; no schedule runs it yet). It cannot be cancelled. To see them:
+(every `schedule.syncCron`, or `POST /api/looker-core-admin/v1/admin/sync`). It cannot be cancelled. To see them:
 
 - `GET /api/looker-core-admin/v1/requests?scope=all&status=approved` (`looker.request.read` and `looker.admin.read`):
   the items whose `requestType` is `revoke`;

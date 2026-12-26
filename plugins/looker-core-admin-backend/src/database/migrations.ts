@@ -16,6 +16,7 @@ export const LOOKER_TABLES = {
   drift: 'looker_drift_findings',
   audit: 'looker_audit_log',
   jobRuns: 'looker_job_runs',
+  sightings: 'looker_group_sightings',
   telemetry: 'looker_call_telemetry',
 } as const;
 
@@ -215,6 +216,28 @@ const migrations: Migration[] = [
     async down(knex) {
       await knex.schema.alterTable(T.requests, t => {
         t.dropColumn('was_member');
+      });
+    },
+  },
+  {
+    // What the sync job reads (#20): when a seat's activity was last read (absent: not read, never "no activity"),
+    // and when a group member was first seen. Additive.
+    name: '20261226000000_sync_reads',
+    async up(knex) {
+      await knex.schema.alterTable(T.memberships, t => {
+        t.timestamp('activity_read_at', { useTz: true });
+      });
+      await knex.schema.createTable(T.sightings, t => {
+        t.string('group_id', 400).notNullable();
+        t.string('user_email', 320).notNullable();
+        t.timestamp('first_seen_at', { useTz: true }).notNullable();
+        t.primary(['group_id', 'user_email']);
+      });
+    },
+    async down(knex) {
+      await knex.schema.dropTableIfExists(T.sightings);
+      await knex.schema.alterTable(T.memberships, t => {
+        t.dropColumn('activity_read_at');
       });
     },
   },

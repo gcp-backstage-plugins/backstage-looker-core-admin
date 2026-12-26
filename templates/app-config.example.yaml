@@ -83,6 +83,12 @@ lookerCoreAdmin:
     syncCron: '0 */3 * * *'              # looker-sync
     activityCron: '0 6 * * *'            # looker-activity
 
+  # What the scheduled sync may do beyond reading:
+  # sync:
+  #   offboardDeparted: false            # remove seat holders the directory reports as inactive (shadow mode applies)
+  #   maxRemovalShare: 0.1               # a run that would remove more than this share of all seats removes nothing
+  #   orphanGraceDays: 14                # days a member may stay without ever signing in before it is reported
+
   providers:
     cloudIdentity:
       mode: simulated                    # 'google' (through gcp-core) once IAM is granted; shadowMode false requires it

@@ -970,6 +970,11 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       'system:looker-sync',
     );
     expect(mine.requests.length).toBeGreaterThan(0);
+    await call('get', '/v1/admin/jobs', { as: 'manager' });
+    await call('get', '/v1/admin/jobs/{id}', {
+      as: 'manager',
+      url: `/v1/admin/jobs/${jobRunId}`,
+    });
     await call('get', '/v1/health');
     await call('get', '/v1/groups');
     await call('get', '/v1/reporting/summary');

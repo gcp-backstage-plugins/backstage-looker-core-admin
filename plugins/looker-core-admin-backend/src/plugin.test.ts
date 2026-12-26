@@ -250,13 +250,18 @@ describe('lookerCoreAdminPlugin', () => {
         await request(server)
           .post('/api/looker-core-admin/v1/admin/sync')
           .set(asUser);
-        for (let i = 0; i < 100 && (await rows()).length < 7; i++) {
+        for (let i = 0; i < 100; i++) {
+          const [run] = await knex(LOOKER_TABLES.jobRuns);
+          if (run && run.outcome !== 'running') break;
           await new Promise(r => setTimeout(r, 50));
         }
         expect((await rows()).slice(4)).toEqual([
           'JOB directory accounts.get ok',
           'JOB cloudidentity memberships.lookup ok',
           'JOB cloudidentity memberships.add ok',
+          // Then the read: the members of the group, and the account of each seat.
+          'JOB cloudidentity memberships.list ok',
+          'JOB directory accounts.get ok',
         ]);
         expect(
           JSON.stringify(await knex(LOOKER_TABLES.telemetry)),
@@ -449,6 +454,24 @@ describe('lookerCoreAdminPlugin', () => {
         expect(scheduler.scheduleTask).toHaveBeenCalledWith(
           expect.objectContaining({
             id: 'looker-core-admin:telemetry-purge',
+            scope: 'global',
+          }),
+        );
+      });
+
+      it('schedules the sync on its cron, once for all instances, not at the very start (#20)', async () => {
+        const scheduler = mockServices.scheduler.mock();
+        await start(
+          undefined,
+          [userEntity],
+          { lookerCoreAdmin: validSection },
+          [scheduler.factory],
+        );
+        expect(scheduler.scheduleTask).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: 'looker-core-admin:looker-sync',
+            frequency: { cron: '0 */3 * * *' },
+            initialDelay: { minutes: 5 },
             scope: 'global',
           }),
         );

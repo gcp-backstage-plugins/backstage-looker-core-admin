@@ -226,6 +226,7 @@ describe('live Looker API client', () => {
       model: 'system__activity',
       view: 'user',
       fields: ['user.email', 'user_facts.last_ui_login_date'],
+      query_timezone: 'UTC',
       limit: '5000',
     });
   });

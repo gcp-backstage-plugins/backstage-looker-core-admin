@@ -86,6 +86,8 @@ export interface StoredMembership {
   lastQueryAt?: string;
   queries30d?: number;
   idleDays?: number;
+  /** When the activity of the seat was last read; absent: never read. */
+  activityReadAt?: string;
   warn1SentAt?: string;
   warn2SentAt?: string;
   status: MembershipStatus;
@@ -93,10 +95,13 @@ export interface StoredMembership {
 
 /** @public */
 export type NewMembership = Omit<StoredMembership, 'id'>;
-/** @public */
+/** `null` clears what a new read no longer finds. @public */
 export type MembershipPatch = Partial<
-  Omit<StoredMembership, 'id' | 'userEmail' | 'groupId'>
->;
+  Omit<
+    StoredMembership,
+    'id' | 'userEmail' | 'groupId' | 'lastLoginAt' | 'lastQueryAt'
+  >
+> & { lastLoginAt?: string | null; lastQueryAt?: string | null };
 
 /** @public */
 export interface StoredFinding {
@@ -240,6 +245,7 @@ function toMembership(r: any): StoredMembership {
       lastQueryAt: iso(r.last_query_at),
       queries30d: opt(r.queries_30d),
       idleDays: opt(r.idle_days),
+      activityReadAt: iso(r.activity_read_at),
       warn1SentAt: iso(r.warn1_sent_at),
       warn2SentAt: iso(r.warn2_sent_at),
       status: r.status,
@@ -247,7 +253,10 @@ function toMembership(r: any): StoredMembership {
   );
 }
 
-const membershipColumns = (p: Partial<StoredMembership>) =>
+const membershipColumns = (
+  p: Partial<Omit<StoredMembership, 'lastLoginAt' | 'lastQueryAt'>> &
+    Pick<MembershipPatch, 'lastLoginAt' | 'lastQueryAt'>,
+) =>
   defined({
     user_email: p.userEmail && normalizeEmail(p.userEmail),
     group_id: p.groupId,
@@ -260,6 +269,7 @@ const membershipColumns = (p: Partial<StoredMembership>) =>
     last_query_at: p.lastQueryAt,
     queries_30d: p.queries30d,
     idle_days: p.idleDays,
+    activity_read_at: p.activityReadAt,
     warn1_sent_at: p.warn1SentAt,
     warn2_sent_at: p.warn2SentAt,
     status: p.status,
@@ -475,6 +485,60 @@ export class LookerStore {
     if (filter.userEmail)
       q.where('user_email', normalizeEmail(filter.userEmail));
     return (await q).map(toMembership);
+  }
+
+  // --- Sightings and jobs ---
+
+  /**
+   * Records who a group holds now and returns when each was first seen: a member gone is forgotten, so that coming
+   * back starts over.
+   */
+  async recordSightings(
+    groupId: string,
+    members: readonly string[],
+    at: string,
+  ): Promise<Map<string, string>> {
+    const emails = [...new Set(members.map(normalizeEmail))];
+    const gone = this.db(T.sightings).where('group_id', groupId);
+    await (emails.length
+      ? gone.whereNotIn('user_email', emails)
+      : gone
+    ).delete();
+    if (emails.length) {
+      await this.db(T.sightings)
+        .insert(
+          emails.map(user_email => ({
+            group_id: groupId,
+            user_email,
+            first_seen_at: at,
+          })),
+        )
+        .onConflict(['group_id', 'user_email'])
+        .ignore();
+    }
+    const rows = await this.db(T.sightings).where('group_id', groupId);
+    return new Map(rows.map(r => [r.user_email, iso(r.first_seen_at)!]));
+  }
+
+  async listJobRuns(limit = 20): Promise<JobRun[]> {
+    const rows = await this.db(T.jobRuns)
+      .orderBy('started_at', 'desc')
+      .limit(limit);
+    return Promise.all(rows.map(r => this.getJobRun(r.id))) as Promise<
+      JobRun[]
+    >;
+  }
+
+  /** Runs still `running` while their lock is free died with their process. */
+  async closeInterruptedRuns(job: string, except: string): Promise<void> {
+    await this.db(T.jobRuns)
+      .where({ job, outcome: 'running' })
+      .whereNot({ id: except })
+      .update({
+        outcome: 'failed',
+        finished_at: new Date().toISOString(),
+        summary_json: JSON.stringify({ error: 'interrupted' }),
+      });
   }
 
   // --- Drift findings ---
