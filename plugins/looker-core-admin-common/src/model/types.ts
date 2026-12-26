@@ -102,6 +102,8 @@ export type DriftFindingType =
   | 'direct_iam_binding'
   | 'orphaned_group_member'
   | 'unseated_group_member'
+  | 'departed_user'
+  | 'unconfirmed_account'
   | 'tier_mismatch';
 
 /** Lowercases and trims an e-mail, the identity key of the suite (SUITE.md §5). @public */

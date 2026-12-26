@@ -24,9 +24,19 @@ import { createLookerAuditLog } from './database/auditLog';
 import { LookerStore } from './database/LookerStore';
 import { LOOKER_TABLES, migrateLatest } from './database/migrations';
 import { AccessService, type DirectoryActivity } from './service/AccessService';
+import { startJob } from './service/jobs';
+import { createLiveLookerApiClient } from './looker/liveClient';
+import {
+  createLookerSimulation,
+  createSimulatedLookerApiClient,
+} from './looker/simulator';
+import { runLookerSync, SYNC_JOB, type SyncDeps } from './service/lookerSync';
 import { createMembershipWriter } from './service/membershipWriter';
 import { callOrigin } from './service/callOrigin';
 import { createRouter, type HealthStatus } from './service/router';
+
+/** Time a run of the sync may read before it leaves the rest to the next one. */
+const SYNC_BUDGET_MS = 25 * 60_000;
 
 /**
  * Backend plugin of looker-core-admin (New Backend System). Routes live under `/api/looker-core-admin/v1`
@@ -130,8 +140,9 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
             await telemetry.purge();
           },
         });
+        const groupsClient = groupsClientFor(cfg, deps.gcpCore);
         const writer = createMembershipWriter({
-          groupsClient: groupsClientFor(cfg, deps.gcpCore),
+          groupsClient,
           audit,
           logger,
           shadowModeFor: envId =>
@@ -150,6 +161,42 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           activityOf: activityFor(cfg, deps.gcpCore, telemetry),
           logger,
         });
+        const lookerFor = lookerClientsFor(cfg, telemetry);
+        const activityOf = activityFor(cfg, deps.gcpCore, telemetry);
+        const startSync = (trigger: 'schedule' | 'manual', actor?: string) =>
+          startJob({ knex, store, logger }, SYNC_JOB, trigger, actor, () =>
+            runLookerSync({
+              store,
+              service,
+              config: cfg,
+              groupsClient: listedIn(
+                groupsClient,
+                cfg.providers.cloudIdentity === 'google' &&
+                  deps.gcpCore.settings.clientsMode !== 'simulated'
+                  ? telemetry
+                  : undefined,
+              ),
+              lookerFor,
+              activityOf,
+              logger,
+              deadline: Date.now() + SYNC_BUDGET_MS,
+            }),
+          );
+        if (health === 'ok') {
+          await deps.scheduler.scheduleTask({
+            id: `${LOOKER_CORE_ADMIN_PLUGIN_ID}:${SYNC_JOB}`,
+            frequency: { cron: cfg.schedule.syncCron },
+            // Not at the very start of an instance.
+            initialDelay: { minutes: 5 },
+            timeout: { minutes: 30 },
+            scope: 'global',
+            fn: async () => {
+              await (
+                await startSync('schedule')
+              ).done;
+            },
+          });
+        }
         const identity = createUserIdentityResolver({
           userInfo: deps.userInfo,
           catalog: deps.catalog,
@@ -173,12 +220,87 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
             service,
             knex,
             health: () => health,
+            sync: actor => startSync('manual', actor),
           }),
         );
       },
     });
   },
 });
+
+/** The group reads of the sync, each recorded in the telemetry when it leaves the process. */
+function listedIn(
+  client: CloudIdentityGroupsClient,
+  telemetry?: TelemetryRecorder,
+): Pick<CloudIdentityGroupsClient, 'listMembers'> {
+  return {
+    listMembers: group => {
+      const list = () => client.listMembers(group);
+      return telemetry
+        ? telemetry.track(
+            {
+              target: 'cloudidentity',
+              operation: 'memberships.list',
+              origin: callOrigin(),
+            },
+            list,
+          )
+        : list();
+    },
+  };
+}
+
+/**
+ * The read-only Looker client of each environment: the live one when `providers.lookerApi.mode` is `live` and the
+ * environment has API credentials. The simulator is read only when Cloud Identity is simulated too: simulated users
+ * beside real group members would report drift that does not exist.
+ */
+function lookerClientsFor(
+  cfg: LookerCoreAdminConfig,
+  telemetry: TelemetryRecorder,
+): SyncDeps['lookerFor'] {
+  const clients = new Map<string, ReturnType<SyncDeps['lookerFor']>>();
+  const world =
+    cfg.providers.lookerApi === 'simulated' &&
+    cfg.providers.cloudIdentity === 'simulated'
+      ? Object.fromEntries(
+          cfg.environments.map(e => [
+            e.id,
+            createLookerSimulation({
+              env: e.id,
+              now: Date.now(),
+              groups: cfg.governance.managedGroups
+                .filter(g => g.env === e.id)
+                .map(g => ({
+                  id: g.id,
+                  groupEmail: g.groupEmail,
+                  licenceTier: cfg.tiers[g.roleTier]?.licenceTier ?? 'viewer',
+                })),
+            }),
+          ]),
+        )
+      : undefined;
+  for (const env of cfg.environments) {
+    if (cfg.providers.lookerApi === 'simulated') {
+      clients.set(
+        env.id,
+        world ? createSimulatedLookerApiClient(world, env.id) : 'simulated',
+      );
+    } else if (env.lookerApi) {
+      clients.set(
+        env.id,
+        createLiveLookerApiClient({
+          baseUrl: env.lookerBaseUrl,
+          clientId: env.lookerApi.clientId,
+          clientSecret: env.lookerApi.clientSecret,
+          origin: 'JOB',
+          telemetry,
+        }),
+      );
+    }
+  }
+  return env => clients.get(env) ?? 'not_configured';
+}
 
 /**
  * Cloud Identity client: gcp-core's (real Google client or its simulated twin, per `gcpCore.clients.mode`) when

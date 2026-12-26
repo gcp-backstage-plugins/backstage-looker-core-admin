@@ -24,9 +24,9 @@
 </p>
 
 > [!IMPORTANT]
-> Pre-alpha: the backend REST API works. **Not built yet**: no job reads your Looker instances (no drift report, no
-> departures, no inactivity reclamation: [#20](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/20),
-> [#21](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/21)), no notification is sent, and
+> Pre-alpha: the backend REST API works, and a scheduled job reads the groups, Looker and the directory. **Not built
+> yet**: no inactivity reclamation ([#21](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/21)),
+> no notification is sent ([#17](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/17)), and
 > there is no page or Scaffolder action. See [Progress](#progress).
 
 **TL;DR**: Looker (Google Cloud core) seats are expensive and handed out through tickets; nobody knows who holds

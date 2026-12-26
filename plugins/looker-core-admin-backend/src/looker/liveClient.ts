@@ -359,6 +359,8 @@ export function createLiveLookerApiClient(
         model: 'system__activity',
         view: q.view,
         fields: q.fields,
+        // Timestamps without an offset in the answer are then UTC.
+        query_timezone: 'UTC',
         ...(q.filters ? { filters: q.filters } : {}),
         ...(q.sorts ? { sorts: q.sorts } : {}),
         ...(q.limit !== undefined ? { limit: String(q.limit) } : {}),

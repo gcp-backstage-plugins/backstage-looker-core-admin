@@ -13,10 +13,7 @@ import {
   isGcpCoreError,
   toErrorBody,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
-import {
-  toCsvStream,
-  withAdvisoryLock,
-} from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { toCsvStream } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   approveRequestBodySchema,
   auditQuerySchema,
@@ -56,7 +53,8 @@ import {
   type StoredRequest,
 } from '../database/LookerStore';
 import { AccessError, type AccessService } from './AccessService';
-import { asJob } from './callOrigin';
+import { startJob } from './jobs';
+import { retryAndPromote, SYNC_JOB } from './lookerSync';
 
 /** Liveness of the plugin: `degraded` when its database could not be migrated (writes are refused). @public */
 export type HealthStatus = 'ok' | 'degraded';
@@ -78,6 +76,8 @@ export interface RouterOptions {
   service: AccessService;
   knex: Knex;
   health: () => HealthStatus;
+  /** Starts the sync job; absent (tests): only what waits is retried. */
+  sync?: (actor: string) => Promise<{ jobRunId: string }>;
 }
 
 /** A refusal with a suite error code (SUITE.md §5 envelope). */
@@ -87,7 +87,6 @@ class HttpError extends Error {
   }
 }
 
-const SYNC_JOB = 'looker-sync';
 /** A system reason is a code; a reason typed by a person is free text. */
 const SYSTEM_REASON = /^[A-Z]+(_[A-Z]+)*$/;
 /** The system reasons that say nothing about an account: every other one, known or not, is masked. */
@@ -109,6 +108,7 @@ const emptyCsvRow = {
   lastLoginAt: '',
   idleDays: '',
   monthlyUnitCost: '',
+  activityReadAt: '',
 };
 
 type Handler = (req: Request, res: Response) => Promise<void>;
@@ -125,6 +125,12 @@ const route =
  */
 export async function createRouter(o: RouterOptions): Promise<express.Router> {
   const router = express.Router();
+  const start =
+    o.sync ??
+    ((actor: string) =>
+      startJob(o, SYNC_JOB, 'manual', actor, async () => ({
+        summary: await retryAndPromote(o.service, o.config),
+      })));
   router.use(express.json({ limit: '64kb' }));
   const createBody = createRequestBodySchemaWith(
     o.config.governance.minJustificationLength,
@@ -375,7 +381,8 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
         summariseSeats(
           seats.map(s => ({
             groupId: s.groupId,
-            idleDays: s.idleDays ?? null,
+            idleDays: s.activityReadAt ? s.idleDays ?? null : null,
+            activityRead: !!s.activityReadAt,
             status: s.status,
           })),
           groups,
@@ -404,8 +411,9 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
           status: s.status,
           provisionedAt: s.provisionedAt,
           lastLoginAt: s.lastLoginAt,
-          idleDays: s.idleDays,
+          idleDays: s.activityReadAt ? s.idleDays : undefined,
           monthlyUnitCost: g ? unitCostOf(g.roleTier, o.config.tiers) : null,
+          activityReadAt: s.activityReadAt,
         };
       });
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -452,10 +460,27 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
     route(async (req, res) => {
       const { email } = await guard(req, lookerAdminManagePermission);
       writable();
-      const jobRunId = await o.store.startJobRun(SYNC_JOB, 'manual', email);
-      // Runs in the background ("Run now"); its outcome is in the job run.
-      void asJob(() => runSync(o, jobRunId));
+      // Runs in the background ("Run now"); its outcome is read at `GET /v1/admin/jobs/{id}`.
+      const { jobRunId } = await start(email);
       res.status(202).json({ jobRunId });
+    }),
+  );
+
+  router.get(
+    '/v1/admin/jobs',
+    route(async (req, res) => {
+      await guard(req, lookerAdminReadPermission);
+      res.json({ items: await o.store.listJobRuns() });
+    }),
+  );
+
+  router.get(
+    '/v1/admin/jobs/:id',
+    route(async (req, res) => {
+      await guard(req, lookerAdminReadPermission);
+      const run = await o.store.getJobRun(requestId(req));
+      if (!run) throw new HttpError(404, 'NOT_FOUND', 'Unknown job run');
+      res.json(run);
     }),
   );
 
@@ -469,40 +494,6 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
     },
   );
   return router;
-}
-
-/**
- * The reconciliation run of LOT-002: retries the approved requests whose Cloud Identity write did not happen and
- * promotes the waitlist of every tier, under the job's advisory lock (a second run while one is active is
- * `skipped`). The Looker user and activity sync join it in LOT-003 (`looker-sync`, `looker-activity`).
- */
-async function runSync(o: RouterOptions, jobRunId: string): Promise<void> {
-  try {
-    const result = await withAdvisoryLock(
-      o.knex,
-      `looker-core-admin:job:${SYNC_JOB}`,
-      async () => {
-        const retried = await o.service.retryApproved(`system:${SYNC_JOB}`);
-        let promoted = 0;
-        for (const tierId of Object.keys(o.config.tiers)) {
-          promoted += (
-            await o.service.promoteQueued(tierId, `system:${SYNC_JOB}`)
-          ).length;
-        }
-        return { retried: retried.length, promoted };
-      },
-    );
-    await o.store.finishJobRun(
-      jobRunId,
-      result.acquired ? 'succeeded' : 'skipped',
-      result.acquired ? result.result : { reason: 'another run is active' },
-    );
-  } catch (e) {
-    o.logger.error(`Job ${SYNC_JOB} ${jobRunId} failed: ${errorName(e)}`);
-    await o.store
-      .finishJobRun(jobRunId, 'failed', { error: errorName(e) })
-      .catch(() => undefined);
-  }
 }
 
 /** The API shape of a request (`accessRequestSchema`): the stored fields plus `decidedBy` and `reason`. */

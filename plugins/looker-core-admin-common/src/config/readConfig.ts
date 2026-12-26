@@ -37,6 +37,16 @@ export interface EnvironmentConfig {
   lookerApi?: { clientId: string; clientSecret: string };
 }
 
+/** What the `looker-sync` job may do beyond reading (`lookerCoreAdmin.sync`). @public */
+export interface SyncConfig {
+  /** Remove a seat holder the directory reports as inactive (through the shadow boundary). Default false. */
+  offboardDeparted: boolean;
+  /** A run that would remove more than this share of all seats (at least one) removes nothing. */
+  maxRemovalShare: number;
+  /** Days a group member may stay without ever signing in before it is reported. */
+  orphanGraceDays: number;
+}
+
 /** @public */
 export interface LookerCoreAdminConfig {
   mode: 'native';
@@ -54,6 +64,7 @@ export interface LookerCoreAdminConfig {
     managedGroups: ManagedGroup[];
   };
   schedule: { syncCron: string; activityCron: string };
+  sync: SyncConfig;
   /**
    * Licence tier of a Looker role by its lowercased name, for a read-only API user that cannot read permission sets
    * (#31). Raises the tier the permissions give, never lowers it.
@@ -112,6 +123,8 @@ const SUPPORTED_AUTHENTICATION = 'google-oauth';
 export const LOOKER_CORE_ADMIN_DEFAULTS = {
   syncCron: '0 */3 * * *',
   activityCron: '0 6 * * *',
+  maxRemovalShare: 0.1,
+  orphanGraceDays: 14,
   /** Spec §4.1: the business justification is mandatory, with no minimum length given; adopters may raise it. */
   minJustificationLength: 1,
   /** Operator decision of 2026-12-07 (#39). */
@@ -246,6 +259,13 @@ const schema = z.strictObject({
     .strictObject({
       syncCron: z.string().optional(),
       activityCron: z.string().optional(),
+    })
+    .optional(),
+  sync: z
+    .strictObject({
+      offboardDeparted: flag.optional(),
+      maxRemovalShare: configNumber(0.1, { min: 0, max: 1 }).optional(),
+      orphanGraceDays: nonNegInt.optional(),
     })
     .optional(),
   providers: z
@@ -566,6 +586,13 @@ export function readLookerCoreAdminConfig(
         syncCron: c.schedule?.syncCron ?? LOOKER_CORE_ADMIN_DEFAULTS.syncCron,
         activityCron:
           c.schedule?.activityCron ?? LOOKER_CORE_ADMIN_DEFAULTS.activityCron,
+      },
+      sync: {
+        offboardDeparted: c.sync?.offboardDeparted ?? false,
+        maxRemovalShare:
+          c.sync?.maxRemovalShare ?? LOOKER_CORE_ADMIN_DEFAULTS.maxRemovalShare,
+        orphanGraceDays:
+          c.sync?.orphanGraceDays ?? LOOKER_CORE_ADMIN_DEFAULTS.orphanGraceDays,
       },
       roleTierFallback,
       activityQuery,

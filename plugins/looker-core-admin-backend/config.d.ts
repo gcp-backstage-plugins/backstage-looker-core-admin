@@ -145,6 +145,25 @@ export interface Config {
       [roleName: string]: 'developer' | 'standard' | 'viewer';
     };
 
+    /** What the scheduled sync may do beyond reading. */
+    sync?: {
+      /**
+       * Remove a seat holder the directory reports as inactive, through the shadow write boundary. Default false.
+       * @visibility backend
+       */
+      offboardDeparted?: boolean;
+      /**
+       * A run that would remove more than this share of all seats (at least one seat) removes nothing. Default 0.1.
+       * @visibility backend
+       */
+      maxRemovalShare?: number;
+      /**
+       * Days a group member may stay without ever signing in before it is reported. Default 14.
+       * @visibility backend
+       */
+      orphanGraceDays?: number;
+    };
+
     /** Schedules of the lifecycle jobs (cron, UTC). */
     schedule?: {
       /** @default "0 *\/3 * * *" */

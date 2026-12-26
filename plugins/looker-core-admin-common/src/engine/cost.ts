@@ -17,6 +17,8 @@ export interface SeatRow {
   seats: number;
   idleOver30: number;
   idleOver60: number;
+  /** Seats whose last activity was never read: neither idle nor active. */
+  activityNotRead: number;
   /** Sum of the known monthly costs; `null` when no seat of the row has a known cost. */
   monthlyCost: number | null;
   annualCost: number | null;
@@ -74,6 +76,7 @@ function emptyRow(key: string): SeatRow {
     seats: 0,
     idleOver30: 0,
     idleOver60: 0,
+    activityNotRead: 0,
     monthlyCost: null,
     annualCost: null,
     unpricedSeats: 0,
@@ -82,8 +85,14 @@ function emptyRow(key: string): SeatRow {
 
 const toCents = (amount: number) => Math.round(amount * 100) / 100;
 
-function addSeat(row: SeatRow, idleDays: number | null, cost: number | null) {
+function addSeat(
+  row: SeatRow,
+  idleDays: number | null,
+  cost: number | null,
+  activityRead: boolean,
+) {
   row.seats += 1;
+  if (!activityRead) row.activityNotRead += 1;
   if (idleDays !== null && idleDays > 30) row.idleOver30 += 1;
   if (idleDays !== null && idleDays > 60) row.idleOver60 += 1;
   if (cost === null) {
@@ -121,6 +130,8 @@ export function summariseSeats(
     groupId: string;
     idleDays: number | null;
     status: MembershipStatus;
+    /** Default true: the caller knows its figures. */
+    activityRead?: boolean;
   }>,
   groups: readonly ManagedGroup[],
   tiers: Readonly<Record<string, TierPolicy>>,
@@ -157,27 +168,31 @@ export function summariseSeats(
       ? tiers[group.roleTier]
       : undefined;
     const cost = unitCostOf(group.roleTier, tiers);
+    const read = m.activityRead ?? true;
     const tierRow = row(byTier, group.roleTier, () =>
       emptyTierRow(group.roleTier, tierPolicy),
     );
-    addSeat(tierRow, m.idleDays, cost);
+    addSeat(tierRow, m.idleDays, cost, read);
     addSeat(
       row(byDomain, group.domain, () => emptyRow(group.domain)),
       m.idleDays,
       cost,
+      read,
     );
     const cc = group.costCenter ?? NO_COST_CENTER;
     addSeat(
       row(byCostCenter, cc, () => emptyRow(cc)),
       m.idleDays,
       cost,
+      read,
     );
     addSeat(
       row(byEnvironment, group.env, () => emptyRow(group.env)),
       m.idleDays,
       cost,
+      read,
     );
-    addSeat(totals, m.idleDays, cost);
+    addSeat(totals, m.idleDays, cost, read);
   }
   for (const r of byTier.values()) {
     r.utilisation = r.cap === null ? null : r.seats / r.cap;
@@ -192,6 +207,7 @@ export function summariseSeats(
         utilisation,
         idleOver30,
         idleOver60,
+        activityNotRead,
         monthlyCost,
         annualCost,
         unpricedSeats,
@@ -203,6 +219,7 @@ export function summariseSeats(
         utilisation,
         idleOver30,
         idleOver60,
+        activityNotRead,
         monthlyCost,
         annualCost,
         unpricedSeats,
