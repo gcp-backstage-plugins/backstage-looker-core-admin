@@ -13,6 +13,9 @@ import {
   LOOKER_CORE_ADMIN_PLUGIN_ID,
   type AccessRequestDto,
   type ApprovalsResponse,
+  type AuditPage,
+  type DriftResponse,
+  type SummaryResponse,
   type CreateRequestBody,
   type LookerContext,
   type ManagedGroup,
@@ -35,6 +38,27 @@ export interface LookerApi {
   listApprovals(): Promise<ApprovalsResponse['items']>;
   approveRequest(id: string, comment?: string): Promise<AccessRequestDto>;
   rejectRequest(id: string, reason: string): Promise<AccessRequestDto>;
+  getSummary(): Promise<SummaryResponse>;
+  /** Where the CSV export of the seats is, for a download with the user's credentials. */
+  exportUrl(): Promise<string>;
+  /** Every request, for an administrator. */
+  listAllRequests(): Promise<AccessRequestDto[]>;
+  cancelRequest(id: string, reason: string): Promise<AccessRequestDto>;
+  listDrift(): Promise<DriftResponse['items']>;
+  /** The audit log, newest first; the filters travel in the body. */
+  searchAudit(filters: AuditFilters): Promise<AuditPage>;
+  runSync(): Promise<{ jobRunId: string }>;
+}
+
+/** @public */
+export interface AuditFilters {
+  actor?: string;
+  target?: string;
+  action?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
 }
 
 /** @public */
@@ -102,6 +126,41 @@ export class LookerCoreAdminClient implements LookerApi {
     return this.post(`/v1/requests/${encodeURIComponent(id)}/reject`, {
       reason,
     });
+  }
+
+  getSummary(): Promise<SummaryResponse> {
+    return this.call('/v1/reporting/summary');
+  }
+
+  async exportUrl(): Promise<string> {
+    const base = await this.deps.discoveryApi.getBaseUrl(
+      LOOKER_CORE_ADMIN_PLUGIN_ID,
+    );
+    return `${base}/v1/reporting/export.csv`;
+  }
+
+  async listAllRequests(): Promise<AccessRequestDto[]> {
+    return (
+      await this.call<{ items: AccessRequestDto[] }>('/v1/requests?scope=all')
+    ).items;
+  }
+
+  cancelRequest(id: string, reason: string): Promise<AccessRequestDto> {
+    return this.post(`/v1/requests/${encodeURIComponent(id)}/cancel`, {
+      reason,
+    });
+  }
+
+  async listDrift(): Promise<DriftResponse['items']> {
+    return (await this.call<DriftResponse>('/v1/drift')).items;
+  }
+
+  searchAudit(filters: AuditFilters): Promise<AuditPage> {
+    return this.post('/v1/audit/search', filters);
+  }
+
+  runSync(): Promise<{ jobRunId: string }> {
+    return this.post('/v1/admin/sync', {});
   }
 
   private post<T>(path: string, body: unknown): Promise<T> {

@@ -351,6 +351,9 @@ export const reportingSummaryResponseSchema = z.looseObject({
   totals: seatRowSchema,
 });
 
+/** @public */
+export type SummaryResponse = z.infer<typeof reportingSummaryResponseSchema>;
+
 /** `GET /v1/drift`: open findings. @public */
 export const driftResponseSchema = z.looseObject({
   items: z.array(
@@ -383,6 +386,11 @@ export const auditResponseSchema = z.looseObject({
   ),
   total: z.number().int(),
 });
+
+/** @public */
+export type AuditPage = z.infer<typeof auditResponseSchema>;
+/** @public */
+export type DriftResponse = z.infer<typeof driftResponseSchema>;
 
 /** `POST /v1/admin/sync`: the job run started ("Run now", SUITE.md §5 Jobs). @public */
 export const syncResponseSchema = z.looseObject({ jobRunId: z.string() });

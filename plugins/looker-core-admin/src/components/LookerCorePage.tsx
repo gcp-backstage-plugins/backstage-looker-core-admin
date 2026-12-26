@@ -8,6 +8,7 @@ import type { LookerContext } from '@gcp-backstage/backstage-plugin-looker-core-
 import { useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { lookerApiRef } from '../api';
+import { AdminPage } from './AdminPage';
 import { ApprovalsPage } from './ApprovalsPage';
 import { MyAccessPage } from './MyAccessPage';
 import { NoAccess, ReadState, ShadowBanner } from './states';
@@ -38,7 +39,14 @@ const APPROVALS: View = {
   render: context => <ApprovalsPage context={context} />,
 };
 
-export const VIEWS: View[] = [HOME, APPROVALS];
+const ADMIN: View = {
+  id: 'admin',
+  label: 'Administration',
+  allowed: p => p.report || p.readAdmin,
+  render: context => <AdminPage context={context} />,
+};
+
+export const VIEWS: View[] = [HOME, APPROVALS, ADMIN];
 
 export function LookerCorePage(props: { views?: View[] }) {
   const api = useApi(lookerApiRef);
