@@ -514,18 +514,24 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
     }),
   );
 
+  // The same search by two methods: a `POST` for who filters on an address, which is never put in a URL.
+  const searchAudit = async (req: Request, res: Response, input: unknown) => {
+    await guard(req, lookerAdminReadPermission);
+    const q = auditQuerySchema.parse(input);
+    const page = await o.audit.list({
+      ...q,
+      from: q.from ? new Date(q.from) : undefined,
+      to: q.to ? new Date(q.to) : undefined,
+    });
+    res.json(page);
+  };
   router.get(
     '/v1/audit',
-    route(async (req, res) => {
-      await guard(req, lookerAdminReadPermission);
-      const q = auditQuerySchema.parse(req.query);
-      const page = await o.audit.list({
-        ...q,
-        from: q.from ? new Date(q.from) : undefined,
-        to: q.to ? new Date(q.to) : undefined,
-      });
-      res.json(page);
-    }),
+    route((req, res) => searchAudit(req, res, req.query)),
+  );
+  router.post(
+    '/v1/audit/search',
+    route((req, res) => searchAudit(req, res, req.body ?? {})),
   );
 
   router.post(
