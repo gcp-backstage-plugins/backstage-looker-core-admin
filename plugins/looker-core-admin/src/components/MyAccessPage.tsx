@@ -1,0 +1,211 @@
+/** *My access*: one's seats, one's requests with their place, and the form that asks for more. */
+import { useApi } from '@backstage/core-plugin-api';
+import { Alert, Button, Flex, Link, Text } from '@backstage/ui';
+import {
+  EmptyState,
+  StatusChip,
+} from '@gcp-backstage/backstage-plugin-gcp-core-react';
+import type {
+  AccessRequestDto,
+  LookerContext,
+  ManagedGroup,
+  MeResponse,
+  SeatDto,
+} from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
+import { useCallback, useState } from 'react';
+import { lookerApiRef } from '../api';
+import { AskForAccess } from './AskForAccess';
+import { ConfirmDialog } from './ConfirmDialog';
+import { Environments } from './Environments';
+import { day } from './format';
+import { Entry, EntryList, Section } from './Section';
+import { ReadState } from './states';
+import { groupLabel, REQUEST_STATUS, words } from './text';
+import { useLoad } from './useLoad';
+
+const OPEN = ['pending_approval', 'queued', 'approved'];
+const RECENT = 10;
+
+type Asked =
+  | { kind: 'withdraw'; request: AccessRequestDto }
+  | { kind: 'revoke'; seat: SeatDto };
+
+export function MyAccessPage(props: { context: LookerContext }) {
+  const api = useApi(lookerApiRef);
+  const load = useLoad(
+    useCallback(async () => {
+      const [me, groups] = await Promise.all([api.getMe(), api.listGroups()]);
+      return { me, groups };
+    }, [api]),
+  );
+  return (
+    <ReadState what="Your access" load={load}>
+      {data => (
+        <Content context={props.context} {...data} reload={load.reload} />
+      )}
+    </ReadState>
+  );
+}
+
+function Content(props: {
+  context: LookerContext;
+  me: MeResponse;
+  groups: ManagedGroup[];
+  reload: () => void;
+}) {
+  const { context, me, groups } = props;
+  const api = useApi(lookerApiRef);
+  const [asked, setAsked] = useState<Asked>();
+  const label = (groupId: string) => groupLabel(groupId, groups, context);
+  const newest = [...me.requests].reverse();
+  const open = newest.filter(r => OPEN.includes(r.status));
+  const closed = newest.filter(r => !OPEN.includes(r.status)).slice(0, RECENT);
+
+  const request = (r: AccessRequestDto) => {
+    const [tone, status] = REQUEST_STATUS[r.status] ?? ['grey', r.status];
+    const mine = r.targetEmail === me.email;
+    const facts: Array<[string, React.ReactNode]> = [
+      ['Status', <StatusChip status={tone} label={status} />],
+      ['Asked on', day(r.createdAt)],
+    ];
+    if (r.requestType !== 'grant') facts.push(['Kind', r.requestType]);
+    if (!mine) facts.push(['For', r.targetEmail]);
+    if (r.status === 'queued' && r.queuePosition) {
+      facts.push(['Place in the waiting list', r.queuePosition]);
+    }
+    if (r.reason) facts.push(['Reason', words(r.reason)]);
+    return (
+      <Entry key={r.id} title={label(r.groupId)} facts={facts}>
+        {context.permissions.request &&
+        (r.status === 'pending_approval' || r.status === 'queued') ? (
+          <Button
+            variant="secondary"
+            aria-label={`Withdraw the request for ${label(r.groupId)}`}
+            onPress={() => setAsked({ kind: 'withdraw', request: r })}
+          >
+            Withdraw
+          </Button>
+        ) : null}
+      </Entry>
+    );
+  };
+
+  return (
+    <Flex direction="column" gap="5">
+      <Alert
+        status="info"
+        icon
+        title="Not automatic yet: no message is sent, and the last activity is not read from Looker. Come back here to see where a request stands."
+      />
+      <Section title="My seats">
+        {me.seats.length === 0 ? (
+          <EmptyState
+            title="You have no seat yet"
+            description="Ask for access below."
+          />
+        ) : (
+          <EntryList>
+            {me.seats.map(seat => {
+              const env = context.environments.find(
+                e => e.id === groups.find(g => g.id === seat.groupId)?.env,
+              );
+              return (
+                <Entry
+                  key={seat.id}
+                  title={label(seat.groupId)}
+                  facts={[
+                    ['Since', day(seat.provisionedAt)],
+                    ['Last activity', day(seat.lastLoginAt) || 'Not read yet'],
+                  ]}
+                >
+                  {env && (
+                    <Link
+                      href={env.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label={`Open Looker for ${label(seat.groupId)}`}
+                    >
+                      Open Looker
+                    </Link>
+                  )}
+                  {context.permissions.request && (
+                    <Button
+                      variant="secondary"
+                      aria-label={`Give up this seat: ${label(seat.groupId)}`}
+                      onPress={() => setAsked({ kind: 'revoke', seat })}
+                    >
+                      Give up this seat
+                    </Button>
+                  )}
+                </Entry>
+              );
+            })}
+          </EntryList>
+        )}
+      </Section>
+      <Section title="My open requests">
+        {open.length === 0 ? (
+          <Text as="p">No request is waiting.</Text>
+        ) : (
+          <EntryList>{open.map(request)}</EntryList>
+        )}
+      </Section>
+      {context.permissions.request && (
+        <Section title="Ask for access">
+          <AskForAccess
+            context={context}
+            groups={groups}
+            onSent={props.reload}
+          />
+        </Section>
+      )}
+      {closed.length > 0 && (
+        <Section title="Recently closed requests">
+          <EntryList>{closed.map(request)}</EntryList>
+        </Section>
+      )}
+      <Environments context={context} />
+      {asked?.kind === 'withdraw' && (
+        <ConfirmDialog
+          title="Withdraw this request?"
+          effect={`Your request for ${label(
+            asked.request.groupId,
+          )} is closed. You can ask again.`}
+          confirm="Withdraw"
+          onConfirm={() => api.withdrawRequest(asked.request.id)}
+          onDone={() => {
+            setAsked(undefined);
+            props.reload();
+          }}
+          onClose={() => setAsked(undefined)}
+        />
+      )}
+      {asked?.kind === 'revoke' && (
+        <ConfirmDialog
+          title="Give up this seat?"
+          effect={`You lose access to ${label(
+            asked.seat.groupId,
+          )}. The seat goes to the next person waiting.`}
+          confirm="Give up the seat"
+          destructive
+          reason={{
+            label: 'Why',
+            minLength: context.minJustificationLength,
+          }}
+          onConfirm={reason =>
+            api.createRequest({
+              requestType: 'revoke',
+              groupId: asked.seat.groupId,
+              justification: reason,
+            })
+          }
+          onDone={() => {
+            setAsked(undefined);
+            props.reload();
+          }}
+          onClose={() => setAsked(undefined)}
+        />
+      )}
+    </Flex>
+  );
+}

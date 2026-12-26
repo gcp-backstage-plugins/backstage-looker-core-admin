@@ -292,6 +292,11 @@ export const meResponseSchema = z.looseObject({
   requests: z.array(accessRequestSchema),
 });
 
+/** @public */
+export type MeResponse = z.infer<typeof meResponseSchema>;
+/** @public */
+export type SeatDto = z.infer<typeof seatSchema>;
+
 /** `GET /v1/groups`. @public */
 export const groupsResponseSchema = z.looseObject({
   items: z.array(managedGroupSchema),

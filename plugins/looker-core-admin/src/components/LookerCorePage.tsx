@@ -8,7 +8,7 @@ import type { LookerContext } from '@gcp-backstage/backstage-plugin-looker-core-
 import { useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { lookerApiRef } from '../api';
-import { Environments } from './Environments';
+import { MyAccessPage } from './MyAccessPage';
 import { NoAccess, ReadState, ShadowBanner } from './states';
 import { useLoad } from './useLoad';
 import { ViewLink } from './ViewLink';
@@ -24,7 +24,7 @@ const HOME: View = {
   id: '',
   label: 'My access',
   allowed: p => p.request || p.readRequests,
-  render: context => <Environments context={context} />,
+  render: context => <MyAccessPage context={context} />,
 };
 
 export const VIEWS: View[] = [HOME];

@@ -1,0 +1,178 @@
+/** Ask for a seat for oneself, with the answer of the rules shown before the request is sent. */
+import { useApi } from '@backstage/core-plugin-api';
+import { Alert, Button, Flex, TextAreaField, TextField } from '@backstage/ui';
+import type {
+  LookerContext,
+  ManagedGroup,
+  PreviewResponse,
+} from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
+import { FormEvent, useEffect, useState } from 'react';
+import { lookerApiRef } from '../api';
+import { ChoiceField } from './ChoiceField';
+import { errorText, type ErrorText, plural } from './format';
+import { words } from './text';
+
+export function outcomeText(preview: PreviewResponse): string {
+  if (preview.outcome === 'provision') {
+    return 'You would get access right away: no approval is needed and a seat is free.';
+  }
+  if (preview.outcome === 'queue') {
+    return `The group is full: you would be number ${preview.queuePosition} in the waiting list.`;
+  }
+  if (preview.outcome === 'pending_approval') {
+    return 'An approver would have to accept your request first.';
+  }
+  return `You cannot ask for this now. ${words(preview.reason ?? '')}`;
+}
+
+export function AskForAccess(props: {
+  context: LookerContext;
+  groups: ManagedGroup[];
+  onSent: () => void;
+}) {
+  const { context, groups } = props;
+  const api = useApi(lookerApiRef);
+  const [env, setEnv] = useState('');
+  const [groupId, setGroupId] = useState('');
+  const [justification, setJustification] = useState('');
+  const [ticket, setTicket] = useState('');
+  const [answer, setAnswer] = useState<{
+    of: string;
+    preview?: PreviewResponse;
+    error?: ErrorText;
+  }>();
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState<string>();
+  const [failed, setFailed] = useState<ErrorText>();
+  const least = context.minJustificationLength;
+
+  useEffect(() => {
+    let open = true;
+    if (groupId) {
+      api.previewRequest(groupId).then(
+        preview => open && setAnswer({ of: groupId, preview }),
+        e => open && setAnswer({ of: groupId, error: errorText(e) }),
+      );
+    }
+    return () => {
+      open = false;
+    };
+  }, [api, groupId, sent]);
+
+  const current = answer?.of === groupId ? answer : undefined;
+  const refused = current?.preview?.outcome === 'refused';
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setFailed(undefined);
+    setSent(undefined);
+    try {
+      const request = await api.createRequest({
+        requestType: 'grant',
+        groupId,
+        justification: justification.trim(),
+        ...(ticket.trim() ? { ticketRef: ticket.trim() } : {}),
+      });
+      setSent(
+        request.status === 'queued'
+          ? `Sent: you are in the waiting list${
+              request.queuePosition ? `, number ${request.queuePosition}` : ''
+            }.`
+          : `Sent. See "My requests" for where it stands.`,
+      );
+      setGroupId('');
+      setJustification('');
+      setTicket('');
+      props.onSent();
+    } catch (e) {
+      setFailed(errorText(e));
+    }
+    setBusy(false);
+  };
+
+  const inEnv = groups.filter(g => g.env === env);
+  return (
+    <form onSubmit={submit} style={{ maxWidth: 560 }}>
+      <Flex direction="column" gap="3" align="stretch">
+        <ChoiceField
+          label="Environment"
+          value={env}
+          onChange={value => {
+            setEnv(value);
+            setGroupId('');
+          }}
+          isRequired
+          options={context.environments.map(e => ({
+            id: e.id,
+            label: e.name,
+          }))}
+        />
+        <ChoiceField
+          label="Team and tier"
+          value={groupId}
+          onChange={setGroupId}
+          isRequired
+          options={inEnv.map(g => ({
+            id: g.id,
+            label: `${g.domain} · ${
+              context.tiers.find(t => t.id === g.roleTier)?.displayName ??
+              g.roleTier
+            }`,
+          }))}
+        />
+        <div role="status">
+          {current?.preview && (
+            <Alert
+              status={refused ? 'warning' : 'info'}
+              icon
+              title={outcomeText(current.preview)}
+            />
+          )}
+          {current?.error && (
+            <Alert
+              status="warning"
+              icon
+              title={`The answer of the rules could not be read (${current.error.code}). You may still send the request.`}
+            />
+          )}
+        </div>
+        <TextAreaField
+          label="Why you need this access"
+          description={
+            least > 1 ? `At least ${plural(least, 'character')}.` : undefined
+          }
+          value={justification}
+          onChange={setJustification}
+          isRequired
+          validate={value =>
+            value.trim().length >= least ||
+            `Write at least ${plural(least, 'character')}.`
+          }
+        />
+        <TextField
+          label="Ticket reference (optional)"
+          value={ticket}
+          onChange={setTicket}
+        />
+        <Flex>
+          <Button type="submit" isPending={busy} isDisabled={refused}>
+            Send the request
+          </Button>
+        </Flex>
+        <div role="status">
+          {sent && <Alert status="success" icon title={sent} />}
+        </div>
+        {failed && (
+          <Alert
+            role="alert"
+            status="danger"
+            icon
+            title={`${words(failed.code)} ${failed.message} (${failed.code})`}
+          />
+        )}
+      </Flex>
+    </form>
+  );
+}
