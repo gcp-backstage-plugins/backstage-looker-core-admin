@@ -89,7 +89,9 @@ function unseatedHint(
   currency?: string,
 ): string {
   return [
-    `Cost a month: ${cost(unseated.monthlyCost, 0, currency)}`,
+    unseated.count > 0
+      ? `Cost a month: ${cost(unseated.monthlyCost, 0, currency)}`
+      : null,
     unseated.unpriced > 0 ? `${unseated.unpriced} not priced` : null,
     unseated.readAt ? `Read on ${unseated.readAt.slice(0, 10)}` : null,
   ]
@@ -151,7 +153,9 @@ export function SeatsView(props: { context: LookerContext }) {
                   hint={[
                     t.cap === null ? 'No cap' : null,
                     t.cap !== null && t.seats >= t.cap ? 'Full' : null,
-                    `Cost a month: ${money(t.monthlyCost, currency)}`,
+                    t.seats > 0
+                      ? `Cost a month: ${money(t.monthlyCost, currency)}`
+                      : null,
                     t.unpricedSeats > 0
                       ? `${plural(t.unpricedSeats, 'seat')} not priced`
                       : null,
