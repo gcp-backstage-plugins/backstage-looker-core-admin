@@ -2136,6 +2136,36 @@
           }
         }
       }
+    },
+    "/v1/admin/activity": {
+      "post": {
+        "summary": "Run the inactivity job now (409 when it is off)",
+        "description": "Permission `looker.admin.manage`.",
+        "responses": {
+          "202": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "jobRunId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "jobRunId"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
     }
   },
   "components": {

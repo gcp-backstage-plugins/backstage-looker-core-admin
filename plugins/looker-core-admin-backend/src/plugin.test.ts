@@ -524,6 +524,25 @@ describe('lookerCoreAdminPlugin', () => {
         expect(refused[0][1]).toMatchObject({ source: 'identity' });
       });
 
+      it('schedules the inactivity job only when it is switched on (#21)', async () => {
+        const scheduled = async (inactivity?: object) => {
+          const scheduler = mockServices.scheduler.mock();
+          await start(
+            undefined,
+            [userEntity],
+            { lookerCoreAdmin: { ...validSection, inactivity } },
+            [scheduler.factory],
+          );
+          return scheduler.scheduleTask.mock.calls.map(c => c[0].id);
+        };
+        expect(await scheduled()).not.toContain(
+          'looker-core-admin:looker-activity',
+        );
+        expect(await scheduled({ enabled: true })).toContain(
+          'looker-core-admin:looker-activity',
+        );
+      });
+
       it('answers 401 without credentials on every route but health', async () => {
         const { server } = await start();
         const res = await request(server)

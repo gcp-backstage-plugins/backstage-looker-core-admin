@@ -105,11 +105,15 @@ export type MembershipPatch = Partial<
     | 'lastLoginAt'
     | 'lastQueryAt'
     | 'queries30d'
+    | 'warn1SentAt'
+    | 'warn2SentAt'
   >
 > & {
   lastLoginAt?: string | null;
   lastQueryAt?: string | null;
   queries30d?: number | null;
+  warn1SentAt?: string | null;
+  warn2SentAt?: string | null;
 };
 
 /** @public */
@@ -271,9 +275,23 @@ function chunked<T>(list: readonly T[], size = 5000): T[][] {
 
 const membershipColumns = (
   p: Partial<
-    Omit<StoredMembership, 'lastLoginAt' | 'lastQueryAt' | 'queries30d'>
+    Omit<
+      StoredMembership,
+      | 'lastLoginAt'
+      | 'lastQueryAt'
+      | 'queries30d'
+      | 'warn1SentAt'
+      | 'warn2SentAt'
+    >
   > &
-    Pick<MembershipPatch, 'lastLoginAt' | 'lastQueryAt' | 'queries30d'>,
+    Pick<
+      MembershipPatch,
+      | 'lastLoginAt'
+      | 'lastQueryAt'
+      | 'queries30d'
+      | 'warn1SentAt'
+      | 'warn2SentAt'
+    >,
 ) =>
   defined({
     user_email: p.userEmail && normalizeEmail(p.userEmail),

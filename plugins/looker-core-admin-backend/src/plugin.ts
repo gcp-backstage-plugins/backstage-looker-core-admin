@@ -31,6 +31,7 @@ import {
   createSimulatedLookerApiClient,
 } from './looker/simulator';
 import { runLookerSync, SYNC_JOB, type SyncDeps } from './service/lookerSync';
+import { ACTIVITY_JOB, runLookerActivity } from './service/lookerActivity';
 import { createMembershipWriter } from './service/membershipWriter';
 import { callOrigin } from './service/callOrigin';
 import { createRouter, type HealthStatus } from './service/router';
@@ -197,6 +198,42 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
             },
           });
         }
+        const baseUrl = config.getOptionalString('app.baseUrl');
+        const startActivity = (
+          trigger: 'schedule' | 'manual',
+          actor?: string,
+        ) =>
+          startJob({ knex, store, logger }, ACTIVITY_JOB, trigger, actor, () =>
+            runLookerActivity({
+              store,
+              service,
+              config: cfg,
+              activityOf,
+              notifications: deps.gcpCore.notifications,
+              writesRefused:
+                cfg.providers.cloudIdentity === 'google' &&
+                deps.gcpCore.settings.shadowMode,
+              // gcp-core takes HTTPS links only.
+              link: baseUrl?.startsWith('https://')
+                ? `${baseUrl.replace(/\/+$/, '')}/looker-core`
+                : undefined,
+              logger,
+              deadline: Date.now() + SYNC_BUDGET_MS,
+            }),
+          );
+        if (health === 'ok' && cfg.inactivity.enabled) {
+          await deps.scheduler.scheduleTask({
+            id: `${LOOKER_CORE_ADMIN_PLUGIN_ID}:${ACTIVITY_JOB}`,
+            frequency: { cron: cfg.schedule.activityCron },
+            timeout: { minutes: 30 },
+            scope: 'global',
+            fn: async () => {
+              await (
+                await startActivity('schedule')
+              ).done;
+            },
+          });
+        }
         const identity = createUserIdentityResolver({
           userInfo: deps.userInfo,
           catalog: deps.catalog,
@@ -221,6 +258,9 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
             knex,
             health: () => health,
             sync: actor => startSync('manual', actor),
+            ...(cfg.inactivity.enabled
+              ? { activity: (actor: string) => startActivity('manual', actor) }
+              : {}),
           }),
         );
       },

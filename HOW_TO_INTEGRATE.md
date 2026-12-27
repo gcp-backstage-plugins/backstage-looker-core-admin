@@ -172,6 +172,25 @@ ALTER TABLE looker_memberships DROP COLUMN activity_read_at;
 DELETE FROM looker_knex_migrations WHERE name = '20261226000000_sync_reads';
 ```
 
+### Inactive seats
+
+`looker-activity` runs on `schedule.activityCron` only with `lookerCoreAdmin.inactivity.enabled: true`, or on demand
+(`POST /api/looker-core-admin/v1/admin/activity`, `looker.admin.manage`; `409` while it is off). By each tier's
+`inactivityPolicy`, counted from the last sign-in or query (or from the day the seat was given), it sends a first
+warning at `warn1Days`, a final one at `warn2Days` (the group manager is told too), and removes the seat at
+`reclaimDays`, never sooner than `reclaimDays - warn2Days` after the final warning. Each warning gives the first day the
+removal can happen. Signing in or querying again cancels the warnings. The freed seat goes to the waiting list.
+
+It does nothing on a doubt: no activity read within `sync.maxReadAgeDays`, no removal; a warning is recorded only once
+`gcpCore.notifications` answers that it was sent (with `log` alone, nothing is ever removed); an account the directory
+does not confirm as active is left alone; `inactivity.exceptions` and, unless `reclaimNeverSignedIn`, seats never seen
+are skipped; a run over `inactivity.maxReclaimShare` of the seats does nothing and fails. In shadow mode, the plugin's
+or gcp-core's, nothing is sent nor removed: read in the job runs what it would do (`wouldWarn`, `wouldRemove`).
+`reclaimDays` cannot exceed 90 while it is on: Looker keeps 90 days of query history.
+
+Read several shadow runs before switching it on, and check that seat holders are matched to Looker accounts (drift
+findings).
+
 ## Phase 3. IAM and Looker API access
 
 - Apply `templates/terraform/` with the CI templates (`templates/ci/github/` or `templates/ci/gitlab/`), keyless.

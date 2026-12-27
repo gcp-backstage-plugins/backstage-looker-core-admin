@@ -650,3 +650,44 @@ describe('readLookerCoreAdminConfig', () => {
     expect(r.configured && r.issues).toEqual([]);
   });
 });
+
+describe('lookerCoreAdmin.inactivity (#21)', () => {
+  const parsed = (extra: object) =>
+    readLookerCoreAdminConfig(
+      {
+        environments: [
+          {
+            id: 'a',
+            name: 'A',
+            lookerBaseUrl: 'https://a.example.test',
+            authentication: 'google-oauth',
+          },
+        ],
+        governance: { defaultApprovers: ['approver@example.com'] },
+        ...extra,
+      },
+      { production: false },
+    );
+  const tiers = (reclaimDays: number) => ({
+    viewer: {
+      inactivityPolicy: { warn1Days: 30, warn2Days: 45, reclaimDays },
+    },
+  });
+
+  it('is off, with nobody excepted and the never seen left alone', () => {
+    expect((parsed({}) as any).config.inactivity).toEqual({
+      enabled: false,
+      maxReclaimShare: 0.1,
+      exceptions: [],
+      reclaimNeverSignedIn: false,
+    });
+  });
+
+  it('refuses a delay longer than the queries Looker keeps, once switched on', () => {
+    const on = (reclaimDays: number, enabled = true) =>
+      JSON.stringify(
+        parsed({ tiers: tiers(reclaimDays), inactivity: { enabled } }),
+      ).includes('at most 90');
+    expect([on(91), on(90), on(91, false)]).toEqual([true, false, false]);
+  });
+});

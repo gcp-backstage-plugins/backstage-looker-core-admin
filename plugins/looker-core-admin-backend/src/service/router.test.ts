@@ -191,6 +191,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       allowed?: string[];
       health?: 'ok' | 'degraded';
       identityError?: Error;
+      inactivityOff?: boolean;
       secondEnv?: boolean;
       inactive?: string[];
     } = {},
@@ -258,10 +259,33 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       service,
       knex,
       health: () => opts.health ?? 'ok',
+      ...(opts.inactivityOff
+        ? {}
+        : {
+            activity: async () => ({
+              jobRunId: '00000000-0000-4000-8000-000000000009',
+            }),
+          }),
     });
     const app = express().use('/api/looker-core-admin', router);
     return { app, router, store, groups, permissions, knex };
   }
+
+  it('runs the inactivity job on demand, and says when it is off', async () => {
+    const run = async (inactivityOff: boolean) => {
+      const { app } = await setup({ inactivityOff });
+      return request(app)
+        .post('/api/looker-core-admin/v1/admin/activity')
+        .set(as('manager'));
+    };
+    const on = await run(false);
+    expect([on.status, on.body.jobRunId]).toEqual([
+      202,
+      '00000000-0000-4000-8000-000000000009',
+    ]);
+    const off = await run(true);
+    expect([off.status, off.body.error.code]).toEqual([409, 'INACTIVITY_OFF']);
+  });
 
   const grant = (groupId = VIEW, extra: Record<string, unknown> = {}) => ({
     requestType: 'grant',
@@ -290,6 +314,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     ['post', '/v1/requests'],
     ['get', '/v1/reporting/summary'],
     ['post', '/v1/admin/sync'],
+    ['post', '/v1/admin/activity'],
   ] as const)(
     'answers 401 to an unauthenticated %s %s',
     async (method, path) => {
@@ -334,6 +359,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     ['get', '/v1/drift', 'looker.admin.read', undefined],
     ['get', '/v1/audit', 'looker.admin.read', undefined],
     ['post', '/v1/admin/sync', 'looker.admin.manage', undefined],
+    ['post', '/v1/admin/activity', 'looker.admin.manage', undefined],
   ] as const)(
     'answers 403 to %s %s without %s',
     async (method, path, permission, body) => {
@@ -976,6 +1002,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       as: 'manager',
       url: `/v1/admin/jobs/${jobRunId}`,
     });
+    await call('post', '/v1/admin/activity', { as: 'manager' });
     await call('get', '/v1/health');
     await call('get', '/v1/groups');
     await call('get', '/v1/reporting/summary');
