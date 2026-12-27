@@ -1,0 +1,358 @@
+import { mockServices, TestDatabases } from '@backstage/backend-test-utils';
+import {
+  createSimulatedCloudIdentityGroupsClient,
+  type NotificationProvider,
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { readLookerCoreAdminConfig } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
+import type { Knex } from 'knex';
+import { createLookerAuditLog } from '../database/auditLog';
+import { LookerStore } from '../database/LookerStore';
+import { LOOKER_TABLES, migrateLatest } from '../database/migrations';
+import { AccessService } from './AccessService';
+import { createMembershipWriter } from './membershipWriter';
+import { createNoticeWriter, sendNotices } from './notices';
+
+jest.setTimeout(60_000);
+const databases = TestDatabases.create({ ids: ['POSTGRES_16'] });
+const DEV = 'env-a:looker-alpha-developers@example.com';
+const VIEW = 'env-a:looker-alpha-viewers@example.com';
+const START = Date.parse('2026-06-01T08:00:00.000Z');
+const who = (n: number) => `user-00${n}@example.com`;
+const approver = 'approver@example.com';
+
+describe.each(databases.eachSupportedId())(
+  'notifications on %p',
+  databaseId => {
+    let knex: Knex;
+    beforeAll(async () => {
+      knex = await databases.init(databaseId);
+      await migrateLatest(knex);
+    });
+
+    async function setup(
+      o: {
+        shadowMode?: boolean;
+        envShadow?: boolean;
+        events?: Record<string, boolean>;
+      } = {},
+    ) {
+      for (const t of [
+        LOOKER_TABLES.outbox,
+        LOOKER_TABLES.memberships,
+        LOOKER_TABLES.requests,
+        LOOKER_TABLES.groups,
+        LOOKER_TABLES.audit,
+      ]) {
+        await knex(t).del();
+      }
+      const r = readLookerCoreAdminConfig(
+        {
+          shadowMode: o.shadowMode ?? false,
+          environments: [
+            {
+              id: 'env-a',
+              name: 'Env A',
+              lookerBaseUrl: 'https://looker-a.example.test',
+              authentication: 'google-oauth',
+              ...(o.envShadow ? { shadowMode: true } : {}),
+            },
+          ],
+          providers: {
+            cloudIdentity: { mode: 'google' },
+            directory: { mode: 'gcp-core' },
+          },
+          notifications: { events: o.events },
+          tiers: { viewer: {}, developer: {} },
+          governance: {
+            defaultApprovers: [approver],
+            managedGroups: [
+              {
+                env: 'env-a',
+                domain: 'domain-alpha',
+                roleTier: 'developer',
+                groupEmail: 'looker-alpha-developers@example.com',
+              },
+              {
+                env: 'env-a',
+                domain: 'domain-alpha',
+                roleTier: 'viewer',
+                groupEmail: 'looker-alpha-viewers@example.com',
+                preApproved: true,
+                seatCap: 1,
+              },
+            ],
+          },
+        },
+        { production: false },
+      );
+      if (!r.configured || !r.config) throw new Error(JSON.stringify(r));
+      const config = r.config;
+      const store = new LookerStore(knex);
+      await store.syncManagedGroups(config.governance.managedGroups);
+      let clock = START;
+      const now = () => new Date(clock);
+      const logger = mockServices.logger.mock();
+      const service = new AccessService({
+        store,
+        config,
+        logger,
+        now,
+        activityOf: async () => 'active',
+        notify: createNoticeWriter(config, now),
+        writer: createMembershipWriter({
+          groupsClient: createSimulatedCloudIdentityGroupsClient({
+            'looker-alpha-developers@example.com': [],
+            'looker-alpha-viewers@example.com': [],
+          }),
+          audit: createLookerAuditLog(knex),
+          logger,
+          shadowModeFor: () => config.shadowMode,
+          getGroup: id => store.getGroup(id),
+        }),
+      });
+      const send = jest.fn<
+        ReturnType<NotificationProvider['send']>,
+        Parameters<NotificationProvider['send']>
+      >(async () => ({ status: 'sent', provider: 'test' }));
+      const pass = () =>
+        sendNotices({
+          store,
+          config,
+          logger,
+          now,
+          provider: { id: 'test', send },
+          link: 'https://backstage.example.com/looker-core',
+        });
+      const sent = () =>
+        send.mock.calls.map(([m]) => `${m.topic} ${m.to.join()}`);
+      return {
+        write: createNoticeWriter(config, now),
+        service,
+        store,
+        send,
+        pass,
+        sent,
+        logger,
+        advance: (ms: number) => {
+          clock += ms;
+        },
+      };
+    }
+    const ask = (target: string, groupId = DEV) => ({
+      requestType: 'grant' as const,
+      groupId,
+      targetEmail: target,
+      justification: 'Quarterly dashboards',
+    });
+    const eligible = { isAdmin: false };
+
+    const mail = (h: Awaited<ReturnType<typeof setup>>, topic: string) =>
+      h.send.mock.calls.find(([m]) => m.topic === `looker.${topic}`)![0];
+
+    it('tells a request that waits to who may decide it, never to who filed it', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(2), ask(who(3)));
+      await h.pass();
+      await h.pass();
+      expect(h.sent()).toEqual([`looker.requestReceived ${approver}`]);
+      const m = mail(h, 'requestReceived');
+      expect(m.subject).toBe('A Looker access request waits for your decision');
+      expect(m.text).toContain('Env A, domain-alpha, developer');
+      expect(m.text).toContain(`Asked by ${who(2)} for ${who(3)}`);
+      expect(m.text).not.toContain('Quarterly dashboards');
+      expect(m.link).toBe('https://backstage.example.com/looker-core');
+    });
+
+    it('asks nobody to decide what is decided already', async () => {
+      const h = await setup();
+      const a = await h.service.createRequest(who(1), ask(who(1)));
+      await h.service.approve(a.id, approver, {}, eligible);
+      await h.pass();
+      expect(h.sent()).toEqual([`looker.requestApproved ${who(1)}`]);
+    });
+
+    it('tells the decision once to the requester and the account asked for', async () => {
+      const h = await setup();
+      const b = await h.service.createRequest(who(2), ask(who(3)));
+      await h.service.reject(b.id, approver, 'Use the viewer tier', eligible);
+      await h.pass();
+      await h.pass();
+      expect(h.sent().sort()).toEqual([
+        `looker.requestRejected ${who(2)}`,
+        `looker.requestRejected ${who(3)}`,
+      ]);
+      expect(mail(h, 'requestRejected').text).toContain(
+        'Reason: Use the viewer tier',
+      );
+    });
+
+    it('says approved is not access until the group is changed', async () => {
+      const h = await setup();
+      const a = await h.service.createRequest(who(1), ask(who(1)));
+      await h.service.approve(a.id, approver, {}, eligible);
+      await knex(LOOKER_TABLES.requests)
+        .where({ id: a.id })
+        .update({ status: 'approved' });
+      await h.pass();
+      expect(mail(h, 'requestApproved').text).toContain('No access yet');
+    });
+
+    it('says the access is in place once it is', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1), VIEW));
+      await h.pass();
+      expect(mail(h, 'requestApproved').text).toContain(
+        'The access is in place',
+      );
+    });
+
+    it('says an approved request that waits for a seat gives no access', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1), VIEW));
+      await h.service.createRequest(who(2), ask(who(2), VIEW));
+      await h.pass();
+      const waiting = h.send.mock.calls.find(([m]) => m.to[0] === who(2))![0];
+      expect(waiting.subject).toContain('waiting for a seat');
+      expect(waiting.text).toContain('No access yet');
+    });
+
+    it('tells the place obtained in the waiting list, and no removal', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1), VIEW));
+      await h.service.createRequest(who(2), ask(who(2), VIEW));
+      await h.pass();
+      h.send.mockClear();
+      await h.service.createRequest(who(1), {
+        requestType: 'revoke',
+        groupId: VIEW,
+        justification: 'Done',
+      });
+      await h.pass();
+      expect(h.sent()).toEqual([`looker.waitlistPlace ${who(2)}`]);
+    });
+
+    it('tells an access that failed', async () => {
+      const h = await setup();
+      const a = await h.service.createRequest(who(1), ask(who(1)));
+      await knex(LOOKER_TABLES.requests)
+        .where({ id: a.id })
+        .update({ status: 'failed' });
+      await h.write(
+        h.store,
+        'fail',
+        (await h.store.getRequest(a.id))!,
+        'TARGET_REFUSED',
+      );
+      await h.pass();
+      expect(h.sent()).toContain(`looker.accessFailed ${who(1)}`);
+      expect(mail(h, 'accessFailed').text).not.toContain('TARGET_REFUSED');
+    });
+
+    it('mails no reason written by the system, and says the plugin closed it', async () => {
+      const h = await setup();
+      const r = await h.service.createRequest(who(1), ask(who(1)));
+      await h.write(h.store, 'reject', r, 'TARGET_INACTIVE');
+      await h.pass();
+      expect(JSON.stringify(h.send.mock.calls)).not.toContain(
+        'TARGET_INACTIVE',
+      );
+      expect(mail(h, 'requestRejected').text).toContain('The plugin closed it');
+    });
+
+    it('keeps a reason on one line, without control characters', async () => {
+      const h = await setup();
+      const r = await h.service.createRequest(who(1), ask(who(1)));
+      await h.write(
+        h.store,
+        'reject',
+        r,
+        `no\r\nBcc: x@example.com\u2028<b>${'y'.repeat(900)}`,
+      );
+      await h.pass();
+      const m = mail(h, 'requestRejected');
+      const reason = m.text.split('\n').find(l => l.startsWith('Reason:'))!;
+      expect(reason).toContain('no Bcc: x@example.com <b>');
+      expect(reason.length).toBeLessThan(520);
+      expect(m.html).toBeUndefined();
+    });
+
+    it('forgets a message a month after it is done', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1), VIEW));
+      await h.pass();
+      expect(await knex(LOOKER_TABLES.outbox)).toHaveLength(1);
+      h.advance(31 * 86_400_000);
+      await h.pass();
+      expect(await knex(LOOKER_TABLES.outbox)).toHaveLength(0);
+    });
+
+    it('can turn each event off', async () => {
+      const h = await setup({ events: { requestReceived: false } });
+      const a = await h.service.createRequest(who(1), ask(who(1)));
+      await h.service.approve(a.id, approver, {}, eligible);
+      await h.pass();
+      expect(h.sent()).toEqual([`looker.requestApproved ${who(1)}`]);
+    });
+
+    it('sends nothing in shadow mode, and does not keep it for later', async () => {
+      const h = await setup({ shadowMode: true });
+      await h.service.createRequest(who(1), ask(who(1)));
+      await h.pass();
+      expect(h.send).not.toHaveBeenCalled();
+      expect(
+        await h.store.dueNotices(new Date(START + 1e9).toISOString()),
+      ).toEqual([]);
+    });
+
+    it('tries a failed delivery again, then gives up, without any address in the logs', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1)));
+      h.send.mockResolvedValue({ status: 'failed', provider: 'test' });
+      await h.pass();
+      await h.pass();
+      expect(h.send).toHaveBeenCalledTimes(1);
+      h.advance(6 * 60_000);
+      await h.pass();
+      expect(h.send).toHaveBeenCalledTimes(2);
+      h.advance(8 * 86_400_000);
+      h.send.mockRejectedValue(new Error(who(1)));
+      await h.pass();
+      h.advance(8 * 86_400_000);
+      await h.pass();
+      expect(h.send).toHaveBeenCalledTimes(3);
+      expect(JSON.stringify(h.logger.warn.mock.calls)).not.toContain('@');
+    });
+
+    it('sends nothing about an environment in shadow mode', async () => {
+      const h = await setup({ envShadow: true });
+      await h.service.createRequest(who(1), ask(who(1)));
+      await h.pass();
+      expect(h.send).not.toHaveBeenCalled();
+    });
+
+    it('sends once when two instances pass at the same time', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1)));
+      await Promise.all([h.pass(), h.pass()]);
+      expect(h.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('queues nothing for a change that is not committed', async () => {
+      const h = await setup();
+      await expect(
+        h.store.transaction(async tx => {
+          await tx.enqueueNotice({
+            event: 'requestReceived',
+            requestId: '00000000-0000-4000-8000-000000000000',
+            recipient: who(1),
+            vars: {},
+            at: new Date(START).toISOString(),
+          });
+          throw new Error('rolled back');
+        }),
+      ).rejects.toThrow('rolled back');
+      await h.pass();
+      expect(h.send).not.toHaveBeenCalled();
+    });
+  },
+);

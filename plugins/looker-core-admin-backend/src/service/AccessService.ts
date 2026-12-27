@@ -68,6 +68,13 @@ export interface AccessServiceOptions {
   activityOf: (email: string) => Promise<DirectoryActivity>;
   logger: LoggerService;
   now?: () => Date;
+  /** Tells people of a change, inside its transaction. */
+  notify?: (
+    tx: LookerStore,
+    verb: string,
+    request: StoredRequest,
+    reason?: string,
+  ) => Promise<void>;
 }
 
 /** @public */
@@ -1342,6 +1349,7 @@ export class AccessService {
         ...details,
       },
     });
+    await this.o.notify?.(tx, verb, r, reason);
   }
 
   private async reload(id: string): Promise<StoredRequest> {

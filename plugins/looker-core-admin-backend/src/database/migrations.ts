@@ -17,6 +17,7 @@ export const LOOKER_TABLES = {
   audit: 'looker_audit_log',
   jobRuns: 'looker_job_runs',
   sightings: 'looker_group_sightings',
+  outbox: 'looker_notification_outbox',
   telemetry: 'looker_call_telemetry',
 } as const;
 
@@ -240,6 +241,30 @@ const migrations: Migration[] = [
       await knex.schema.alterTable(T.memberships, t => {
         t.dropColumn('activity_read_at');
       });
+    },
+  },
+  {
+    // Messages to send (#17), written in the transaction of the change they tell. Additive.
+    name: '20261226000001_notification_outbox',
+    async up(knex) {
+      await knex.schema.createTable(T.outbox, t => {
+        t.bigIncrements('id').primary();
+        t.string('event', 32).notNullable();
+        t.uuid('request_id').notNullable();
+        t.string('recipient', 320).notNullable();
+        t.jsonb('vars_json').notNullable();
+        t.timestamp('created_at', { useTz: true }).notNullable();
+        t.timestamp('next_attempt_at', { useTz: true }).notNullable();
+        t.integer('attempts').notNullable().defaultTo(0);
+        t.timestamp('done_at', { useTz: true });
+        t.string('outcome', 16);
+        // One message per event, request and person.
+        t.unique(['event', 'request_id', 'recipient']);
+        t.index(['done_at', 'next_attempt_at']);
+      });
+    },
+    async down(knex) {
+      await knex.schema.dropTableIfExists(T.outbox);
     },
   },
 ];

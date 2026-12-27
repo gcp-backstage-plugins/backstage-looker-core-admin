@@ -501,6 +501,57 @@ describe('lookerCoreAdminPlugin', () => {
         );
       });
 
+      it('mails the requester through gcp-core at the next pass, with a link to the page (#17)', async () => {
+        const live = liveProviders();
+        const send = jest.fn(async () => ({ status: 'sent', provider: 'x' }));
+        const passes: Array<() => unknown> = [];
+        const scheduler = mockServices.scheduler.mock();
+        scheduler.scheduleTask.mockImplementation(async task => {
+          if (task.id === 'looker-core-admin:notifications') {
+            passes.push(() => task.fn(new AbortController().signal));
+          }
+        });
+        const gcpCore = createServiceFactory({
+          service: gcpCoreServiceRef,
+          deps: {},
+          factory: () =>
+            ({
+              settings: { clientsMode: 'google', directoryMode: 'http' },
+              clients: { cloudIdentityGroups: live.groups },
+              directory: {
+                getAccount: async (email: string) => ({
+                  email,
+                  activity: 'active',
+                  attributes: {},
+                }),
+              },
+              notifications: { id: 'x', send },
+            } as any),
+        });
+        const { server } = await start(
+          undefined,
+          [userEntity],
+          { ...live.data, app: { baseUrl: 'https://backstage.example.com/' } },
+          [gcpCore, scheduler.factory],
+        );
+        await request(server)
+          .post('/api/looker-core-admin/v1/requests')
+          .set(asUser)
+          .send({
+            requestType: 'grant',
+            groupId: 'dev:looker-alpha-viewers@example.com',
+            justification: 'Dashboards',
+          });
+        for (const pass of passes) await pass();
+        expect(send).toHaveBeenCalledWith(
+          expect.objectContaining({
+            to: ['user-001@example.com'],
+            topic: 'looker.requestApproved',
+            link: 'https://backstage.example.com/looker-core',
+          }),
+        );
+      });
+
       it('refuses a catalog e-mail outside the suite format and logs the address once, from the identity resolver', async () => {
         const { server, logger } = await start(undefined, [
           {

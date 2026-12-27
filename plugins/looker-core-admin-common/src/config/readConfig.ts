@@ -49,6 +49,25 @@ export interface SyncConfig {
   orphanGraceDays: number;
 }
 
+/** What is told by e-mail, and about which events (`lookerCoreAdmin.notifications`). @public */
+export type NotificationEvent =
+  | 'requestReceived'
+  | 'requestApproved'
+  | 'requestRejected'
+  | 'waitlistPlace'
+  | 'requestWithdrawn'
+  | 'accessFailed';
+
+/** @public */
+export const NOTIFICATION_EVENTS: readonly NotificationEvent[] = [
+  'requestReceived',
+  'requestApproved',
+  'requestRejected',
+  'waitlistPlace',
+  'requestWithdrawn',
+  'accessFailed',
+];
+
 /** @public */
 export interface LookerCoreAdminConfig {
   mode: 'native';
@@ -67,6 +86,8 @@ export interface LookerCoreAdminConfig {
   };
   schedule: { syncCron: string; activityCron: string };
   sync: SyncConfig;
+  /** Which events are told; all of them by default. */
+  notifications: Record<NotificationEvent, boolean>;
   /**
    * Licence tier of a Looker role by its lowercased name, for a read-only API user that cannot read permission sets
    * (#31). Raises the tier the permissions give, never lowers it.
@@ -273,6 +294,20 @@ const schema = z.strictObject({
       maxRemovalShare: configNumber(0.1, { min: 0, max: 1 }).optional(),
       orphanGraceDays: nonNegInt.optional(),
       maxReadAgeDays: configNumber(2, { min: 1 }).optional(),
+    })
+    .optional(),
+  notifications: z
+    .strictObject({
+      events: z
+        .strictObject({
+          requestReceived: flag.optional(),
+          requestApproved: flag.optional(),
+          requestRejected: flag.optional(),
+          waitlistPlace: flag.optional(),
+          requestWithdrawn: flag.optional(),
+          accessFailed: flag.optional(),
+        })
+        .optional(),
     })
     .optional(),
   providers: z
@@ -609,6 +644,12 @@ export function readLookerCoreAdminConfig(
         maxReadAgeDays:
           c.sync?.maxReadAgeDays ?? LOOKER_CORE_ADMIN_DEFAULTS.maxReadAgeDays,
       },
+      notifications: Object.fromEntries(
+        NOTIFICATION_EVENTS.map(event => [
+          event,
+          c.notifications?.events?.[event] ?? true,
+        ]),
+      ) as Record<NotificationEvent, boolean>,
       roleTierFallback,
       activityQuery,
       providers: {

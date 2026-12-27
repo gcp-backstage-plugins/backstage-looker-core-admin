@@ -90,6 +90,17 @@ lookerCoreAdmin:
   #   maxReadAgeDays: 2                  # past this without a good read, a seat's figures are said old
   #   orphanGraceDays: 14                # days a member may stay without ever signing in before it is reported
 
+  # E-mails about one's requests, sent through gcpCore.notifications; none while shadowMode is on. All events are
+  # told unless switched off:
+  # notifications:
+  #   events:
+  #     requestReceived: true
+  #     requestApproved: true
+  #     requestRejected: true
+  #     waitlistPlace: true
+  #     requestWithdrawn: true
+  #     accessFailed: true
+
   providers:
     cloudIdentity:
       mode: simulated                    # 'google' (through gcp-core) once IAM is granted; shadowMode false requires it

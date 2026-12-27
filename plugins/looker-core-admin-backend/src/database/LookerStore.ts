@@ -124,6 +124,17 @@ export interface StoredFinding {
   lastSeenAt: string;
 }
 
+/** A message waiting in the outbox. @public */
+export interface StoredNotice {
+  id: number;
+  event: string;
+  requestId: string;
+  recipient: string;
+  vars: Record<string, any>;
+  createdAt: string;
+  attempts: number;
+}
+
 /** @public */
 export interface JobRun {
   id: string;
@@ -577,6 +588,72 @@ export class LookerStore {
         finished_at: new Date().toISOString(),
         summary_json: JSON.stringify({ error: 'interrupted' }),
       });
+  }
+
+  // --- Notification outbox ---
+
+  /** Queues one message; the same event, request and recipient is queued once. */
+  async enqueueNotice(notice: {
+    event: string;
+    requestId: string;
+    recipient: string;
+    vars: Record<string, unknown>;
+    at: string;
+  }): Promise<void> {
+    await this.db(T.outbox)
+      .insert({
+        event: notice.event,
+        request_id: notice.requestId,
+        recipient: normalizeEmail(notice.recipient),
+        vars_json: JSON.stringify(notice.vars),
+        created_at: notice.at,
+        next_attempt_at: notice.at,
+      })
+      .onConflict(['event', 'request_id', 'recipient'])
+      .ignore();
+  }
+
+  async dueNotices(now: string, limit = 100): Promise<StoredNotice[]> {
+    const rows = await this.db(T.outbox)
+      .whereNull('done_at')
+      .where('next_attempt_at', '<=', now)
+      .orderBy('id')
+      .limit(limit);
+    return rows.map(r => ({
+      id: Number(r.id),
+      event: r.event,
+      requestId: r.request_id,
+      recipient: r.recipient,
+      vars: json(r.vars_json),
+      createdAt: iso(r.created_at)!,
+      attempts: Number(r.attempts),
+    }));
+  }
+
+  /** Takes a message for one attempt and dates the next; false when another instance has it. */
+  async claimNotice(
+    id: number,
+    now: string,
+    nextAttemptAt: string,
+  ): Promise<boolean> {
+    const taken = await this.db(T.outbox)
+      .where({ id })
+      .whereNull('done_at')
+      .where('next_attempt_at', '<=', now)
+      .update({
+        attempts: this.db.raw('attempts + 1'),
+        next_attempt_at: nextAttemptAt,
+      });
+    return taken === 1;
+  }
+
+  /** Forgets the messages queued before `before`, sent or not: they hold an address. */
+  async purgeNotices(before: string): Promise<void> {
+    await this.db(T.outbox).where('created_at', '<', before).delete();
+  }
+
+  async finishNotice(id: number, outcome: string, at: string): Promise<void> {
+    await this.db(T.outbox).where({ id }).update({ outcome, done_at: at });
   }
 
   // --- Drift findings ---
