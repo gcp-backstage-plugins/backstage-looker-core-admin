@@ -433,4 +433,33 @@ describe('Administration', () => {
     expect(getJob).toHaveBeenCalledTimes(2);
     expect(listAllRequests).toHaveBeenCalledTimes(2);
   });
+
+  it('says no price of seats that do not exist', async () => {
+    await open('seats', {
+      ...seats,
+      getSummary: async () => ({
+        ...summary,
+        byTier: [
+          {
+            ...row('viewer', 0),
+            monthlyCost: null,
+            licenceTier: 'viewer',
+            cap: null,
+            utilisation: null,
+          },
+        ],
+        unseatedMembers: {
+          count: 0,
+          monthlyCost: null,
+          annualCost: null,
+          unpriced: 0,
+          readAt: null,
+        },
+      }),
+    });
+    expect(screen.queryByText(/Not priced/)).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('region', { name: 'Members without a seat' }),
+    ).toHaveTextContent('None recorded');
+  });
 });
