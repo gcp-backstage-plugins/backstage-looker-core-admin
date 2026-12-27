@@ -1,6 +1,6 @@
 /** *Approvals*: the requests the signed-in user may decide, with the seats taken against the caps. */
 import { useApi } from '@backstage/core-plugin-api';
-import { Alert, Button, Flex } from '@backstage/ui';
+import { Button, Flex, Text } from '@backstage/ui';
 import { EmptyState } from '@gcp-backstage/backstage-plugin-gcp-core-react';
 import type {
   ApprovalsResponse,
@@ -13,25 +13,46 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { day } from './format';
 import { Entry, EntryList, Section } from './Section';
 import { ReadState } from './states';
-import { groupLabel } from './text';
+import { groupLabel, words } from './text';
 import { useLoad } from './useLoad';
+import { useNotice } from './useNotice';
 
 type Item = ApprovalsResponse['items'][number];
 const ALL = 'all';
+const HEADING = 'looker-approvals';
+const NOTHING = 'Shadow mode: nothing is applied.';
 
 /** "3 of 5, full", or the count alone without a cap. */
 export function taken(used: number, cap: number | undefined): string {
-  if (cap === undefined) return `${used}, no cap`;
+  if (!cap) return `${used}, no cap`;
   return `${used} of ${cap}${used >= cap ? ', full' : ''}`;
 }
 
-/** What became of an approved request, in words. */
-function approvedText(status: string): string {
-  if (status === 'queued') {
-    return 'Approved: the group is full, the request joined the waiting list.';
+/** What became of an approved request, in words, and whether it is what was wanted. */
+export function approved(
+  request: { status: string; reason?: string | null },
+  shadow: boolean,
+): [string, 'success' | 'warning'] {
+  const why = request.reason ? ` ${words(request.reason)}` : '';
+  if (request.status === 'failed') {
+    return [
+      `Approved, but the access could not be given: the request failed.${why}`,
+      'warning',
+    ];
   }
-  if (status === 'approved') return 'Approved. The access is not applied yet.';
-  return 'Approved: access given.';
+  if (request.status === 'rejected') {
+    return [`Not approved: the request was refused.${why}`, 'warning'];
+  }
+  if (request.status === 'queued') {
+    const waiting =
+      'Approved: the group is full, the request joined the waiting list.';
+    return [shadow ? `${waiting} ${NOTHING}` : waiting, 'success'];
+  }
+  if (shadow) return [`Approved. ${NOTHING}`, 'success'];
+  if (request.status === 'approved') {
+    return ['Approved. The access is not applied yet.', 'success'];
+  }
+  return ['Approved: access given.', 'success'];
 }
 
 export function ApprovalsPage(props: { context: LookerContext }) {
@@ -55,17 +76,35 @@ function Content(props: {
   const api = useApi(lookerApiRef);
   const [env, setEnv] = useState(ALL);
   const [asked, setAsked] = useState<{ approve: boolean; item: Item }>();
-  const [done, setDone] = useState<string>();
+  const { notice, say, focus } = useNotice();
+  const shadowed = (item: Item) =>
+    context.shadowMode ||
+    !!context.environments.find(e => e.id === item.group.env)?.shadowMode;
+  // Tiers whose requests a group manager does not decide: said, so that an empty list is understood.
+  const closed = context.tiers
+    .filter(t => t.requiresApproval && t.managerApproves === false)
+    .map(t => t.displayName);
+  const close = (refused: boolean) => {
+    setAsked(undefined);
+    if (refused) focus(HEADING);
+  };
   const shown = items.filter(i => env === ALL || i.group.env === env);
   const label = (item: Item) =>
     groupLabel(item.group.id, [item.group], context);
 
   return (
     <Flex direction="column" gap="3">
-      <div role="status">
-        {done && <Alert status="success" icon title={done} />}
-      </div>
-      <Section title={`Waiting for your decision (${shown.length})`}>
+      {notice}
+      <Section
+        title={`Waiting for your decision (${shown.length})`}
+        headingId={HEADING}
+      >
+        {closed.length > 0 && (
+          <Text as="p">
+            {closed.join(', ')}: decided by a default approver, not by the group
+            manager.
+          </Text>
+        )}
         {context.environments.length > 1 && (
           <ChoiceField
             style={{ maxWidth: 320 }}
@@ -97,11 +136,18 @@ function Content(props: {
                     ['Asked by', request.requesterEmail],
                     ['Asked on', day(request.createdAt)],
                     ['Why', request.justification ?? 'Not given'],
+                    ...(request.ticketRef
+                      ? [['Ticket', request.ticketRef] as [string, string]]
+                      : []),
                     ['Seats in this group', taken(seats.used, seats.cap)],
-                    [
-                      'Seats of this tier',
-                      taken(seats.tierUsed, seats.tierCap),
-                    ],
+                    ...(seats.tierUsed === undefined
+                      ? []
+                      : [
+                          [
+                            'Seats of this tier',
+                            taken(seats.tierUsed, seats.tierCap),
+                          ] as [string, string],
+                        ]),
                   ]}
                 >
                   <Button
@@ -126,19 +172,28 @@ function Content(props: {
       {asked?.approve && (
         <ConfirmDialog
           title="Approve this request?"
-          effect={`${asked.item.request.targetEmail} gets a seat in ${label(
-            asked.item,
-          )} if one is free, else a place in the waiting list.`}
+          effect={
+            shadowed(asked.item)
+              ? `${NOTHING} ${
+                  asked.item.request.targetEmail
+                } would get a seat in ${label(
+                  asked.item,
+                )} if one is free, else a place in the waiting list.`
+              : `${asked.item.request.targetEmail} gets a seat in ${label(
+                  asked.item,
+                )} if one is free, else a place in the waiting list.`
+          }
           confirm="Approve"
           onConfirm={async () => {
             const r = await api.approveRequest(asked.item.request.id);
-            setDone(approvedText(r.status));
+            say(...approved(r, shadowed(asked.item)));
           }}
           onDone={() => {
             setAsked(undefined);
             props.reload();
           }}
-          onClose={() => setAsked(undefined)}
+          onRefused={props.reload}
+          onClose={close}
         />
       )}
       {asked && !asked.approve && (
@@ -149,13 +204,14 @@ function Content(props: {
           reason={{ label: 'Reason (the requester reads it)' }}
           onConfirm={async reason => {
             await api.rejectRequest(asked.item.request.id, reason);
-            setDone('Rejected.');
+            say('Rejected.');
           }}
           onDone={() => {
             setAsked(undefined);
             props.reload();
           }}
-          onClose={() => setAsked(undefined)}
+          onRefused={props.reload}
+          onClose={close}
         />
       )}
     </Flex>

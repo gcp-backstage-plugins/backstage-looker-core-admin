@@ -13,10 +13,10 @@ export const REQUEST_STATUS: Record<string, [RagStatus, string]> = {
   revoked: ['grey', 'Access removed'],
   rejected: ['red', 'Closed'],
   failed: ['red', 'Failed'],
+  withdrawn: ['grey', 'Withdrawn'],
 };
 
 const CODES: Record<string, string> = {
-  WITHDRAWN: 'Withdrawn',
   CLOSED_BY_SYSTEM: 'Closed automatically. Ask an approver for the details.',
   MEMBER_KEPT: 'Nothing was removed from the group.',
   SUPERSEDED: 'No longer needed.',

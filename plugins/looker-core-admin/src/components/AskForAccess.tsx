@@ -9,10 +9,18 @@ import type {
 import { FormEvent, useEffect, useState } from 'react';
 import { lookerApiRef } from '../api';
 import { ChoiceField } from './ChoiceField';
-import { errorText, type ErrorText, plural } from './format';
+import { errorText, type ErrorText, fieldErrors, plural } from './format';
 import { words } from './text';
 
-export function outcomeText(preview: PreviewResponse): string {
+const NOTHING = 'Shadow mode: nothing is applied.';
+
+/** The answer of the rules in words; in shadow mode it says first that nothing will change in Looker. */
+export function outcomeText(preview: PreviewResponse, shadow: boolean): string {
+  const text = expected(preview);
+  return shadow && preview.outcome !== 'refused' ? `${NOTHING} ${text}` : text;
+}
+
+function expected(preview: PreviewResponse): string {
   if (preview.outcome === 'provision') {
     return 'You would get access right away: no approval is needed and a seat is free.';
   }
@@ -60,6 +68,9 @@ export function AskForAccess(props: {
   }, [api, groupId, sent]);
 
   const current = answer?.of === groupId ? answer : undefined;
+  const shadowed =
+    context.shadowMode ||
+    !!context.environments.find(e => e.id === env)?.shadowMode;
   const refused = current?.preview?.outcome === 'refused';
 
   const submit = async (event: FormEvent) => {
@@ -75,12 +86,18 @@ export function AskForAccess(props: {
         justification: justification.trim(),
         ...(ticket.trim() ? { ticketRef: ticket.trim() } : {}),
       });
+      const queued = request.status === 'queued';
+      const place = request.queuePosition
+        ? `, number ${request.queuePosition}`
+        : '';
       setSent(
-        request.status === 'queued'
-          ? `Sent: you are in the waiting list${
-              request.queuePosition ? `, number ${request.queuePosition}` : ''
-            }.`
-          : `Sent. See "My requests" for where it stands.`,
+        [
+          queued ? `Sent: you are in the waiting list${place}.` : 'Sent.',
+          shadowed ? NOTHING : undefined,
+          'See "My open requests" for where it stands.',
+        ]
+          .filter(Boolean)
+          .join(' '),
       );
       setGroupId('');
       setJustification('');
@@ -127,7 +144,7 @@ export function AskForAccess(props: {
             <Alert
               status={refused ? 'warning' : 'info'}
               icon
-              title={outcomeText(current.preview)}
+              title={outcomeText(current.preview, shadowed)}
             />
           )}
           {current?.error && (
@@ -169,7 +186,11 @@ export function AskForAccess(props: {
             role="alert"
             status="danger"
             icon
-            title={`${words(failed.code)} ${failed.message} (${failed.code})`}
+            title={[
+              words(failed.code),
+              fieldErrors(failed) || failed.message,
+              `(${failed.code})`,
+            ].join(' ')}
           />
         )}
       </Flex>
