@@ -265,9 +265,9 @@ describe('My access', () => {
       within(dialog).getAllByRole('button', { name: 'Close' })[1],
     );
     expect(screen.getByText('Withdrawn')).toBeInTheDocument();
-    await waitFor(() =>
-      expect(document.activeElement).toHaveTextContent('My open requests'),
-    );
+    // The element itself: `body` holds every text of the page.
+    await waitFor(() => expect(document.activeElement?.tagName).toBe('H2'));
+    expect(document.activeElement).toHaveTextContent('My open requests');
   });
 
   it('moves the focus to what happened after an action', async () => {
@@ -286,8 +286,9 @@ describe('My access', () => {
       }),
     );
     await waitFor(() =>
-      expect(document.activeElement).toHaveTextContent('Request withdrawn.'),
+      expect(document.activeElement).toHaveAttribute('role', 'status'),
     );
+    expect(document.activeElement).toHaveTextContent('Request withdrawn.');
   });
 
   it.each([
