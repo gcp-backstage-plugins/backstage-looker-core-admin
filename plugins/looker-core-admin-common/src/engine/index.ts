@@ -4,4 +4,5 @@ export * from './queue';
 export * from './replacement';
 export * from './inactivity';
 export * from './drift';
+export * from './freshness';
 export * from './cost';

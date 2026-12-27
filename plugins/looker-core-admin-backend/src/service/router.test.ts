@@ -203,6 +203,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       LOOKER_TABLES.audit,
       LOOKER_TABLES.jobRuns,
       LOOKER_TABLES.drift,
+      LOOKER_TABLES.sightings,
     ]) {
       await knex(t).del();
     }
@@ -1034,6 +1035,11 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     );
     expect(mine.requests.length).toBeGreaterThan(0);
     await call('get', '/v1/context');
+    await call('get', '/v1/admin/jobs', { as: 'manager' });
+    await call('get', '/v1/admin/jobs/{id}', {
+      as: 'manager',
+      url: `/v1/admin/jobs/${jobRunId}`,
+    });
     await call('get', '/v1/health');
     await call('get', '/v1/groups');
     await call('get', '/v1/reporting/summary');
@@ -1116,6 +1122,118 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       .get('/api/looker-core-admin/v1/reporting/export.csv?delimiter=|')
       .set(as('user-001'));
     expect(bad.status).toBe(400);
+  });
+
+  describe('how old a figure is (#20)', () => {
+    const DAY = 86_400_000;
+    const ago = (days: number) =>
+      new Date(Date.now() - days * DAY).toISOString();
+
+    /** A seat idle 70 days, last read `read` days ago; `undefined`: never read. */
+    async function seated(read?: number, provisioned = 100) {
+      const h = await setup();
+      await h.store.insertMembership({
+        userEmail: 'user-001@example.com',
+        groupId: VIEW,
+        source: 'portal',
+        provisionedAt: ago(provisioned),
+        status: 'active',
+        idleDays: 70,
+        queries30d: 3,
+        ...(read === undefined ? {} : { activityReadAt: ago(read) }),
+      });
+      const get = async (path: string) =>
+        request(h.app)
+          .get(`/api/looker-core-admin/v1${path}`)
+          .set(as('user-001'));
+      const csv = async () => {
+        const [header, row] = (
+          await get('/reporting/export.csv?delimiter=;')
+        ).text
+          .trim()
+          .split('\r\n')
+          .map(l => l.split(';').map(v => v.replace(/^"(.*)"$/, '$1')));
+        return Object.fromEntries(header.map((k, i) => [k, row[i]]));
+      };
+      return { h, get, csv };
+    }
+
+    it('reads as current within the limit', async () => {
+      const { get, csv } = await seated(1);
+      expect((await get('/me')).body.seats[0]).toMatchObject({
+        activity: 'read',
+        activityLabel: 'read',
+        idleDays: 70,
+        queries30d: 3,
+      });
+      const totals = (await get('/reporting/summary')).body.totals;
+      expect(totals).toMatchObject({
+        idleOver60: 1,
+        activityOld: 0,
+        activityNotRead: 0,
+      });
+      expect(totals.oldestReadAt.slice(0, 10)).toBe(ago(1).slice(0, 10));
+      expect(await csv()).toMatchObject({ activity: 'read', idleDays: '70' });
+    });
+
+    it('past the limit is old, and idle stops being counted as current', async () => {
+      const { get, csv } = await seated(45);
+      const label = `old, last read on ${ago(45).slice(0, 10)}`;
+      const seat = (await get('/me')).body.seats[0];
+      expect(seat).toMatchObject({ activity: 'old', activityLabel: label });
+      expect(seat.idleDays).toBeUndefined();
+      expect(seat.queries30d).toBeUndefined();
+      expect((await get('/reporting/summary')).body.totals).toMatchObject({
+        idleOver30: 0,
+        idleOver60: 0,
+        activityOld: 1,
+      });
+      expect(await csv()).toMatchObject({
+        activity: label,
+        idleDays: '',
+      });
+    });
+
+    it('never read: no idle days, although the column holds some', async () => {
+      const { get, csv } = await seated(undefined);
+      expect((await get('/me')).body.seats[0]).toMatchObject({
+        activity: 'not_read',
+        activityLabel: 'not read',
+      });
+      expect(await csv()).toMatchObject({
+        activity: 'not read',
+        idleDays: '',
+        lastQueryAt: '',
+      });
+    });
+
+    it('says a last query older than the history, when nothing is known of it', async () => {
+      expect((await (await seated(1)).csv()).lastQueryAt).toBe(
+        'older than the history',
+      );
+      expect((await (await seated(1, 30)).csv()).lastQueryAt).toBe('');
+    });
+
+    it('counts the members without a seat beside the seats, with what they would cost', async () => {
+      const { h, get } = await seated(1);
+      await h.store.recordSightings(
+        VIEW,
+        ['user-001@example.com', 'user-002@example.com'],
+        ago(1),
+      );
+      await h.store.recordSightings(DEV, ['user-003@example.com'], ago(2));
+      const body = (await get('/reporting/summary')).body;
+      expect(body.totals.seats).toBe(1);
+      expect(body.unseatedMembers).toMatchObject({
+        count: 2,
+        monthlyCost: 30,
+        annualCost: 360,
+        unpriced: 1,
+      });
+      expect(body.unseatedMembers.readAt.slice(0, 10)).toBe(
+        ago(2).slice(0, 10),
+      );
+    });
   });
 
   it('pages the audit log and filters it by group', async () => {
