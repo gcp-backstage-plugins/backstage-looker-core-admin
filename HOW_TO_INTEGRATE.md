@@ -235,6 +235,7 @@ install: the one of [README › Install](README.md#install), or the one of the p
   "resolutions": {
     "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=dd90eec3991badb85523fe5c75ecb231d6316e5f",
     "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=dd90eec3991badb85523fe5c75ecb231d6316e5f",
+    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=dd90eec3991badb85523fe5c75ecb231d6316e5f",
     "@gcp-backstage/backstage-plugin-looker-core-admin": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin&commit=<sha>",
     "@gcp-backstage/backstage-plugin-looker-core-admin-backend": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin-backend&commit=<sha>",
     "@gcp-backstage/backstage-plugin-looker-core-admin-common": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin-common&commit=<sha>",
@@ -263,7 +264,8 @@ install: the one of [README › Install](README.md#install), or the one of the p
    ```
 
    The frontend needs no code when `app.packages` is `all`, else see
-   [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx).
+   [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx). Its screens use `@backstage/ui`: check that your
+   app imports `@backstage/ui/css/styles.css` once. The page is served at `/looker-core`.
 5. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit the `package.json` files
    and `yarn.lock`; a CI that runs `yarn install --immutable` then installs the same commit.
 
@@ -280,8 +282,8 @@ _To do when you upgrade_ in [CHANGELOG.md](CHANGELOG.md) for every date you pass
 **To try it without cloud access**: configure PostgreSQL (above) and leave the `lookerCoreAdmin`
 section out: the backend warns that the plugin is not configured and `GET /api/looker-core-admin/v1/health` answers
 `200`. Do not paste `templates/app-config.example.yaml` with its `<…>` placeholders still in it: an invalid section
-stops the whole backend. There is no page and no Scaffolder action yet (they arrive with later lots, `docs/LOTS.md`):
-the two packages load and serve nothing more.
+stops the whole backend. The page at `/looker-core` then says it could not be loaded (`HTTP_404`). There is no Scaffolder action
+yet (it arrives with a later lot, `docs/LOTS.md`).
 
 **Outputs**: `yarn.lock` pins the commit. **Stop and ask the operator if**: the build machines cannot reach
 `github.com`, or company policy forbids dependencies built at install time.
