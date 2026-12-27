@@ -34,11 +34,12 @@ describe('My access', () => {
     await renderPage(fakeApi({ getMe: async () => me({ seats: [seat] }) }));
     const item = screen.getByRole('heading', { name: LABEL }).closest('li')!;
     expect(item).toHaveTextContent('Since:2026-11-02');
-    expect(item).toHaveTextContent('Last activity:Not read yet');
+    expect(item).toHaveTextContent('Last activity:Not read');
     expect(
       within(item).getByRole('link', { name: `Open Looker for ${LABEL}` }),
     ).toHaveAttribute('href', 'https://looker-dev.example.com');
-    expect(screen.getByText(/Not automatic yet/)).toBeInTheDocument();
+    expect(screen.getByText(/No message is sent yet/)).toBeInTheDocument();
+    expect(screen.queryByText(/not read from Looker/)).not.toBeInTheDocument();
     expect(await violations()).toEqual([]);
   });
 
@@ -430,5 +431,39 @@ describe('My access', () => {
     await within(dialog).findByRole('alert');
     await userEvent.click(confirm);
     expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [
+      { activity: 'read', lastLoginAt: '2026-12-20T08:00:00.000Z' },
+      'Last activity:2026-12-20',
+    ],
+    [
+      {
+        activity: 'read',
+        lastLoginAt: '2026-12-01T08:00:00.000Z',
+        lastQueryAt: '2026-12-21T08:00:00.000Z',
+      },
+      'Last activity:2026-12-21',
+    ],
+    [{ activity: 'read' }, 'Last activity:None known'],
+    [
+      { activity: 'read', lastQueryOlderThanHistory: true },
+      'Last activity:Older than the history',
+    ],
+    [
+      {
+        activity: 'old',
+        activityLabel: 'old, last read on 2026-12-01',
+        lastLoginAt: '2026-11-30T08:00:00.000Z',
+      },
+      'Last activity:2026-11-30 (old, last read on 2026-12-01)',
+    ],
+    [{ activity: 'not_read' }, 'Last activity:Not read'],
+  ])('says what is known of the activity: %o', async (read, words) => {
+    await renderPage(
+      fakeApi({ getMe: async () => me({ seats: [{ ...seat, ...read }] }) }),
+    );
+    expect(screen.getByRole('listitem')).toHaveTextContent(words);
   });
 });

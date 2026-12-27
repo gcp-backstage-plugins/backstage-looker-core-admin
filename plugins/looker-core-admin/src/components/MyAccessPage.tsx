@@ -14,6 +14,7 @@ import type {
 } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
 import { useCallback, useState } from 'react';
 import { lookerApiRef } from '../api';
+import { lastActivity } from './activity';
 import { AskForAccess } from './AskForAccess';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Environments } from './Environments';
@@ -126,7 +127,7 @@ function Content(props: {
       <Alert
         status="info"
         icon
-        title="Not automatic yet: no message is sent, and the last activity is not read from Looker. Come back here to see where a request stands."
+        title="No message is sent yet: come back here to see where a request stands."
       />
       {notice}
       <Section title="My seats" headingId="looker-my-seats">
@@ -147,7 +148,7 @@ function Content(props: {
                   title={label(seat.groupId)}
                   facts={[
                     ['Since', day(seat.provisionedAt)],
-                    ['Last activity', day(seat.lastLoginAt) || 'Not read yet'],
+                    ['Last activity', lastActivity(seat)],
                   ]}
                 >
                   {env && (
