@@ -1028,6 +1028,21 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       expect(view.members[0]).toMatchObject({ activity: 'not_read' });
     });
 
+    it('gives a group without a seat a cost of 0 when its tier is priced, and none otherwise', async () => {
+      const res = await team('manager', [], asked);
+      const byTier = (tier: string) =>
+        res.body.groups.find((g: any) => g.roleTier === tier && g.seats === 0);
+      expect(byTier('developer').monthlyCost).toBeNull();
+      const { app } = await setup({ allowed: [] });
+      const empty = await request(app)
+        .post('/api/looker-core-admin/v1/team-seats')
+        .set(as('manager'))
+        .send(asked);
+      expect(
+        empty.body.groups.find((g: any) => g.id === VIEW).monthlyCost,
+      ).toBe(0);
+    });
+
     it('selects by group address or catalog entity, in the body', async () => {
       const byGroup = await team('manager', [], {
         groupEmails: ['Looker-Alpha-Viewers@example.com'],

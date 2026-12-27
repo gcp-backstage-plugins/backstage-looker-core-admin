@@ -20,6 +20,7 @@ const CODES: Record<string, string> = {
   CLOSED_BY_SYSTEM: 'Closed automatically. Ask an approver for the details.',
   MEMBER_KEPT: 'Nothing was removed from the group.',
   SUPERSEDED: 'No longer needed.',
+  UPSTREAM_UNAVAILABLE: 'Nothing was changed: a service did not answer.',
   GROUP_INACTIVE: 'This group is not managed any more.',
   GROUP_INACTIVE_REFUSAL: 'This group is not managed any more.',
   UNKNOWN_GROUP: 'This group does not exist.',

@@ -347,7 +347,12 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
             seatCap: g.seatCap || undefined,
             idleOver30: totals.idleOver30,
             activityNotRead: totals.activityNotRead + totals.activityOld,
-            monthlyCost: totals.monthlyCost,
+            // No seat costs nothing, when the tier has a price.
+            monthlyCost:
+              totals.seats === 0 &&
+              unitCostOf(g.roleTier, o.config.tiers) !== null
+                ? 0
+                : totals.monthlyCost,
             canReplace: mayReplace && (manager || manage),
             members: members
               ? held.map(s => ({
