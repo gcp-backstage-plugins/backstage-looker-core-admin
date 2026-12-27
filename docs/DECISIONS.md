@@ -53,11 +53,13 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   who was there before the plugin would become reclaimable.
 - `looker.sync.read-age` (#20, proposed 2026-12-26): a seat's figures not read for more than 2 days
   (`sync.maxReadAgeDays`) are said old, with the date of the last good read, and are not counted as current.
-- `looker.inactivity` (#21, proposed 2026-12-27): off by default; a warning counts only once delivered; no removal on
-  an activity not read within `sync.maxReadAgeDays`, on an account not confirmed active, or over 10 % of the seats of
-  an environment or of all (at least one); the group manager is told of the final warning and of the removal. Open:
-  whether seats never seen are reclaimed (proposed: no, `reclaimNeverSignedIn`), whether exceptions are more than a
-  list of accounts (no end date, no group), and `reclaimDays` above 90 (refused: Looker keeps 90 days of queries).
+- `looker.inactivity` (#21, proposed 2026-12-27): off by default; a warning counts only once delivered and its date is
+  a promise; no removal without a fresh read of Looker; a final warning expires 14 days after its date; a run removes
+  at most 10 % of the seats of an environment and of all (at least one), the longest idle first, tells the others their
+  new date and is recorded as failed (the alert); the group manager is told of the final warning and of the removal.
+  Open: whether seats never seen are reclaimed (proposed: no, `reclaimNeverSignedIn`), whether exceptions are more
+  than a list of accounts (no end date, no group), and `reclaimDays` above 90 (refused: Looker keeps 90 days of
+  queries).
 - `looker.cancel.scope` (#39, proposed 2026-12-25): `POST /v1/requests/{id}/cancel` closes approved grants and
   replacements only; an approved revoke answers `409 NOT_CANCELLABLE` and is retried until written, because its removal
   may already have landed. Open: how an administrator ends a removal that can never be written.

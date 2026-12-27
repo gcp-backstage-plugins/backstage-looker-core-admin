@@ -103,7 +103,7 @@ export async function retryAndPromote(
   return { retried: retried.length, promoted };
 }
 
-interface Activity {
+export interface Activity {
   lastLoginAt?: string;
   lastQueryAt?: string;
 }
@@ -217,6 +217,27 @@ async function readActivity(
       }),
     );
   return { byEmail, counts };
+}
+
+/**
+ * What Looker says of each account now, for who is about to act on it: `undefined` when it cannot be read, `null` for
+ * an account whose row could not be understood. An account it does not name is absent.
+ */
+export async function freshActivity(
+  client: LookerApiClient,
+  config: LookerCoreAdminConfig,
+  logger: LoggerService,
+  deadline?: number,
+): Promise<Map<string, Activity | null> | undefined> {
+  const budget = budgetUntil(deadline);
+  let users: LookerUser[];
+  try {
+    users = await budget.within(() => client.listUsers());
+  } catch (e) {
+    logger.warn(`Looker users could not be read (${errorName(e)})`);
+    return undefined;
+  }
+  return (await readActivity(client, users, config, logger, budget))?.byEmail;
 }
 
 /** Effective licence tier of each user, or `undefined` when the roles could not be read. */

@@ -226,9 +226,16 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       Date.now(),
       o.config.sync.maxReadAgeDays,
     );
-    const { idleDays, queries30d, ...seat } = s;
+    const { idleDays, queries30d, warning, warn1SentAt, warn2SentAt, ...seat } =
+      s;
     return {
       ...seat,
+      ...(warning
+        ? {
+            warnedAt: warn2SentAt ?? warn1SentAt,
+            removalNotBefore: warning.removalNotBefore,
+          }
+        : {}),
       ...(activity === 'read' ? { idleDays, queries30d } : {}),
       activity,
       activityLabel: activityLabel(activity, s.activityReadAt),
@@ -460,6 +467,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
           idleDays: s.idleDays,
           monthlyUnitCost: g ? unitCostOf(g.roleTier, o.config.tiers) : null,
           activityReadAt: s.activityReadAt,
+          removalNotBefore: s.removalNotBefore,
           activity: s.activityLabel,
           lastQueryAt: s.lastQueryOlderThanHistory
             ? 'older than the history'

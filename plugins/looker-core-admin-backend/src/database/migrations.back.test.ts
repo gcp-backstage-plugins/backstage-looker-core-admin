@@ -49,4 +49,23 @@ describe.each(databases.eachSupportedId())('going back on %p', databaseId => {
     await migrateLatest(knex);
     expect(await knex.schema.hasTable(LOOKER_TABLES.sightings)).toBe(true);
   });
+
+  it('undoes the inactivity promises with the SQL of the playbook, and upgrades again', async () => {
+    const knex = await databases.init(databaseId);
+    await migrateLatest(knex);
+    const sql = /<!-- go-back-inactivity -->\s*```sql\n([\s\S]*?)```/.exec(
+      readFileSync(
+        resolve(__dirname, '../../../../HOW_TO_INTEGRATE.md'),
+        'utf8',
+      ),
+    )![1];
+    for (const statement of sql.split(';').filter(s => s.trim())) {
+      await knex.raw(statement);
+    }
+    const column = () =>
+      knex.schema.hasColumn(LOOKER_TABLES.memberships, 'warning_json');
+    expect(await column()).toBe(false);
+    await migrateLatest(knex);
+    expect(await column()).toBe(true);
+  });
 });

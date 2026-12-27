@@ -690,4 +690,12 @@ describe('lookerCoreAdmin.inactivity (#21)', () => {
       ).includes('at most 90');
     expect([on(91), on(90), on(91, false)]).toEqual([true, false, false]);
   });
+
+  it('refuses a mistyped exception, naming its place', () => {
+    const r = parsed({
+      inactivity: { exceptions: ['user-001@example.com', 'user-002'] },
+    });
+    expect(JSON.stringify(r)).toContain('inactivity.exceptions[1]');
+    expect(JSON.stringify(r)).not.toContain('user-002');
+  });
 });

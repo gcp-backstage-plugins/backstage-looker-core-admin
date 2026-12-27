@@ -209,6 +209,8 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
               service,
               config: cfg,
               activityOf,
+              lookerFor,
+              audit,
               notifications: deps.gcpCore.notifications,
               writesRefused:
                 cfg.providers.cloudIdentity === 'google' &&

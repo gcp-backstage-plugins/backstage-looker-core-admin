@@ -12,6 +12,7 @@ import {
   createSimulatedCloudIdentityGroupsClient,
   gcpCoreServiceRef,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { LookerStore } from './database/LookerStore';
 import { LOOKER_TABLES, migrateLatest } from './database/migrations';
 import { activityFor, lookerCoreAdminPlugin, providerProblems } from './plugin';
 import { readLookerCoreAdminConfig } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
@@ -313,6 +314,64 @@ describe('lookerCoreAdminPlugin', () => {
         expect(res.status).toBe(201);
         expect(lookup).not.toHaveBeenCalled();
         expect(list).not.toHaveBeenCalled();
+      });
+
+      it('runs the inactivity job on demand only when on, and writes nothing under gcpCore.shadowMode (#21)', async () => {
+        const off = await start();
+        const refused = await request(off.server)
+          .post('/api/looker-core-admin/v1/admin/activity')
+          .set(asUser);
+        expect(refused.status).toBe(409);
+
+        const live = liveProviders(true);
+        const day = (n: number) => new Date(Date.now() - n * 86_400_000);
+        const { server, knex } = await start(
+          undefined,
+          [userEntity],
+          {
+            lookerCoreAdmin: {
+              ...live.data.lookerCoreAdmin,
+              inactivity: { enabled: true, maxReclaimShare: 1 },
+              tiers: {
+                viewer: {
+                  inactivityPolicy: {
+                    warn1Days: 30,
+                    warn2Days: 45,
+                    reclaimDays: 60,
+                  },
+                },
+              },
+            },
+          },
+          live.features,
+        );
+        await new LookerStore(knex).insertMembership({
+          userEmail: 'user-002@example.com',
+          groupId: 'dev:looker-alpha-viewers@example.com',
+          source: 'portal',
+          provisionedAt: day(200).toISOString(),
+          lastLoginAt: day(90).toISOString(),
+          activityReadAt: day(0).toISOString(),
+          warn2SentAt: day(30).toISOString(),
+          warning: {
+            idleSince: day(90).toISOString(),
+            removalNotBefore: day(5).toISOString().slice(0, 10),
+            warn2Days: 45,
+            reclaimDays: 60,
+          },
+          status: 'idle_warned',
+        });
+        const started = await request(server)
+          .post('/api/looker-core-admin/v1/admin/activity')
+          .set(asUser);
+        expect(started.status).toBe(202);
+        const store = new LookerStore(knex);
+        let run = await store.getJobRun(started.body.jobRunId);
+        for (let i = 0; i < 100 && run?.outcome === 'running'; i++) {
+          await new Promise(r => setTimeout(r, 50));
+          run = await store.getJobRun(started.body.jobRunId);
+        }
+        expect(run?.summary).toMatchObject({ wouldRemove: 1, removed: 0 });
       });
 
       it('purges telemetry older than 10 days, and records nothing for simulated providers (#14)', async () => {

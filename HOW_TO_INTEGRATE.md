@@ -178,18 +178,43 @@ DELETE FROM looker_knex_migrations WHERE name = '20261226000000_sync_reads';
 (`POST /api/looker-core-admin/v1/admin/activity`, `looker.admin.manage`; `409` while it is off). By each tier's
 `inactivityPolicy`, counted from the last sign-in or query (or from the day the seat was given), it sends a first
 warning at `warn1Days`, a final one at `warn2Days` (the group manager is told too), and removes the seat at
-`reclaimDays`, never sooner than `reclaimDays - warn2Days` after the final warning. Each warning gives the first day the
-removal can happen. Signing in or querying again cancels the warnings. The freed seat goes to the waiting list.
+`reclaimDays`, never sooner than `reclaimDays - warn2Days` after the final warning. The freed seat goes to the waiting
+list.
 
-It does nothing on a doubt: no activity read within `sync.maxReadAgeDays`, no removal; a warning is recorded only once
-`gcpCore.notifications` answers that it was sent (with `log` alone, nothing is ever removed); an account the directory
-does not confirm as active is left alone; `inactivity.exceptions` and, unless `reclaimNeverSignedIn`, seats never seen
-are skipped; a run over `inactivity.maxReclaimShare` of the seats does nothing and fails. In shadow mode, the plugin's
-or gcp-core's, nothing is sent nor removed: read in the job runs what it would do (`wouldWarn`, `wouldRemove`).
-`reclaimDays` cannot exceed 90 while it is on: Looker keeps 90 days of query history.
+**The date told is kept.** Each warning gives the first day a removal can happen and is stored with it: nothing is
+removed before that day, whatever the settings become (a shorter delay applies to new warnings only, a longer one at
+once). Using Looker again cancels the warnings, and a new idle period needs new ones. A final warning still not acted
+on 14 days after its date expires and is sent again. `GET /v1/me` gives each seat its `warnedAt` and
+`removalNotBefore`; warnings are in the audit log.
 
-Read several shadow runs before switching it on, and check that seat holders are matched to Looker accounts (drift
-findings).
+**It does nothing on a doubt.** No activity read within `sync.maxReadAgeDays`, no warning nor removal. Right before a
+removal, Looker is read again: unreadable, or no longer naming somebody with a known use, nothing is removed. Looker
+can take up to 12 hours to report a use
+([cache](https://docs.cloud.google.com/looker/docs/elite-system-activity)): the mails say to act a day before. A
+warning is recorded only once `gcpCore.notifications` answers that it was sent (with `log` alone, nothing is ever
+removed). An account the directory does not confirm as active is left alone.
+
+**Exceptions and ceiling.** `inactivity.exceptions` are accounts never warned nor removed: a value that is not an
+address stops the start, one that holds no seat is named by its place in the job run (`unmatchedExceptions`). Unless
+`reclaimNeverSignedIn`, seats never seen are left alone. A run removes at most `inactivity.maxReclaimShare` of the
+seats, per environment and in all (at least one), the longest idle first; the others are told their new date, and the
+run is recorded as failed (`removal_ceiling`) so that somebody looks.
+
+In shadow mode, the plugin's or gcp-core's, nothing is sent nor removed: read in the job runs what it would do
+(`wouldWarn`, `wouldRemove`). `reclaimDays` cannot exceed 90 while the job is on: Looker keeps 90 days of query
+history. Read several shadow runs before switching it on, and check that seat holders are matched to Looker accounts
+(drift findings).
+
+**To go back** to a version without this job: remove `lookerCoreAdmin.inactivity` from the configuration (the older
+version refuses keys it does not know and does not start). It does not start on a database that holds the migration
+either: stop every backend instance, run this on the plugin's database, and start the older version. The warnings told
+are lost; upgrading again warns anew.
+
+<!-- go-back-inactivity -->
+```sql
+ALTER TABLE looker_memberships DROP COLUMN warning_json;
+DELETE FROM looker_knex_migrations WHERE name = '20261226000002_inactivity_promise';
+```
 
 ## Phase 3. IAM and Looker API access
 

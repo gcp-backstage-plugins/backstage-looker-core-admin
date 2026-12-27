@@ -601,6 +601,13 @@ export function readLookerCoreAdminConfig(
     roleTierFallback[name.trim().toLowerCase()] = tier;
   }
 
+  (c.inactivity?.exceptions ?? []).forEach((account, i) => {
+    // A mistyped exception would protect nobody, silently.
+    if (!isSuiteEmail(normalizeEmail(account))) {
+      issue(`inactivity.exceptions[${i}]`, 'not an e-mail address');
+    }
+  });
+
   if (issues.length > 0) return { configured: true, issues, warnings };
   return {
     configured: true,

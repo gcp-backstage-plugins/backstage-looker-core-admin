@@ -150,6 +150,12 @@
                           },
                           "lastQueryOlderThanHistory": {
                             "type": "boolean"
+                          },
+                          "warnedAt": {
+                            "type": "string"
+                          },
+                          "removalNotBefore": {
+                            "type": "string"
                           }
                         },
                         "required": [

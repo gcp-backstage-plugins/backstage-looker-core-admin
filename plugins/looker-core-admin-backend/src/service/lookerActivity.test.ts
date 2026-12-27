@@ -19,8 +19,22 @@ const NOW = Date.parse('2026-06-01T06:00:00.000Z');
 const GROUP = 'looker-alpha-viewers@example.com';
 const ID = `env-a:${GROUP}`;
 const MANAGER = 'manager@example.com';
-const who = (n: number) => `user-${String(n).padStart(3, '0')}@example.com`;
+const OTHER = 'looker-beta-viewers@example.com';
+const OTHER_ID = `env-b:${OTHER}`;
 const ago = (days: number) => new Date(NOW - days * DAY).toISOString();
+const dayOf = (days: number) => ago(-days).slice(0, 10);
+/** A final warning told and due: 90 days without use, date passed five days ago. */
+const warned = (idle = 90) => ({
+  warn2SentAt: ago(30),
+  status: 'idle_warned' as const,
+  warning: {
+    idleSince: ago(idle),
+    removalNotBefore: dayOf(-5),
+    warn2Days: 45,
+    reclaimDays: 60,
+  },
+});
+const who = (n: number) => `user-${String(n).padStart(3, '0')}@example.com`;
 const POLICY = {
   graceDays: 14,
   warn1Days: 30,
@@ -36,6 +50,9 @@ interface Opts {
   reclaimNeverSignedIn?: boolean;
   maxReclaimShare?: number;
   seatCap?: number;
+  policy?: typeof POLICY;
+  secondEnv?: boolean;
+  envShadow?: boolean;
 }
 
 function config(o: Opts) {
@@ -48,7 +65,18 @@ function config(o: Opts) {
           name: 'Env A',
           lookerBaseUrl: 'https://looker-a.example.test',
           authentication: 'google-oauth',
+          shadowMode: o.envShadow,
         },
+        ...(o.secondEnv
+          ? [
+              {
+                id: 'env-b',
+                name: 'Env B',
+                lookerBaseUrl: 'https://looker-b.example.test',
+                authentication: 'google-oauth',
+              },
+            ]
+          : []),
       ],
       providers: {
         cloudIdentity: { mode: 'google' },
@@ -61,7 +89,10 @@ function config(o: Opts) {
         maxReclaimShare: o.maxReclaimShare ?? 1,
       },
       tiers: {
-        viewer: { displayName: 'Viewer', inactivityPolicy: POLICY },
+        viewer: {
+          displayName: 'Viewer',
+          inactivityPolicy: o.policy ?? POLICY,
+        },
       },
       governance: {
         defaultApprovers: ['approver@example.com'],
@@ -75,6 +106,16 @@ function config(o: Opts) {
             preApproved: true,
             seatCap: o.seatCap,
           },
+          ...(o.secondEnv
+            ? [
+                {
+                  env: 'env-b',
+                  domain: 'domain-alpha',
+                  roleTier: 'viewer',
+                  groupEmail: OTHER,
+                },
+              ]
+            : []),
         ],
       },
     },
@@ -105,7 +146,52 @@ describe.each(databases.eachSupportedId())(
       const cfg = config(o);
       const store = new LookerStore(knex);
       await store.syncManagedGroups(cfg.governance.managedGroups);
-      const groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [] });
+      const groups = createSimulatedCloudIdentityGroupsClient({
+        [GROUP]: [],
+        [OTHER]: [],
+      });
+      const audit = createLookerAuditLog(knex);
+      /** What Looker would answer now; a test changes it to say somebody came back. */
+      const looker: Record<
+        string,
+        { login: string | null; query?: string } | undefined
+      > = {};
+      const hooks: {
+        listUsers?: () => Promise<void>;
+        down?: boolean;
+      } = {};
+      const lookerFor = () => ({
+        listUsers: async () => {
+          await hooks.listUsers?.();
+          if (hooks.down) throw new Error('down');
+          return Object.entries(looker).flatMap(([email, seen]) =>
+            seen
+              ? [
+                  {
+                    id: email,
+                    email,
+                    isDisabled: false,
+                    isServiceAccount: false,
+                    roleIds: [],
+                    groupIds: [],
+                    ...(seen.login ? { lastLoginAt: seen.login } : {}),
+                  },
+                ]
+              : [],
+          );
+        },
+        runSystemActivityQuery: async () => {
+          const { fields } = cfg.activityQuery;
+          return Object.entries(looker).map(([email, seen]) => ({
+            [fields.email]: email,
+            [fields.lastLoginAt]: seen?.login ?? null,
+            [fields.lastQueryAt]: seen?.query ?? null,
+          }));
+        },
+        listRoles: async () => [],
+        listRoleGroupIds: async () => [],
+        listGroups: async () => [],
+      });
       const logger = mockServices.logger.mock();
       let clock = NOW;
       const now = () => new Date(clock);
@@ -123,7 +209,7 @@ describe.each(databases.eachSupportedId())(
         activityOf,
         writer: createMembershipWriter({
           groupsClient: groups,
-          audit: createLookerAuditLog(knex),
+          audit,
           logger,
           shadowModeFor: () => cfg.shadowMode,
           getGroup: id => store.getGroup(id),
@@ -138,10 +224,12 @@ describe.each(databases.eachSupportedId())(
         idle: number | undefined,
         extra: Record<string, unknown> = {},
       ) => {
-        await groups.addMember(GROUP, who(n));
+        const groupId = (extra.groupId as string) ?? ID;
+        await groups.addMember(groupId === ID ? GROUP : OTHER, who(n));
+        looker[who(n)] = { login: idle === undefined ? null : ago(idle) };
         return store.insertMembership({
           userEmail: who(n),
-          groupId: ID,
+          groupId,
           source: 'portal',
           provisionedAt: ago(200),
           ...(idle === undefined ? {} : { lastLoginAt: ago(idle) }),
@@ -150,12 +238,16 @@ describe.each(databases.eachSupportedId())(
           ...extra,
         });
       };
-      const run = () =>
+      /** `changed`: the configuration as it is at this run. */
+      const run = (changed: Opts = {}, deadline?: number) =>
         runLookerActivity({
           store,
           service,
-          config: cfg,
+          config: config({ ...o, ...changed }),
           activityOf,
+          lookerFor,
+          audit,
+          deadline,
           notifications: { id: 'test', send },
           writesRefused: o.writesRefused,
           link: 'https://backstage.example.com/looker-core',
@@ -182,6 +274,10 @@ describe.each(databases.eachSupportedId())(
         members,
         mails,
         send,
+        looker,
+        hooks,
+        audit,
+        groups,
         logger,
         accounts,
       };
@@ -249,9 +345,8 @@ describe.each(databases.eachSupportedId())(
 
     it('never acts on an activity that was not read, or is old', async () => {
       const h = await setup();
-      const warned = { warn2SentAt: ago(30), status: 'idle_warned' };
-      await h.seat(1, 90, { ...warned, activityReadAt: undefined });
-      await h.seat(2, 90, { ...warned, activityReadAt: ago(3) });
+      await h.seat(1, 90, { ...warned(), activityReadAt: undefined });
+      await h.seat(2, 90, { ...warned(), activityReadAt: ago(3) });
       expect((await h.run()).summary).toMatchObject({
         notRead: 2,
         removed: 0,
@@ -295,7 +390,7 @@ describe.each(databases.eachSupportedId())(
       'removes nobody the directory answers %s for',
       async answer => {
         const h = await setup();
-        await h.seat(1, 90, { warn2SentAt: ago(30), status: 'idle_warned' });
+        await h.seat(1, 90, warned());
         h.accounts[who(1)] = answer;
         expect((await h.run()).summary).toMatchObject({
           unconfirmed: 1,
@@ -305,16 +400,58 @@ describe.each(databases.eachSupportedId())(
       },
     );
 
-    it('does nothing at all over the ceiling, and fails the run', async () => {
-      const h = await setup({ maxReclaimShare: 0.1 });
-      const warned = { warn2SentAt: ago(30), status: 'idle_warned' };
-      await h.seat(1, 90, warned);
-      await h.seat(2, 90, warned);
-      await h.seat(3, 35);
-      const result = await h.run();
-      expect(result.error).toBe('removal_ceiling');
-      expect(await h.members()).toHaveLength(3);
-      expect(h.send).not.toHaveBeenCalled();
+    it('removes at most the ceiling each run, the longest idle first, and tells the others their new date', async () => {
+      const h = await setup({ maxReclaimShare: 0.25 });
+      await h.seat(1, 80, warned(80));
+      await h.seat(2, 100, warned(100));
+      await h.seat(3, 90, warned(90));
+      await h.seat(4, 2);
+      const first = await h.run();
+      expect(first.error).toBe('removal_ceiling');
+      expect(first.summary).toMatchObject({
+        removed: 1,
+        deferred: 2,
+        overCeiling: [{ env: 'env-a', deferred: 2, ceiling: 1 }],
+      });
+      expect(await h.members()).toEqual([who(1), who(3), who(4)]);
+      expect(h.mails().filter(m => m.includes('on or after'))).toEqual([
+        `${who(3)} Your Looker access may be removed on or after 2026-06-02`,
+        `${who(1)} Your Looker access may be removed on or after 2026-06-03`,
+      ]);
+      expect(h.logger.error).toHaveBeenCalled();
+      await h.later(1);
+      // A quarter of three seats is none: at least one still goes.
+      expect((await h.run()).summary).toMatchObject({ removed: 1 });
+      expect(await h.members()).toEqual([who(1), who(4)]);
+      await h.later(1);
+      expect((await h.run()).summary).toMatchObject({ removed: 1 });
+      expect(await h.members()).toEqual([who(4)]);
+    });
+
+    it('keeps under the ceiling of each environment', async () => {
+      const h = await setup({ secondEnv: true, maxReclaimShare: 0.34 });
+      for (const n of [1, 2]) await h.seat(n, 90, warned());
+      await h.seat(3, 2);
+      await h.seat(4, 90, { ...warned(), groupId: OTHER_ID });
+      for (const n of [5, 6, 7, 8, 9]) {
+        await h.seat(n, 2, { groupId: OTHER_ID });
+      }
+      // Env A: 3 seats, 1 may go. Env B: 6 seats, 2. In all: 9 seats, 3.
+      expect((await h.run()).summary).toMatchObject({
+        removed: 2,
+        deferred: 1,
+      });
+    });
+
+    it('keeps under the ceiling of all seats', async () => {
+      const h = await setup({ secondEnv: true, maxReclaimShare: 0.34 });
+      await h.seat(1, 90, warned());
+      await h.seat(2, 90, { ...warned(), groupId: OTHER_ID });
+      // Each environment may remove one, and so may both together.
+      expect((await h.run()).summary).toMatchObject({
+        removed: 1,
+        deferred: 1,
+      });
     });
 
     it.each([{ shadowMode: true }, { writesRefused: true }])(
@@ -322,7 +459,7 @@ describe.each(databases.eachSupportedId())(
       async o => {
         const h = await setup(o);
         await h.seat(1, 35);
-        await h.seat(2, 90, { warn2SentAt: ago(30), status: 'idle_warned' });
+        await h.seat(2, 90, warned());
         expect((await h.run()).summary).toMatchObject({
           wouldWarn: 1,
           wouldRemove: 1,
@@ -336,7 +473,7 @@ describe.each(databases.eachSupportedId())(
 
     it('does not file a removal twice while its write is waiting', async () => {
       const h = await setup();
-      await h.seat(1, 90, { warn2SentAt: ago(30), status: 'idle_warned' });
+      await h.seat(1, 90, warned());
       await h.store.insertRequest({
         requestType: 'revoke',
         requesterEmail: 'system:looker-activity',
@@ -367,6 +504,255 @@ describe.each(databases.eachSupportedId())(
       expect(
         removalDate({ provisionedAt: ago(200) }, POLICY, 'warn1', NOW),
       ).toBe('2026-06-16');
+    });
+
+    it('keeps the access of who used Looker after the last read', async () => {
+      const h = await setup();
+      await h.seat(1, 90, warned());
+      h.looker[who(1)] = { login: ago(0) };
+      expect((await h.run()).summary).toMatchObject({
+        removed: 0,
+        warningsCancelled: 1,
+      });
+      expect(await h.members()).toEqual([who(1)]);
+    });
+
+    it('counts a query as a use too, and tells how long one takes to be seen', async () => {
+      const h = await setup();
+      await h.seat(1, 90, warned());
+      h.looker[who(1)] = { login: ago(90), query: ago(1) };
+      expect((await h.run()).summary).toMatchObject({ removed: 0 });
+      await h.seat(2, 35);
+      await h.run();
+      expect(h.send.mock.calls[0][0].text).toContain(
+        'Looker can take up to 12 hours to report it: do it at least one day before.',
+      );
+    });
+
+    it.each(['down', 'unnamed'] as const)(
+      'removes nobody when Looker cannot be read right before (%s)',
+      async how => {
+        const h = await setup();
+        await h.seat(1, 90, warned());
+        await h.seat(2, 2);
+        if (how === 'down') h.hooks.down = true;
+        else delete h.looker[who(1)];
+        expect((await h.run()).summary).toMatchObject({
+          unreadBeforeRemoval: 1,
+          removed: 0,
+        });
+        expect(await h.members()).toContain(who(1));
+      },
+    );
+
+    it('never removes before the date it told, whatever the settings become', async () => {
+      const h = await setup();
+      await h.seat(1, 50);
+      await h.run();
+      expect(h.mails()[0]).toContain('on or after 2026-06-16');
+      const shorter = {
+        policy: {
+          graceDays: 0,
+          warn1Days: 1,
+          warn2Days: 2,
+          reclaimDays: 3,
+        },
+      };
+      await h.later(14);
+      expect((await h.run(shorter)).summary).toMatchObject({ removed: 0 });
+      await h.later(1);
+      expect((await h.run(shorter)).summary).toMatchObject({ removed: 1 });
+    });
+
+    it('waits for the date told, when everything else has run', async () => {
+      const h = await setup();
+      const w = warned();
+      await h.seat(1, 90, {
+        ...w,
+        warning: { ...w.warning, removalNotBefore: dayOf(1) },
+      });
+      expect((await h.run()).summary).toMatchObject({ removed: 0 });
+      await h.later(1);
+      expect((await h.run()).summary).toMatchObject({ removed: 1 });
+    });
+
+    it('applies a longer delay set since the warning', async () => {
+      const h = await setup();
+      await h.seat(1, 90, warned());
+      const longer = { policy: { ...POLICY, reclaimDays: 89, warn2Days: 45 } };
+      expect((await h.run(longer)).summary).toMatchObject({ removed: 0 });
+    });
+
+    it('keeps the date of the first warning when the second would give an earlier one', async () => {
+      const h = await setup();
+      await h.seat(1, 35);
+      await h.run();
+      await h.later(10);
+      await h.run({ policy: { ...POLICY, reclaimDays: 46 } });
+      expect(h.mails()[1]).toContain('on or after 2026-06-26');
+      expect((await h.store.listSeats({}))[0].warning).toMatchObject({
+        removalNotBefore: '2026-06-26',
+      });
+    });
+
+    it.each([
+      ['an earlier idleness', { idleSince: ago(150) }],
+      ['a date long gone', { removalNotBefore: dayOf(-15) }],
+    ])('warns again after a warning about %s', async (_, told) => {
+      const h = await setup();
+      const w = warned();
+      await h.seat(1, 90, { ...w, warning: { ...w.warning, ...told } });
+      expect((await h.run()).summary).toMatchObject({
+        removed: 0,
+        warningsCancelled: 1,
+        warned2: 1,
+      });
+    });
+
+    it('does not remove on a warning of which nothing was kept', async () => {
+      const h = await setup();
+      await h.seat(1, 90, { warn2SentAt: ago(30), status: 'idle_warned' });
+      expect((await h.run()).summary).toMatchObject({ removed: 0, warned2: 1 });
+    });
+
+    const giveUp = async (h: Awaited<ReturnType<typeof setup>>, n: number) => {
+      await h.service.createRequest(who(n), {
+        requestType: 'revoke',
+        groupId: ID,
+        justification: 'Done',
+      });
+    };
+
+    it('does not bring back a seat given up while the warning was sent', async () => {
+      const h = await setup();
+      await h.seat(1, 50);
+      h.send.mockImplementationOnce(async () => {
+        await giveUp(h, 1);
+        return { status: 'sent', provider: 'test' };
+      });
+      expect((await h.run()).summary).toMatchObject({
+        warned2: 0,
+        changedMeanwhile: 1,
+      });
+      expect(await h.store.listSeats({})).toEqual([]);
+    });
+
+    it('does not warn nor file anything for a seat given up during the run', async () => {
+      const h = await setup();
+      await h.seat(1, 90, warned());
+      h.hooks.listUsers = () => giveUp(h, 1);
+      expect((await h.run()).summary).toMatchObject({
+        removed: 0,
+        changedMeanwhile: 1,
+      });
+      expect(await h.store.listRequests({})).toHaveLength(1);
+    });
+
+    it('whatever happens during a run, no seat given up comes back', async () => {
+      let seed = 1;
+      const random = (n: number) => {
+        seed = (seed * 48271) % 2147483647;
+        return seed % n;
+      };
+      for (let round = 0; round < 8; round++) {
+        const h = await setup();
+        const idle = [35, 50, 90, 90, 2];
+        for (const [i, days] of idle.entries()) {
+          await h.seat(i + 1, days, days === 90 ? warned() : {});
+        }
+        const gone = new Set<number>();
+        const meanwhile = async () => {
+          const n = random(idle.length) + 1;
+          if (gone.has(n) || random(2)) return;
+          gone.add(n);
+          await giveUp(h, n);
+        };
+        h.send.mockImplementation(async () => {
+          await meanwhile();
+          return { status: 'sent', provider: 'test' };
+        });
+        h.hooks.listUsers = meanwhile;
+        await h.run();
+        const held = (await h.store.listSeats({})).map(s => s.userEmail);
+        for (const n of gone) expect(held).not.toContain(who(n));
+        expect(await h.members()).toEqual([...held].sort());
+      }
+    });
+
+    it('leaves the seats of a group no longer managed, and departed ones, to others', async () => {
+      const h = await setup();
+      await h.seat(1, 90, { ...warned(), status: 'departed' });
+      expect((await h.run()).summary).toMatchObject({ removed: 0, warned2: 0 });
+      await h.seat(2, 90, warned());
+      await h.store.syncManagedGroups([]);
+      expect((await h.run()).summary).toMatchObject({ seats: 0, removed: 0 });
+    });
+
+    it('stops at its time, and says so', async () => {
+      const h = await setup();
+      await h.seat(1, 90, warned());
+      await h.seat(2, 50);
+      expect((await h.run({}, Date.now() - 1)).summary).toMatchObject({
+        cut: true,
+        removed: 0,
+        warned2: 0,
+      });
+    });
+
+    it('sends nothing for an environment in shadow mode', async () => {
+      const h = await setup({ envShadow: true });
+      await h.seat(1, 90, warned());
+      await h.seat(2, 50);
+      expect((await h.run()).summary).toMatchObject({
+        wouldRemove: 1,
+        wouldWarn: 1,
+      });
+      expect(h.send).not.toHaveBeenCalled();
+    });
+
+    it('tells the manager of the final warning only, and never twice the same person', async () => {
+      const h = await setup();
+      await h.seat(1, 35);
+      await h.run();
+      expect(h.mails()).toHaveLength(1);
+      await h.groups.addMember(GROUP, MANAGER);
+      h.looker[MANAGER] = { login: ago(50) };
+      await h.store.insertMembership({
+        userEmail: MANAGER,
+        groupId: ID,
+        source: 'portal',
+        provisionedAt: ago(200),
+        lastLoginAt: ago(50),
+        activityReadAt: ago(0),
+        status: 'active',
+      });
+      h.send.mockClear();
+      await h.run();
+      expect(h.mails()).toHaveLength(1);
+    });
+
+    it('records each warning in the audit', async () => {
+      const h = await setup();
+      await h.seat(1, 50);
+      await h.run();
+      const { items } = await h.audit.list({
+        action: 'looker.inactivity.warning',
+      });
+      expect(items).toHaveLength(1);
+      expect(items[0]).toMatchObject({
+        actor: 'system:looker-activity',
+        target: who(1),
+        details: { removalNotBefore: '2026-06-16', warning: 'warn2' },
+      });
+    });
+
+    it('says which exception names nobody, without the address', async () => {
+      const h = await setup({ exceptions: [who(1), 'nobody@example.com'] });
+      await h.seat(1, 90, warned());
+      expect((await h.run()).summary).toMatchObject({
+        unmatchedExceptions: ['inactivity.exceptions[1]'],
+      });
+      expect(JSON.stringify(h.logger.warn.mock.calls)).not.toContain('@');
     });
   },
 );

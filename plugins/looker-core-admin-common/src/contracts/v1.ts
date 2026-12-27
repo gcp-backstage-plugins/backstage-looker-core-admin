@@ -232,6 +232,10 @@ export const seatSchema = z.looseObject({
   activityLabel: z.string().optional(),
   activityReadAt: z.string().nullish(),
   lastQueryOlderThanHistory: z.boolean().optional(),
+  /** When the holder of an inactive seat was last warned (#21). */
+  warnedAt: z.string().optional(),
+  /** The first day the seat may be removed, as told to its holder. */
+  removalNotBefore: z.string().optional(),
 });
 
 /** `GET /v1/health` (public). @public */
