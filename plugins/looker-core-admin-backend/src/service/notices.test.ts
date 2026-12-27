@@ -337,6 +337,49 @@ describe.each(databases.eachSupportedId())(
       expect(h.send).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps nothing of a shadow or switched-off change to send later', async () => {
+      for (const options of [
+        { shadowMode: true },
+        { envShadow: true },
+        { events: { requestReceived: false } },
+      ]) {
+        const h = await setup(options);
+        await h.service.createRequest(who(1), ask(who(1)));
+        expect(await knex(LOOKER_TABLES.outbox)).toHaveLength(0);
+      }
+    });
+
+    it('queues nothing about a removal, even one still to be written', async () => {
+      const h = await setup();
+      const r = await h.service.createRequest(who(1), ask(who(1)));
+      await knex(LOOKER_TABLES.outbox).del();
+      await h.write(h.store, 'create', {
+        ...r,
+        requestType: 'revoke',
+        status: 'approved',
+      });
+      await h.write(h.store, 'fail', { ...r, requestType: 'revoke' });
+      expect(await knex(LOOKER_TABLES.outbox)).toHaveLength(0);
+    });
+
+    it('does not announce an approval of a request closed before it left', async () => {
+      const h = await setup();
+      const a = await h.service.createRequest(who(1), ask(who(1)));
+      await h.service.approve(a.id, approver, {}, eligible);
+      await knex(LOOKER_TABLES.requests)
+        .where({ id: a.id })
+        .update({ status: 'rejected' });
+      await h.pass();
+      expect(h.send).not.toHaveBeenCalled();
+    });
+
+    it('queues one message per event, request and person', async () => {
+      const h = await setup();
+      const r = await h.service.createRequest(who(1), ask(who(1)));
+      await h.write(h.store, 'create', r);
+      expect(await knex(LOOKER_TABLES.outbox)).toHaveLength(1);
+    });
+
     it('queues nothing for a change that is not committed', async () => {
       const h = await setup();
       await expect(

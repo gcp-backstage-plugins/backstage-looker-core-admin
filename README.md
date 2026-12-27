@@ -26,8 +26,8 @@
 > [!IMPORTANT]
 > Pre-alpha: the backend REST API works, and a scheduled job reads the groups, Looker and the directory. **Not built
 > yet**: no inactivity reclamation ([#21](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/21)),
-> no notification is sent ([#17](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/17)), and
-> there is no page or Scaffolder action. See [Progress](#progress).
+> there is no page or Scaffolder action. Access requests are told by e-mail through gcp-core
+> ([playbook](HOW_TO_INTEGRATE.md#e-mails)). See [Progress](#progress).
 
 **TL;DR**: Looker (Google Cloud core) seats are expensive and handed out through tickets; nobody knows who holds
 which tier, idle seats stay paid for, and direct grants bypass governance. This plugin turns access into a
