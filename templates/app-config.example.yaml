@@ -100,6 +100,8 @@ lookerCoreAdmin:
   #     waitlistPlace: true
   #     requestWithdrawn: true
   #     accessFailed: true
+  #     accessInPlace: true
+  #     seatRemoved: true
 
   providers:
     cloudIdentity:

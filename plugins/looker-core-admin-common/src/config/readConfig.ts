@@ -56,7 +56,9 @@ export type NotificationEvent =
   | 'requestRejected'
   | 'waitlistPlace'
   | 'requestWithdrawn'
-  | 'accessFailed';
+  | 'accessFailed'
+  | 'accessInPlace'
+  | 'seatRemoved';
 
 /** @public */
 export const NOTIFICATION_EVENTS: readonly NotificationEvent[] = [
@@ -66,6 +68,8 @@ export const NOTIFICATION_EVENTS: readonly NotificationEvent[] = [
   'waitlistPlace',
   'requestWithdrawn',
   'accessFailed',
+  'accessInPlace',
+  'seatRemoved',
 ];
 
 /** @public */
@@ -306,6 +310,8 @@ const schema = z.strictObject({
           waitlistPlace: flag.optional(),
           requestWithdrawn: flag.optional(),
           accessFailed: flag.optional(),
+          accessInPlace: flag.optional(),
+          seatRemoved: flag.optional(),
         })
         .optional(),
     })

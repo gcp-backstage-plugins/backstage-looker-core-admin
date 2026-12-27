@@ -183,18 +183,28 @@ DELETE FROM looker_knex_migrations WHERE name = '20261226000000_sync_reads';
 | `waitlistPlace` | a request leaves the waiting list | the requester and the account asked for |
 | `requestWithdrawn` | its requester withdraws it (needs the withdraw action, not on the page yet) | the requester and the account asked for |
 | `accessFailed` | Google refuses the change for good | the requester and the account asked for |
+| `accessInPlace` | the access is there, for somebody last told "no access yet" | whoever was told so |
+| `seatRemoved` | a seat is removed by somebody else, a replacement included | the person removed |
 
-Every event is on by default. Removals send nothing. A holder of `looker.request.approve` through your permission
+Every event is on by default. A removal of one's own seat, the take-back of an access never given and the offboarding of
+a departed account send nothing. A holder of `looker.request.approve` through your permission
 policy who is in neither list above gets no e-mail: the plugin has no address list of them.
 
 The words say what is true when the e-mail leaves: approved is not access while the group is not changed or a seat is
-awaited. A request decided before its "waits for your decision" e-mail leaves sends none. The reason an approver or
+awaited, and an e-mail that leaves late says nothing of an access removed since (or none at all). A request decided
+before its "waits for your decision" e-mail leaves sends none.
+
+**Who could not be told.** When a pass finds a message it cannot deliver (no address to reach, nobody to ask, seven days
+of failures), it logs it without an address and records a failed run `looker-notifications` at
+`GET /api/looker-core-admin/v1/admin/jobs` (`looker.admin.read`), with the counts and, in
+`requestsWithNoApproverTold`, the requests that wait and of which no approver was told. **Stop and ask** to fix the
+approver addresses, or decide those requests. The reason an approver or
 administrator types is in the e-mail; the requester's justification and the plugin's codes are not.
 
 E-mails go through gcp-core's provider: configure `gcpCore.notifications` (`smtp`, `backstage-notifications`, `log`);
 the link is `app.baseUrl` when it is HTTPS. **In shadow mode nothing is sent** (the plugin's `shadowMode`, per
 environment, or gcp-core's), and nothing is kept to be sent later. A message is queued with the change it tells, sent
-within a minute, tried again for seven days, and deleted after 30 days. An instance that stops between the mail server
+within a minute, tried again for seven days, and deleted after 30 days (kept while its request is open). An instance that stops between the mail server
 and the database can send one twice.
 
 **To go back** to a version without the e-mails: it does not start on a database that holds their migration. Stop every

@@ -53,11 +53,13 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   who was there before the plugin would become reclaimable.
 - `looker.sync.read-age` (#20, proposed 2026-12-26): a seat's figures not read for more than 2 days
   (`sync.maxReadAgeDays`) are said old, with the date of the last good read, and are not counted as current.
-- `looker.notifications` (#17, proposed 2026-12-27): e-mails on six events, all on by default, none in shadow mode.
+- `looker.notifications` (#17, proposed 2026-12-27): e-mails on eight events, all on by default, none in shadow mode.
   A request waiting for a decision goes to the default approvers and, where the tier allows it, the group manager, not
   to holders of the permission alone (no address list) nor to the requester; the others go to the requester and the
-  account asked for. A rule's approval and a replacement count as approved; removals, their failures included, send
-  nothing; no justification and no system code in an e-mail; a message and its address are deleted after 30 days.
+  account asked for. A rule's approval and a replacement count as approved; a seat removed by somebody else is told to
+  the person, one's own removal, a take-back, the offboarding of a departed account and a failed removal to nobody;
+  whoever was told "no access yet" is told when it is there; no justification and no system code in an e-mail; a
+  message and its address are deleted after 30 days, once its request is closed.
 - `looker.cancel.scope` (#39, proposed 2026-12-25): `POST /v1/requests/{id}/cancel` closes approved grants and
   replacements only; an approved revoke answers `409 NOT_CANCELLABLE` and is retried until written, because its removal
   may already have landed. Open: how an administrator ends a removal that can never be written.

@@ -74,6 +74,7 @@ export interface AccessServiceOptions {
     verb: string,
     request: StoredRequest,
     reason?: string,
+    actor?: string,
   ) => Promise<void>;
 }
 
@@ -1349,7 +1350,7 @@ export class AccessService {
         ...details,
       },
     });
-    await this.o.notify?.(tx, verb, r, reason);
+    await this.o.notify?.(tx, verb, r, reason, actor);
   }
 
   private async reload(id: string): Promise<StoredRequest> {

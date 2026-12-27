@@ -181,6 +181,10 @@ export interface Config {
         requestWithdrawn?: boolean;
         /** @visibility backend */
         accessFailed?: boolean;
+        /** @visibility backend */
+        accessInPlace?: boolean;
+        /** @visibility backend */
+        seatRemoved?: boolean;
       };
     };
 

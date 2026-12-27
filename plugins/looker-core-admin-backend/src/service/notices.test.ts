@@ -10,7 +10,7 @@ import { LookerStore } from '../database/LookerStore';
 import { LOOKER_TABLES, migrateLatest } from '../database/migrations';
 import { AccessService } from './AccessService';
 import { createMembershipWriter } from './membershipWriter';
-import { createNoticeWriter, sendNotices } from './notices';
+import { createNoticeWriter, renderNotice, sendNotices } from './notices';
 
 jest.setTimeout(60_000);
 const databases = TestDatabases.create({ ids: ['POSTGRES_16'] });
@@ -34,15 +34,19 @@ describe.each(databases.eachSupportedId())(
         shadowMode?: boolean;
         envShadow?: boolean;
         events?: Record<string, boolean>;
+        keep?: boolean;
       } = {},
     ) {
-      for (const t of [
-        LOOKER_TABLES.outbox,
-        LOOKER_TABLES.memberships,
-        LOOKER_TABLES.requests,
-        LOOKER_TABLES.groups,
-        LOOKER_TABLES.audit,
-      ]) {
+      for (const t of o.keep
+        ? []
+        : [
+            LOOKER_TABLES.outbox,
+            LOOKER_TABLES.jobRuns,
+            LOOKER_TABLES.memberships,
+            LOOKER_TABLES.requests,
+            LOOKER_TABLES.groups,
+            LOOKER_TABLES.audit,
+          ]) {
         await knex(t).del();
       }
       const r = readLookerCoreAdminConfig(
@@ -193,6 +197,7 @@ describe.each(databases.eachSupportedId())(
       await knex(LOOKER_TABLES.requests)
         .where({ id: a.id })
         .update({ status: 'approved' });
+      await knex(LOOKER_TABLES.memberships).del();
       await h.pass();
       expect(mail(h, 'requestApproved').text).toContain('No access yet');
     });
@@ -214,6 +219,7 @@ describe.each(databases.eachSupportedId())(
       const waiting = h.send.mock.calls.find(([m]) => m.to[0] === who(2))![0];
       expect(waiting.subject).toContain('waiting for a seat');
       expect(waiting.text).toContain('No access yet');
+      expect(waiting.text).toContain('No seat is free');
     });
 
     it('tells the place obtained in the waiting list, and no removal', async () => {
@@ -251,7 +257,13 @@ describe.each(databases.eachSupportedId())(
     it('mails no reason written by the system, and says the plugin closed it', async () => {
       const h = await setup();
       const r = await h.service.createRequest(who(1), ask(who(1)));
-      await h.write(h.store, 'reject', r, 'TARGET_INACTIVE');
+      await h.write(
+        h.store,
+        'reject',
+        r,
+        'TARGET_INACTIVE',
+        'system:revalidation',
+      );
       await h.pass();
       expect(JSON.stringify(h.send.mock.calls)).not.toContain(
         'TARGET_INACTIVE',
@@ -280,7 +292,7 @@ describe.each(databases.eachSupportedId())(
       const h = await setup();
       await h.service.createRequest(who(1), ask(who(1), VIEW));
       await h.pass();
-      expect(await knex(LOOKER_TABLES.outbox)).toHaveLength(1);
+      expect(await knex(LOOKER_TABLES.outbox)).toHaveLength(2);
       h.advance(31 * 86_400_000);
       await h.pass();
       expect(await knex(LOOKER_TABLES.outbox)).toHaveLength(0);
@@ -378,6 +390,216 @@ describe.each(databases.eachSupportedId())(
       const r = await h.service.createRequest(who(1), ask(who(1)));
       await h.write(h.store, 'create', r);
       expect(await knex(LOOKER_TABLES.outbox)).toHaveLength(1);
+    });
+
+    it('shows a reason a person typed, whatever it looks like', async () => {
+      const h = await setup();
+      const b = await h.service.createRequest(who(1), ask(who(1)));
+      await h.service.reject(b.id, approver, 'BUDGET', eligible);
+      await h.pass();
+      const { text } = mail(h, 'requestRejected');
+      expect(text).toContain('Reason: BUDGET');
+      expect(text).not.toContain('The plugin closed it');
+    });
+
+    it('says nothing about a seat removed before the mail left', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1), VIEW));
+      await h.service.createRequest(who(1), {
+        requestType: 'revoke',
+        groupId: VIEW,
+        justification: 'Done',
+      });
+      await h.pass();
+      expect(h.sent()).not.toContain(`looker.requestApproved ${who(1)}`);
+    });
+
+    it('tells once that the access is in place to whoever was told it was not', async () => {
+      const h = await setup();
+      const a = await h.service.createRequest(who(1), ask(who(1)));
+      await h.service.approve(a.id, approver, {}, eligible);
+      // The mail left while the group was not changed yet.
+      await knex(LOOKER_TABLES.requests)
+        .where({ id: a.id })
+        .update({ status: 'approved' });
+      const [seat] = await knex(LOOKER_TABLES.memberships);
+      await knex(LOOKER_TABLES.memberships).del();
+      await knex(LOOKER_TABLES.outbox).where({ event: 'accessInPlace' }).del();
+      await h.pass();
+      await knex(LOOKER_TABLES.requests)
+        .where({ id: a.id })
+        .update({ status: 'provisioned' });
+      await knex(LOOKER_TABLES.memberships).insert(seat);
+      // What the retry that changes the group tells.
+      await h.write(h.store, 'provision', (await h.store.getRequest(a.id))!);
+      h.advance(6 * 60_000);
+      await h.pass();
+      await h.pass();
+      expect(h.sent()).toEqual([
+        `looker.requestApproved ${who(1)}`,
+        `looker.accessInPlace ${who(1)}`,
+      ]);
+      expect(mail(h, 'accessInPlace').text).toContain('The access is in place');
+    });
+
+    it('does not repeat it to whoever was already told it was in place', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1), VIEW));
+      await h.pass();
+      h.advance(6 * 60_000);
+      await h.pass();
+      expect(h.sent()).toEqual([`looker.requestApproved ${who(1)}`]);
+    });
+
+    it('tells somebody removed by another, and nobody who left by themselves', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1), VIEW));
+      await h.pass();
+      h.send.mockClear();
+      await h.service.createRequest(
+        approver,
+        {
+          requestType: 'revoke',
+          groupId: VIEW,
+          targetEmail: who(1),
+          justification: 'x',
+        },
+        { isAdmin: true },
+      );
+      await h.pass();
+      expect(h.sent()).toEqual([`looker.seatRemoved ${who(1)}`]);
+      expect(mail(h, 'seatRemoved').text).not.toContain(approver);
+    });
+
+    const jobs = async (h: Awaited<ReturnType<typeof setup>>) =>
+      (await h.store.listJobRuns()).filter(
+        j => j.job === 'looker-notifications',
+      );
+
+    it('records, without an address, a request nobody could be told about', async () => {
+      const h = await setup();
+      const a = await h.service.createRequest(who(1), ask(who(1)));
+      h.send.mockResolvedValue({
+        status: 'skipped',
+        provider: 'test',
+        reason: 'no-recipient',
+      });
+      await h.pass();
+      await h.pass();
+      const runs = await jobs(h);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({
+        outcome: 'failed',
+        summary: { unreached: 1, requestsWithNoApproverTold: [a.id] },
+      });
+      expect(JSON.stringify(runs)).not.toContain('@');
+      expect(JSON.stringify(h.logger.warn.mock.calls)).toContain(
+        'reached nobody',
+      );
+      expect(JSON.stringify(h.logger.warn.mock.calls)).not.toContain('@');
+    });
+
+    it('records a request for which there is nobody to ask', async () => {
+      const h = await setup();
+      const r = await h.service.createRequest(who(1), ask(who(1)));
+      await knex(LOOKER_TABLES.outbox).del();
+      // The only approver is the one asking.
+      await h.write(h.store, 'create', { ...r, requesterEmail: approver });
+      await h.pass();
+      expect(h.send).not.toHaveBeenCalled();
+      expect((await jobs(h))[0].summary).toMatchObject({
+        unreached: 1,
+        requestsWithNoApproverTold: [r.id],
+      });
+    });
+
+    it('records nothing when everybody was told', async () => {
+      const h = await setup();
+      await knex(LOOKER_TABLES.jobRuns).del();
+      await h.service.createRequest(who(1), ask(who(1)));
+      await h.pass();
+      expect(await jobs(h)).toEqual([]);
+    });
+
+    it('keeps the messages of a request still open past a month', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1)));
+      await h.pass();
+      h.advance(31 * 86_400_000);
+      await h.pass();
+      expect(await knex(LOOKER_TABLES.outbox)).toHaveLength(1);
+    });
+
+    it('tells a withdrawal, and nothing to the system', async () => {
+      const h = await setup();
+      const r = await h.service.createRequest(who(1), ask(who(1)));
+      await knex(LOOKER_TABLES.outbox).del();
+      await h.write(h.store, 'withdraw', {
+        ...r,
+        requesterEmail: 'system:someone',
+      });
+      await h.pass();
+      expect(h.sent()).toEqual([`looker.requestWithdrawn ${who(1)}`]);
+    });
+
+    it.each([
+      ['switched off', { events: { requestReceived: false } }],
+      ['in shadow mode', { shadowMode: true }],
+      ['of an environment now in shadow', { envShadow: true }],
+    ])('does not send what was queued and is now %s', async (_n, options) => {
+      const before = await setup();
+      await before.service.createRequest(who(1), ask(who(1)));
+      const after = await setup({ ...options, keep: true });
+      await after.pass();
+      expect(after.send).not.toHaveBeenCalled();
+    });
+
+    const EVENTS = [
+      'requestReceived',
+      'requestApproved',
+      'waitlistPlace',
+      'accessInPlace',
+      'requestRejected',
+      'requestWithdrawn',
+      'accessFailed',
+      'seatRemoved',
+    ] as const;
+    const LATER = {
+      'still waiting': { status: 'pending_approval', seated: false },
+      'waiting for a seat': { status: 'queued', seated: false },
+      'not written yet': { status: 'approved', seated: false },
+      'in place': { status: 'provisioned', seated: true },
+      'removed or replaced since': { status: 'provisioned', seated: false },
+      'being removed': { status: 'provisioned', seated: true, leaving: true },
+      rejected: { status: 'rejected', seated: false },
+      'rejected, then given again': { status: 'rejected', seated: true },
+      withdrawn: { status: 'withdrawn', seated: false },
+      failed: { status: 'failed', seated: false },
+    } as const;
+    /** What is said: `in` the access is there, `not` not yet, `said` something else, `-` nothing. */
+    const TABLE: Record<(typeof EVENTS)[number], string> = {
+      requestReceived: 'said - - - - - - - - -',
+      requestApproved: '- not not in - - - - - -',
+      waitlistPlace: '- - not in - - - - - -',
+      accessInPlace: '- - - in - - - - - -',
+      requestRejected: 'said said said said said said said said said said',
+      requestWithdrawn: 'said said said said said said said said said said',
+      accessFailed: 'said said said said said said said said said said',
+      seatRemoved: 'said said said - said - said - said said',
+    };
+
+    it.each(EVENTS)('says nothing false in a late %s', event => {
+      const said = Object.values(LATER).map(facts => {
+        const words = renderNotice(
+          event,
+          { about: 'x', requester: who(1), target: who(2) },
+          { leaving: false, ...facts },
+        );
+        if (!words) return '-';
+        if (words.text.includes('The access is in place')) return 'in';
+        return words.text.includes('No access yet') ? 'not' : 'said';
+      });
+      expect(said.join(' ')).toBe(TABLE[event]);
     });
 
     it('queues nothing for a change that is not committed', async () => {

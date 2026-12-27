@@ -25,9 +25,13 @@ const FIRST_RETRY_MS = 5 * 60_000;
 const LONGEST_RETRY_MS = 24 * 60 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const LONGEST_VALUE = 500;
+/** The recipient of a request that nobody can be asked to decide. */
+const NOBODY = '';
 
-/** A reason written as a code is the system's: it may say something of an account, so it is not mailed. */
-const SYSTEM_REASON = /^[A-Z]+(_[A-Z]+)*$/;
+/** The job of the runs that say who could not be told, read at `GET /v1/admin/jobs`. */
+export const NOTICE_JOB = 'looker-notifications';
+/** Removals by this actor are of accounts the directory reports as departed: nobody to tell. */
+const OFFBOARDING = 'system:looker-sync';
 
 /** One line of plain text: nothing typed by a person starts a new line of the message. */
 const oneLine = (value: string) =>
@@ -42,9 +46,19 @@ function eventOf(
   verb: string,
   r: StoredRequest,
 ): NotificationEvent | undefined {
-  // Removals are not requests somebody waits for.
-  if (r.requestType === 'revoke') return undefined;
+  // A removal is told to the person removed by somebody else (a replacement included), once it is made; taking
+  // back an add that never gave access is not a removal.
+  if (r.requestType === 'revoke') {
+    return verb === 'revoke' &&
+      !r.undoes &&
+      r.requesterEmail !== r.targetEmail &&
+      r.requesterEmail !== OFFBOARDING
+      ? 'seatRemoved'
+      : undefined;
+  }
   switch (verb) {
+    case 'provision':
+      return 'accessInPlace';
     case 'create':
       return r.status === 'pending_approval'
         ? 'requestReceived'
@@ -79,6 +93,7 @@ export function createNoticeWriter(
     verb: string,
     r: StoredRequest,
     reason?: string,
+    actor?: string,
   ): Promise<void> => {
     const event = eventOf(verb, r);
     if (!event || !config.notifications[event]) return;
@@ -86,7 +101,10 @@ export function createNoticeWriter(
     if (shadowed(config, group?.env)) return;
     const env = config.environments.find(e => e.id === group?.env);
     const tier = group ? config.tiers[group.roleTier] : undefined;
-    let recipients = [r.requesterEmail, r.targetEmail];
+    let recipients =
+      event === 'seatRemoved'
+        ? [r.targetEmail]
+        : [r.requesterEmail, r.targetEmail];
     if (event === 'requestReceived') {
       // Who may decide it. An administrator may too, but the plugin holds no address list of them.
       recipients =
@@ -99,6 +117,8 @@ export function createNoticeWriter(
               targetEmail: r.targetEmail,
             })
           : [];
+      // Nobody to ask: queued all the same, so that the pass says it.
+      if (!recipients.length) recipients = [NOBODY];
     }
     const vars: NoticeVars = {
       env: group?.env,
@@ -112,8 +132,9 @@ export function createNoticeWriter(
       requester: r.requesterEmail,
       target: r.targetEmail,
     };
+    // Told apart by who wrote it, never by what it looks like: the plugin's codes are not mailed.
     if (event === 'requestRejected' && reason) {
-      if (SYSTEM_REASON.test(reason)) vars.closedByPlugin = true;
+      if (actor?.startsWith('system:')) vars.closedByPlugin = true;
       else vars.reason = oneLine(reason);
     }
     for (const recipient of new Set(recipients)) {
@@ -141,6 +162,17 @@ interface NoticeVars extends Record<string, unknown> {
 export interface NoticeText {
   subject: string;
   text: string;
+  /** Told that the access is not there yet: whoever reads it is told again when it is. */
+  notYet?: boolean;
+}
+
+/** What is true of the request and of the seat when the message leaves. */
+export interface NoticeFacts {
+  status: StoredRequest['status'] | string;
+  /** The account asked for holds a seat in the group. */
+  seated: boolean;
+  /** A removal of that account from the group is still to be written. */
+  leaving: boolean;
 }
 
 const NOT_YET =
@@ -148,19 +180,31 @@ const NOT_YET =
 const IN_PLACE = 'The access is in place.';
 
 /**
- * The words of one message about a request that is now `status`; undefined when there is nothing true left to say
- * (a later message tells what became of it).
+ * The words of one message, from what is true now; undefined when there is nothing true left to say (a later message
+ * tells what became of it).
  */
 export function renderNotice(
   event: NotificationEvent,
   vars: NoticeVars,
-  status: StoredRequest['status'] | string,
+  { status, seated, leaving }: NoticeFacts,
 ): NoticeText | undefined {
-  const asked = `Access asked: ${vars.about}.`;
   const say = (subject: string, ...lines: Array<string | undefined>) => ({
     subject,
-    text: `${[asked, ...lines.filter(Boolean)].join('\n')}\n`,
+    text: `${[`Access asked: ${vars.about}.`, ...lines.filter(Boolean)].join(
+      '\n',
+    )}\n`,
   });
+  const inPlace = status === 'provisioned' && seated && !leaving;
+  /** An approved request: what its holder can be told of the access. */
+  const given = (subject: string, ...lines: string[]) => {
+    if (leaving) return undefined;
+    if (status === 'approved' && !seated) {
+      return { ...say(subject, ...lines, NOT_YET), notYet: true };
+    }
+    return inPlace || (status === 'approved' && seated)
+      ? say(subject, ...lines, IN_PLACE)
+      : undefined;
+  };
   switch (event) {
     case 'requestReceived':
       if (status !== 'pending_approval') return undefined;
@@ -173,27 +217,26 @@ export function renderNotice(
       );
     case 'requestApproved':
       if (status === 'queued') {
-        return say(
-          'Looker access request approved: waiting for a seat',
-          'The group is full: the request is in the waiting list. No access yet.',
-        );
+        return {
+          ...say(
+            'Looker access request approved: waiting for a seat',
+            'No seat is free: the request is in the waiting list. No access yet.',
+          ),
+          notYet: true,
+        };
       }
-      if (status !== 'approved' && status !== 'provisioned') return undefined;
-      return say(
-        'Looker access request approved',
-        status === 'approved' ? NOT_YET : IN_PLACE,
-      );
+      return given('Looker access request approved');
     case 'waitlistPlace':
-      if (status !== 'approved' && status !== 'provisioned') return undefined;
-      return say(
+      return given(
         'A Looker seat is free for a waiting request',
         'A seat became free and the request left the waiting list.',
-        status === 'approved' ? NOT_YET : IN_PLACE,
       );
+    case 'accessInPlace':
+      return inPlace ? say('Looker access in place', IN_PLACE) : undefined;
     case 'requestRejected':
       return say(
         'Looker access request closed',
-        'The request was closed: the access asked is not given.',
+        'This request was closed: it gives no access.',
         vars.closedByPlugin
           ? 'The plugin closed it: it could no longer be carried out. Ask your Looker administrator.'
           : undefined,
@@ -202,13 +245,20 @@ export function renderNotice(
     case 'requestWithdrawn':
       return say(
         'Looker access request withdrawn',
-        'The request was withdrawn: no access is given for it.',
+        'This request was withdrawn: it gives no access.',
       );
     case 'accessFailed':
       return say(
         'Looker access could not be given',
-        'Google refused the change for good, so the access was not given. Ask your Looker administrator.',
+        'Google refused the change for good, so this request gave no access. Ask your Looker administrator.',
       );
+    case 'seatRemoved':
+      return seated
+        ? undefined
+        : say(
+            'Looker access removed',
+            'Your seat in this group was removed. Ask your group manager or Looker administrator why.',
+          );
     default:
       return undefined;
   }
@@ -224,12 +274,15 @@ export interface SendNoticesOptions {
   now?: () => Date;
 }
 
+type Outcome = 'sent' | 'sent_not_yet' | 'skipped' | 'unreached' | 'abandoned';
+
 /** One pass over what is due. Never throws for a delivery. */
 export async function sendNotices(o: SendNoticesOptions): Promise<void> {
   const clock = o.now ?? (() => new Date());
   await o.store.purgeNotices(
     new Date(clock().getTime() - NOTICE_KEEP_DAYS * DAY_MS).toISOString(),
   );
+  const count = { sent: 0, unreached: 0, abandoned: 0 };
   for (const notice of await o.store.dueNotices(clock().toISOString())) {
     const now = clock();
     const delay = Math.min(
@@ -243,10 +296,21 @@ export async function sendNotices(o: SendNoticesOptions): Promise<void> {
     );
     if (!taken) continue;
     const outcome = await deliver(o, notice, now);
-    if (outcome) {
-      await o.store.finishNotice(notice.id, outcome, clock().toISOString());
-    }
+    if (!outcome) continue;
+    await o.store.finishNotice(notice.id, outcome, clock().toISOString());
+    if (outcome === 'unreached') count.unreached++;
+    if (outcome === 'abandoned') count.abandoned++;
+    if (outcome === 'sent' || outcome === 'sent_not_yet') count.sent++;
   }
+  // A run is recorded only when somebody could not be told: administrators read it.
+  const missed = count.unreached + count.abandoned;
+  if (!missed) return;
+  const run = await o.store.startJobRun(NOTICE_JOB, 'schedule');
+  await o.store.finishJobRun(run, 'failed', {
+    ...count,
+    requestsWithNoApproverTold: await o.store.requestsWaitingUnheard(),
+    error: `${missed} e-mail(s) reached nobody`,
+  });
 }
 
 /** The final outcome of a message, or `undefined` to try it again later. */
@@ -254,36 +318,62 @@ async function deliver(
   o: SendNoticesOptions,
   notice: StoredNotice,
   now: Date,
-): Promise<'sent' | 'skipped' | 'abandoned' | undefined> {
+): Promise<Outcome | undefined> {
   const event = notice.event as NotificationEvent;
   const vars = notice.vars as NoticeVars;
   // Switched off since it was queued, or nothing is really done (shadow mode).
   if (!o.config.notifications[event] || shadowed(o.config, vars.env)) {
     return 'skipped';
   }
+  const about = `Notification ${event} of request ${notice.requestId}`;
+  const unreached = () => {
+    o.logger.warn(`${about} reached nobody: no address could be reached`);
+    return 'unreached' as const;
+  };
+  if (notice.recipient === NOBODY) return unreached();
   const expired =
     now.getTime() - Date.parse(notice.createdAt) > NOTICE_DAYS * DAY_MS;
   let failure = 'not delivered';
   try {
     const request = await o.store.getRequest(notice.requestId);
-    const words = request && renderNotice(event, vars, request.status);
+    if (!request) return 'skipped';
+    if (event === 'accessInPlace') {
+      // Only to whoever was last told it was not there yet; an earlier message still to go says it itself.
+      const before = (await o.store.noticesOf(request.id)).filter(
+        n => n.recipient === notice.recipient && n.event !== event,
+      );
+      if (before.some(n => !n.outcome)) {
+        return expired ? 'skipped' : undefined;
+      }
+      if (before.at(-1)?.outcome !== 'sent_not_yet') return 'skipped';
+    }
+    const words = renderNotice(event, vars, {
+      status: request.status,
+      seated: !!(await o.store.getSeat(request.groupId, request.targetEmail)),
+      leaving: (
+        await o.store.listRequests({
+          statuses: ['approved'],
+          groupIds: [request.groupId],
+          targetEmail: request.targetEmail,
+        })
+      ).some(r => r.requestType === 'revoke'),
+    });
     if (!words) return 'skipped';
+    const { notYet, ...message } = words;
     const result = await o.provider.send({
       to: [notice.recipient],
-      ...words,
+      ...message,
       link: o.link,
       topic: `looker.${event}`,
     });
-    if (result.status === 'sent') return 'sent';
-    if (result.status === 'skipped') return 'skipped';
+    if (result.status === 'sent') return notYet ? 'sent_not_yet' : 'sent';
+    if (result.status === 'skipped') {
+      return result.reason === 'no-recipient' ? unreached() : 'skipped';
+    }
   } catch (e) {
     // The error's own words may quote an address: only its kind is logged.
     failure = e instanceof Error ? e.name : 'unknown error';
   }
-  o.logger.warn(
-    `Notification ${event} of request ${notice.requestId}: ${failure}${
-      expired ? '; given up' : ''
-    }`,
-  );
+  o.logger.warn(`${about}: ${failure}${expired ? '; given up' : ''}`);
   return expired ? 'abandoned' : undefined;
 }

@@ -647,9 +647,50 @@ export class LookerStore {
     return taken === 1;
   }
 
-  /** Forgets the messages queued before `before`, sent or not: they hold an address. */
+  /**
+   * Forgets the messages queued before `before`, sent or not: they hold an address. Those of a request still open are
+   * kept: they say who was told what.
+   */
   async purgeNotices(before: string): Promise<void> {
-    await this.db(T.outbox).where('created_at', '<', before).delete();
+    await this.db(T.outbox)
+      .where('created_at', '<', before)
+      .whereNotIn(
+        'request_id',
+        this.db(T.requests)
+          .whereIn('status', ['pending_approval', 'queued', 'approved'])
+          .select('id'),
+      )
+      .delete();
+  }
+
+  /** The messages of one request, oldest first. */
+  async noticesOf(
+    requestId: string,
+  ): Promise<Array<{ event: string; recipient: string; outcome?: string }>> {
+    const rows = await this.db(T.outbox)
+      .where('request_id', requestId)
+      .orderBy('id');
+    return rows.map(r => ({
+      event: r.event,
+      recipient: r.recipient,
+      outcome: opt(r.outcome),
+    }));
+  }
+
+  /** The requests that wait for a decision and of which no approver was told, nor is about to be. */
+  async requestsWaitingUnheard(): Promise<string[]> {
+    const asked = () =>
+      this.db(T.outbox).where('event', 'requestReceived').select('request_id');
+    const rows = await this.db(T.requests)
+      .where('status', 'pending_approval')
+      .whereIn('id', asked())
+      .whereNotIn(
+        'id',
+        asked().where(q => q.whereNull('done_at').orWhere('outcome', 'sent')),
+      )
+      .orderBy('created_at')
+      .select('id');
+    return rows.map(r => String(r.id));
   }
 
   async finishNotice(id: number, outcome: string, at: string): Promise<void> {

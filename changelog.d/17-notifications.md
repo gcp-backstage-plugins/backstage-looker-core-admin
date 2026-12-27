@@ -1,7 +1,8 @@
 ### Added
 
 - E-mails through gcp-core about access requests: a request waiting for a decision (to who may decide it), approved,
-  closed, place obtained in the waiting list, withdrawn, access failed; each event can be switched off
+  closed, place obtained in the waiting list, withdrawn, access failed, access in place, seat removed by somebody else;
+  a run at `/v1/admin/jobs` says who could not be told; each event can be switched off
   (`lookerCoreAdmin.notifications.events`) (#17).
 
 ### To do when you upgrade
