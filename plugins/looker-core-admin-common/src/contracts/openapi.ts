@@ -12,6 +12,8 @@ import {
   exportQuerySchema,
   groupsResponseSchema,
   healthResponseSchema,
+  jobRunSchema,
+  jobRunsResponseSchema,
   listGroupsQuerySchema,
   listRequestsQuerySchema,
   meResponseSchema,
@@ -204,6 +206,24 @@ const routes: Array<['get' | 'post', string, Operation]> = [
       permission: 'looker.admin.read',
       query: auditQuerySchema,
       response: auditResponseSchema,
+    },
+  ],
+  [
+    'get',
+    '/v1/admin/jobs',
+    {
+      summary: 'The latest job runs',
+      permission: 'looker.admin.read',
+      response: jobRunsResponseSchema,
+    },
+  ],
+  [
+    'get',
+    '/v1/admin/jobs/{id}',
+    {
+      summary: 'What one run did',
+      permission: 'looker.admin.read',
+      response: jobRunSchema,
     },
   ],
   [
