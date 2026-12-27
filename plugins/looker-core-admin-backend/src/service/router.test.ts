@@ -872,7 +872,17 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     ]);
     const filed = await call(app, '/v1/requests', grant(DEV));
     const gone = await call(app, `/v1/requests/${filed.body.id}/withdraw`, {});
-    expect([gone.status, gone.body.reason]).toEqual([200, 'WITHDRAWN']);
+    expect([gone.status, gone.body.status, gone.body.reason]).toEqual([
+      200,
+      'withdrawn',
+      null,
+    ]);
+    const listed = await request(app)
+      .get('/api/looker-core-admin/v1/me')
+      .set(as('user-001'));
+    expect(listed.body.requests.map((r: any) => r.status)).toEqual([
+      'withdrawn',
+    ]);
   });
 
   it('gives the screens their context: environments, tiers, permissions, never an address', async () => {

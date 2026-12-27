@@ -79,7 +79,8 @@ export type RequestStatus =
   | 'provisioned'
   | 'revoked'
   /** The Cloud Identity write was refused for good (operator decision of 2026-12-07); the seat is released. */
-  | 'failed';
+  | 'failed'
+  | 'withdrawn';
 
 /**
  * Lifecycle of a seat (spec §5.1 `memberships.status`).

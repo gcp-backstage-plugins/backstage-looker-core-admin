@@ -136,6 +136,9 @@
                           },
                           "requiresApproval": {
                             "type": "boolean"
+                          },
+                          "managerApproves": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -313,7 +316,8 @@
                                   "rejected",
                                   "provisioned",
                                   "revoked",
-                                  "failed"
+                                  "failed",
+                                  "withdrawn"
                                 ]
                               },
                               {
@@ -537,7 +541,8 @@
                 "rejected",
                 "provisioned",
                 "revoked",
-                "failed"
+                "failed",
+                "withdrawn"
               ]
             }
           },
@@ -606,7 +611,8 @@
                                   "rejected",
                                   "provisioned",
                                   "revoked",
-                                  "failed"
+                                  "failed",
+                                  "withdrawn"
                                 ]
                               },
                               {
@@ -769,7 +775,8 @@
                             "rejected",
                             "provisioned",
                             "revoked",
-                            "failed"
+                            "failed",
+                            "withdrawn"
                           ]
                         },
                         {
@@ -954,7 +961,8 @@
                             "rejected",
                             "provisioned",
                             "revoked",
-                            "failed"
+                            "failed",
+                            "withdrawn"
                           ]
                         },
                         {
@@ -1098,7 +1106,8 @@
                             "rejected",
                             "provisioned",
                             "revoked",
-                            "failed"
+                            "failed",
+                            "withdrawn"
                           ]
                         },
                         {
@@ -1245,7 +1254,8 @@
                             "rejected",
                             "provisioned",
                             "revoked",
-                            "failed"
+                            "failed",
+                            "withdrawn"
                           ]
                         },
                         {
@@ -1392,7 +1402,8 @@
                             "rejected",
                             "provisioned",
                             "revoked",
-                            "failed"
+                            "failed",
+                            "withdrawn"
                           ]
                         },
                         {
@@ -1547,7 +1558,8 @@
                             "rejected",
                             "provisioned",
                             "revoked",
-                            "failed"
+                            "failed",
+                            "withdrawn"
                           ]
                         },
                         {

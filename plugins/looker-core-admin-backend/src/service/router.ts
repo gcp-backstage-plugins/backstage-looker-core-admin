@@ -94,7 +94,7 @@ const SYNC_JOB = 'looker-sync';
 /** A system reason is a code; a reason typed by a person is free text. */
 const SYSTEM_REASON = /^[A-Z]+(_[A-Z]+)*$/;
 /** The system reasons that say nothing about an account: every other one, known or not, is masked. */
-const OPEN_REASONS = new Set(['GROUP_INACTIVE', 'WITHDRAWN']);
+const OPEN_REASONS = new Set(['GROUP_INACTIVE']);
 const tellsNothing = (reason = '') =>
   !SYSTEM_REASON.test(reason) || OPEN_REASONS.has(reason);
 const idSchema = z.uuid();
@@ -241,6 +241,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
           displayName: t.displayName,
           licenceTier: t.licenceTier,
           requiresApproval: t.requireApproval,
+          managerApproves: t.managerCanApprove,
         })),
         permissions,
         decides:

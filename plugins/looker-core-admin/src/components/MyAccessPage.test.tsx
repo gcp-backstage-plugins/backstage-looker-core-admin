@@ -9,6 +9,7 @@ import {
   renderPage,
   VIEW,
   violations,
+  groups,
 } from '../__testUtils__/testData';
 
 const LABEL = 'Development · domain-alpha · Viewer';
@@ -24,6 +25,9 @@ async function choose(field: RegExp, option: string) {
   await userEvent.click(screen.getByRole('button', { name: field }));
   await userEvent.click(await screen.findByRole('option', { name: option }));
 }
+
+// Forms driven key by key: more than the default on a busy runner.
+jest.setTimeout(30_000);
 
 describe('My access', () => {
   it('shows my seats with their link and says what is not read yet', async () => {
@@ -46,8 +50,7 @@ describe('My access', () => {
             requests: [
               accessRequest({
                 id: 'a',
-                status: 'rejected',
-                reason: 'WITHDRAWN',
+                status: 'withdrawn',
               }),
               accessRequest({ id: 'b', status: 'queued', queuePosition: 3 }),
             ],
@@ -117,7 +120,7 @@ describe('My access', () => {
     const withdrawRequest = jest
       .fn()
       .mockRejectedValueOnce(
-        new LookerApiError('NOT_PENDING', 'The request is approved', 409),
+        new LookerApiError('UPSTREAM_UNAVAILABLE', 'Down', 503),
       )
       .mockResolvedValue(accessRequest());
     await renderPage(
@@ -133,7 +136,7 @@ describe('My access', () => {
     const confirm = within(dialog).getByRole('button', { name: 'Withdraw' });
     await userEvent.click(confirm);
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(
-      'not waiting any more',
+      'UPSTREAM_UNAVAILABLE',
     );
     await userEvent.click(confirm);
     await waitFor(() =>
@@ -166,6 +169,9 @@ describe('My access', () => {
       groupId: VIEW,
       justification: 'Moved team',
     });
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    );
   });
 
   it('offers no action without the permission to ask', async () => {
@@ -178,5 +184,250 @@ describe('My access', () => {
     expect(
       screen.queryByRole('button', { name: /Give up|Withdraw|Send/ }),
     ).not.toBeInTheDocument();
+  });
+
+  const shadowed = () => {
+    const [dev] = context().environments;
+    return context(
+      {},
+      { shadowMode: true, environments: [{ ...dev, shadowMode: true }] },
+    );
+  };
+
+  it('promises nothing in shadow mode', async () => {
+    const createRequest = jest.fn(async () =>
+      accessRequest({ status: 'approved' }),
+    );
+    await renderPage(
+      fakeApi({
+        getContext: async () => shadowed(),
+        getMe: async () => me({ seats: [seat] }),
+        previewRequest: async () => ({ outcome: 'provision' }),
+        createRequest,
+      }),
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: `Give up this seat: ${LABEL}` }),
+    );
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      'Shadow mode: nothing is applied',
+    );
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('You lose access');
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await choose(/Environment/, 'Development');
+    await choose(/Team and tier/, 'domain-alpha · Viewer');
+    expect(
+      await screen.findByText(/you would get access right away/i),
+    ).toHaveTextContent('nothing is applied');
+    await userEvent.type(
+      screen.getByRole('textbox', { name: /Why you need/ }),
+      'Dashboards',
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Send the request' }),
+    );
+    expect(await screen.findByText(/^Sent\./)).toHaveTextContent(
+      'nothing is applied',
+    );
+  });
+
+  it('reads the list again after a refusal too, and offers no more what is gone', async () => {
+    const getMe = jest
+      .fn()
+      .mockResolvedValueOnce(me({ requests: [accessRequest()] }))
+      .mockResolvedValue(
+        me({ requests: [accessRequest({ status: 'withdrawn' })] }),
+      );
+    await renderPage(
+      fakeApi({
+        getMe,
+        withdrawRequest: async () => {
+          throw new LookerApiError('NOT_PENDING', 'Not waiting', 409);
+        },
+      }),
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: `Withdraw the request for ${LABEL}` }),
+    );
+    const dialog = screen.getByRole('dialog');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Withdraw' }),
+    );
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'not waiting any more',
+    );
+    expect(
+      within(dialog).queryByRole('button', { name: 'Withdraw' }),
+    ).not.toBeInTheDocument();
+    expect(getMe).toHaveBeenCalledTimes(2);
+    // The footer's button, after the cross of the dialog.
+    await userEvent.click(
+      within(dialog).getAllByRole('button', { name: 'Close' })[1],
+    );
+    expect(screen.getByText('Withdrawn')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(document.activeElement).toHaveTextContent('My open requests'),
+    );
+  });
+
+  it('moves the focus to what happened after an action', async () => {
+    await renderPage(
+      fakeApi({
+        getMe: async () => me({ requests: [accessRequest()] }),
+        withdrawRequest: async () => accessRequest({ status: 'withdrawn' }),
+      }),
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: `Withdraw the request for ${LABEL}` }),
+    );
+    await userEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Withdraw',
+      }),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toHaveTextContent('Request withdrawn.'),
+    );
+  });
+
+  it.each([
+    [
+      true,
+      'The manager of this group (manager@example.com) or a default approver',
+    ],
+    [false, 'A default approver'],
+  ])('says who decides (manager may: %s)', async (managerApproves, who) => {
+    const [viewer] = context().tiers;
+    await renderPage(
+      fakeApi({
+        getContext: async () =>
+          context({}, { tiers: [{ ...viewer, managerApproves }] }),
+        getMe: async () => me({ requests: [accessRequest()] }),
+      }),
+    );
+    expect(screen.getByRole('listitem')).toHaveTextContent(
+      `Who decides:${who}`,
+    );
+  });
+
+  it('does not offer a seat again while its removal is pending, and names it', async () => {
+    await renderPage(
+      fakeApi({
+        getMe: async () =>
+          me({
+            seats: [seat],
+            requests: [
+              accessRequest({ requestType: 'revoke', status: 'approved' }),
+            ],
+          }),
+      }),
+    );
+    expect(
+      screen.queryByRole('button', { name: /^Give up this seat/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('Removal of a seat')).toBeInTheDocument();
+  });
+
+  it('keeps the answer of the rules to the group chosen, and says when it cannot be read', async () => {
+    const previewRequest = jest.fn(async () => {
+      throw new LookerApiError('UPSTREAM_UNAVAILABLE', 'Down', 503);
+    });
+    const createRequest = jest.fn();
+    await renderPage(
+      fakeApi({
+        getContext: async () => context({}, { minJustificationLength: 10 }),
+        previewRequest,
+        createRequest,
+      }),
+    );
+    await choose(/Environment/, 'Development');
+    await choose(/Team and tier/, 'domain-alpha · Viewer');
+    expect(
+      await screen.findByText(/answer of the rules could not be read/),
+    ).toBeInTheDocument();
+    await userEvent.type(
+      screen.getByRole('textbox', { name: /Why you need/ }),
+      'short',
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Send the request' }),
+    );
+    expect(createRequest).not.toHaveBeenCalled();
+    await choose(/Environment/, 'Development');
+  });
+
+  it('names the field the server refused', async () => {
+    await renderPage(
+      fakeApi({
+        previewRequest: async () => ({ outcome: 'provision' }),
+        createRequest: async () => {
+          throw new LookerApiError('INVALID_REQUEST', 'Invalid request', 400, [
+            { path: 'ticketRef', message: 'Too long' },
+          ]);
+        },
+      }),
+    );
+    await choose(/Environment/, 'Development');
+    await choose(/Team and tier/, 'domain-alpha · Viewer');
+    await userEvent.type(
+      screen.getByRole('textbox', { name: /Why you need/ }),
+      'Dashboards',
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Send the request' }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'ticketRef: Too long',
+    );
+  });
+
+  it('shows no answer of the rules for another group than the one chosen', async () => {
+    const other = {
+      ...groups[0],
+      id: 'dev:beta-viewers@example.com',
+      domain: 'domain-beta',
+      groupEmail: 'beta-viewers@example.com',
+    };
+    await renderPage(
+      fakeApi({
+        listGroups: async () => [...groups, other],
+        previewRequest: jest.fn(async (id: string) =>
+          id === VIEW
+            ? { outcome: 'provision' as const }
+            : new Promise<never>(() => {}),
+        ),
+      }),
+    );
+    await choose(/Environment/, 'Development');
+    await choose(/Team and tier/, 'domain-alpha · Viewer');
+    await screen.findByText(/you would get access right away/i);
+    await choose(/Team and tier/, 'domain-beta · Viewer');
+    expect(
+      screen.queryByText(/you would get access right away/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it('takes the last failure away while the action is tried again', async () => {
+    const withdrawRequest = jest
+      .fn()
+      .mockRejectedValueOnce(
+        new LookerApiError('UPSTREAM_UNAVAILABLE', 'Down', 503),
+      )
+      .mockReturnValue(new Promise(() => {}));
+    await renderPage(
+      fakeApi({
+        getMe: async () => me({ requests: [accessRequest()] }),
+        withdrawRequest,
+      }),
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: `Withdraw the request for ${LABEL}` }),
+    );
+    const dialog = screen.getByRole('dialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Withdraw' });
+    await userEvent.click(confirm);
+    await within(dialog).findByRole('alert');
+    await userEvent.click(confirm);
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
   });
 });

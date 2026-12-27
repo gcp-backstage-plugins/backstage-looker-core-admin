@@ -294,8 +294,9 @@ export class AccessService {
         throw new AccessError('NOT_PENDING', `The request is ${r.status}`);
       }
       const done = await tx.transitionRequest(id, [r.status], {
-        status: 'rejected',
-        decisionReason: 'WITHDRAWN',
+        status: 'withdrawn',
+        // Nobody decided it: an approval that had put it in the waiting list is not its end.
+        approverEmail: null,
         decidedAt: this.iso(),
         queuePosition: null,
       });

@@ -20,6 +20,7 @@ import { Environments } from './Environments';
 import { day } from './format';
 import { Entry, EntryList, Section } from './Section';
 import { ReadState } from './states';
+import { useNotice } from './useNotice';
 import { groupLabel, REQUEST_STATUS, words } from './text';
 import { useLoad } from './useLoad';
 
@@ -56,6 +57,32 @@ function Content(props: {
   const { context, me, groups } = props;
   const api = useApi(lookerApiRef);
   const [asked, setAsked] = useState<Asked>();
+  const { notice, say, focus } = useNotice();
+  const envOf = (groupId: string) =>
+    context.environments.find(
+      e => e.id === groups.find(g => g.id === groupId)?.env,
+    );
+  const shadowed = (groupId: string) =>
+    context.shadowMode || !!envOf(groupId)?.shadowMode;
+  const removing = new Set(
+    me.requests
+      .filter(r => r.requestType === 'revoke' && r.status === 'approved')
+      .filter(r => r.targetEmail === me.email)
+      .map(r => r.groupId),
+  );
+  /** Who may accept a waiting request, by role. */
+  const decider = (groupId: string) => {
+    const group = groups.find(g => g.id === groupId);
+    const tier = context.tiers.find(t => t.id === group?.roleTier);
+    return tier?.managerApproves && group?.managerEmail
+      ? `The manager of this group (${group.managerEmail}) or a default approver`
+      : 'A default approver';
+  };
+  // Cancelled, the dialog gives the focus back to its button; after a refusal that button may be gone.
+  const close = (section: string) => (refused: boolean) => {
+    setAsked(undefined);
+    if (refused) focus(section);
+  };
   const label = (groupId: string) => groupLabel(groupId, groups, context);
   const newest = [...me.requests].reverse();
   const open = newest.filter(r => OPEN.includes(r.status));
@@ -68,7 +95,11 @@ function Content(props: {
       ['Status', <StatusChip status={tone} label={status} />],
       ['Asked on', day(r.createdAt)],
     ];
-    if (r.requestType !== 'grant') facts.push(['Kind', r.requestType]);
+    if (r.requestType === 'revoke') facts.push(['Kind', 'Removal of a seat']);
+    if (r.requestType === 'replace') facts.push(['Kind', 'Replacement']);
+    if (r.status === 'pending_approval') {
+      facts.push(['Who decides', decider(r.groupId)]);
+    }
     if (!mine) facts.push(['For', r.targetEmail]);
     if (r.status === 'queued' && r.queuePosition) {
       facts.push(['Place in the waiting list', r.queuePosition]);
@@ -97,7 +128,8 @@ function Content(props: {
         icon
         title="Not automatic yet: no message is sent, and the last activity is not read from Looker. Come back here to see where a request stands."
       />
-      <Section title="My seats">
+      {notice}
+      <Section title="My seats" headingId="looker-my-seats">
         {me.seats.length === 0 ? (
           <EmptyState
             title="You have no seat yet"
@@ -128,22 +160,26 @@ function Content(props: {
                       Open Looker
                     </Link>
                   )}
-                  {context.permissions.request && (
-                    <Button
-                      variant="secondary"
-                      aria-label={`Give up this seat: ${label(seat.groupId)}`}
-                      onPress={() => setAsked({ kind: 'revoke', seat })}
-                    >
-                      Give up this seat
-                    </Button>
+                  {removing.has(seat.groupId) && (
+                    <Text>Its removal is waiting to be applied.</Text>
                   )}
+                  {context.permissions.request &&
+                    !removing.has(seat.groupId) && (
+                      <Button
+                        variant="secondary"
+                        aria-label={`Give up this seat: ${label(seat.groupId)}`}
+                        onPress={() => setAsked({ kind: 'revoke', seat })}
+                      >
+                        Give up this seat
+                      </Button>
+                    )}
                 </Entry>
               );
             })}
           </EntryList>
         )}
       </Section>
-      <Section title="My open requests">
+      <Section title="My open requests" headingId="looker-my-requests">
         {open.length === 0 ? (
           <Text as="p">No request is waiting.</Text>
         ) : (
@@ -175,17 +211,25 @@ function Content(props: {
           onConfirm={() => api.withdrawRequest(asked.request.id)}
           onDone={() => {
             setAsked(undefined);
+            say('Request withdrawn.');
             props.reload();
           }}
-          onClose={() => setAsked(undefined)}
+          onRefused={props.reload}
+          onClose={close('looker-my-requests')}
         />
       )}
       {asked?.kind === 'revoke' && (
         <ConfirmDialog
           title="Give up this seat?"
-          effect={`You lose access to ${label(
-            asked.seat.groupId,
-          )}. The seat goes to the next person waiting.`}
+          effect={
+            shadowed(asked.seat.groupId)
+              ? `Shadow mode: nothing is applied. Your access to ${label(
+                  asked.seat.groupId,
+                )} would be removed, and the seat would go to the next person waiting.`
+              : `You lose access to ${label(
+                  asked.seat.groupId,
+                )}. The seat goes to the next person waiting.`
+          }
           confirm="Give up the seat"
           destructive
           reason={{
@@ -201,9 +245,15 @@ function Content(props: {
           }
           onDone={() => {
             setAsked(undefined);
+            say(
+              shadowed(asked.seat.groupId)
+                ? 'Recorded. Shadow mode: nothing is applied, the seat stays.'
+                : 'Recorded. See "My open requests" until it is applied.',
+            );
             props.reload();
           }}
-          onClose={() => setAsked(undefined)}
+          onRefused={props.reload}
+          onClose={close('looker-my-seats')}
         />
       )}
     </Flex>

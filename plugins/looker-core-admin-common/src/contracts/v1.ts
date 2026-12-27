@@ -139,6 +139,7 @@ const knownRequestStatuses = [
   'provisioned',
   'revoked',
   'failed',
+  'withdrawn',
 ] as const satisfies readonly RequestStatus[];
 // A status added to `RequestStatus` but not here fails to compile.
 const allRequestStatusesListed: Exclude<
@@ -268,6 +269,8 @@ export const contextResponseSchema = z.looseObject({
       displayName: z.string(),
       licenceTier: z.string(),
       requiresApproval: z.boolean(),
+      /** The group manager may approve requests of this tier. */
+      managerApproves: z.boolean().optional(),
     }),
   ),
   permissions: z.looseObject({
