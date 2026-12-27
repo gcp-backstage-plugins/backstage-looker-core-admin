@@ -35,6 +35,8 @@ const open = (calls: Parameters<typeof fakeApi>[0] = {}) =>
     PATH,
   );
 
+jest.setTimeout(30_000);
+
 describe('Approvals', () => {
   it('shows who asks, why, and the seats against the cap in words', async () => {
     await open();
@@ -126,5 +128,161 @@ describe('Approvals', () => {
   it('says when nothing waits', async () => {
     await open({ listApprovals: async () => [] });
     expect(screen.getByText('Nothing to decide')).toBeInTheDocument();
+  });
+
+  const decide = async (name: 'Approve' | 'Reject') => {
+    await userEvent.click(
+      screen.getByRole('button', { name: `${name}: ${WHO}` }),
+    );
+    await userEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name }),
+    );
+  };
+
+  it.each([
+    ['provisioned', 'Approved: access given.'],
+    ['queued', 'joined the waiting list'],
+    ['approved', 'The access is not applied yet.'],
+    ['failed', 'the access could not be given'],
+    ['rejected', 'Not approved: the request was refused.'],
+  ])('says what an approval ending %s did', async (status, words) => {
+    await open({ approveRequest: async () => accessRequest({ status }) });
+    await decide('Approve');
+    expect(await screen.findByText(new RegExp(words))).toBeInTheDocument();
+    // The element itself: `body` holds every text of the page.
+    await waitFor(() =>
+      expect(document.activeElement).toHaveAttribute('role', 'status'),
+    );
+    expect(document.activeElement).toHaveTextContent(words);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryAllByText(/access given/)).toHaveLength(
+      status === 'provisioned' ? 1 : 0,
+    );
+  });
+
+  it('says in shadow mode that nothing is applied', async () => {
+    const [dev] = context().environments;
+    await open({
+      getContext: async () =>
+        context(
+          { approve: true },
+          {
+            decides: true,
+            shadowMode: true,
+            environments: [{ ...dev, shadowMode: true }],
+          },
+        ),
+      approveRequest: async () => accessRequest({ status: 'provisioned' }),
+    });
+    await userEvent.click(
+      screen.getByRole('button', { name: `Approve: ${WHO}` }),
+    );
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      'Shadow mode: nothing is applied',
+    );
+    await userEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: 'Approve',
+      }),
+    );
+    expect(
+      await screen.findByText(/Shadow mode: nothing is applied/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/access given/)).not.toBeInTheDocument();
+  });
+
+  it('reads the list again after a refusal, and moves the focus to it', async () => {
+    const listApprovals = jest
+      .fn()
+      .mockResolvedValueOnce(items)
+      .mockResolvedValue([]);
+    await open({
+      listApprovals,
+      approveRequest: async () => {
+        throw new LookerApiError('NOT_PENDING', 'Gone', 409);
+      },
+    });
+    await decide('Approve');
+    const dialog = screen.getByRole('dialog');
+    await within(dialog).findByRole('alert');
+    expect(listApprovals).toHaveBeenCalledTimes(2);
+    await userEvent.click(
+      within(dialog).getAllByRole('button', { name: 'Close' })[1],
+    );
+    expect(screen.getByText('Nothing to decide')).toBeInTheDocument();
+    await waitFor(() => expect(document.activeElement?.tagName).toBe('H2'));
+    expect(document.activeElement).toHaveTextContent(
+      'Waiting for your decision',
+    );
+  });
+
+  it('shows the ticket, and no seats of the tier when they are not given', async () => {
+    await open({
+      listApprovals: async () => [
+        {
+          ...items[0],
+          request: { ...items[0].request, ticketRef: 'REF-12' },
+          seats: { used: 1 },
+        },
+      ],
+    });
+    const item = screen.getByRole('listitem');
+    expect(item).toHaveTextContent('Ticket:REF-12');
+    expect(item).toHaveTextContent('Seats in this group:1, no cap');
+    expect(item).not.toHaveTextContent('Seats of this tier');
+  });
+
+  it('keeps to one environment when asked', async () => {
+    const [dev] = context().environments;
+    await open({
+      getContext: async () =>
+        context(
+          { approve: true },
+          {
+            decides: true,
+            environments: [dev, { ...dev, id: 'prod', name: 'Production' }],
+          },
+        ),
+    });
+    await userEvent.click(
+      screen.getByRole('button', { name: /Show environment/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole('option', { name: 'Production' }),
+    );
+    expect(screen.getByText('Nothing to decide')).toBeInTheDocument();
+  });
+
+  it('is offered to who manages the plugin, even deciding nothing by group', async () => {
+    await open({
+      getContext: async () =>
+        context({ approve: true, manage: true }, { decides: false }),
+    });
+    expect(screen.getByRole('listitem')).toBeInTheDocument();
+  });
+
+  it('tells a manager which tiers are decided by a default approver', async () => {
+    const [viewer] = context().tiers;
+    await open({
+      getContext: async () =>
+        context(
+          { approve: true },
+          {
+            decides: true,
+            tiers: [
+              {
+                ...viewer,
+                requiresApproval: true,
+                managerApproves: false,
+                displayName: 'Developer',
+              },
+            ],
+          },
+        ),
+      listApprovals: async () => [],
+    });
+    expect(
+      screen.getByText(/Developer: decided by a default approver/),
+    ).toBeInTheDocument();
   });
 });

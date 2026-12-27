@@ -2,12 +2,18 @@ import { Card, CardBody, Flex, Text } from '@backstage/ui';
 import { ReactNode, useId } from 'react';
 
 /** A titled part of a view, named for screen readers by its heading. */
-export function Section(props: { title: string; children: ReactNode }) {
-  const id = useId();
+export function Section(props: {
+  title: string;
+  /** Of the heading, to send the focus to it. */
+  headingId?: string;
+  children: ReactNode;
+}) {
+  const own = useId();
+  const id = props.headingId ?? own;
   return (
     <section aria-labelledby={id}>
       <Flex direction="column" gap="2">
-        <Text as="h2" variant="title-x-small" id={id}>
+        <Text as="h2" variant="title-x-small" id={id} tabIndex={-1}>
           {props.title}
         </Text>
         {props.children}

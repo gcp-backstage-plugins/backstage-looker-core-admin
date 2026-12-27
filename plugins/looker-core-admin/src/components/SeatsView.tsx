@@ -13,15 +13,11 @@ import type {
 import { useCallback } from 'react';
 import { lookerApiRef } from '../api';
 import { DataTable } from './DataTable';
+import { cost, exported, idle, money, type SeatRow } from './figures';
 import { plural } from './format';
 import { Section } from './Section';
 import { ReadState } from './states';
 import { useLoad } from './useLoad';
-
-type SeatRow = SummaryResponse['byDomain'][number];
-
-/** An amount in the currency of the configured unit costs, which the plugin does not know. */
-const cost = (value: number | null) => (value === null ? 'Not priced' : value);
 
 function download(name: string, data: unknown) {
   const url = URL.createObjectURL(
@@ -34,7 +30,13 @@ function download(name: string, data: unknown) {
   URL.revokeObjectURL(url);
 }
 
-function Breakdown(props: { title: string; name: string; rows: SeatRow[] }) {
+function Breakdown(props: {
+  title: string;
+  name: string;
+  rows: SeatRow[];
+  currency?: string;
+  label?: (key: string) => string;
+}) {
   return (
     <Section title={props.title}>
       <DataTable
@@ -50,12 +52,12 @@ function Breakdown(props: { title: string; name: string; rows: SeatRow[] }) {
         rows={props.rows.map(r => ({
           id: r.key,
           cells: [
-            r.key,
+            props.label?.(r.key) ?? r.key,
             r.seats,
-            r.idleOver30,
-            r.idleOver60,
-            cost(r.monthlyCost),
-            cost(r.annualCost),
+            idle(r, 'idleOver30'),
+            idle(r, 'idleOver60'),
+            cost(r.monthlyCost, r.unpricedSeats, props.currency),
+            cost(r.annualCost, r.unpricedSeats, props.currency),
           ],
         }))}
       />
@@ -63,8 +65,41 @@ function Breakdown(props: { title: string; name: string; rows: SeatRow[] }) {
   );
 }
 
+/** What the idle figures stand on. */
+function freshness(totals: SeatRow): string {
+  const notRead = totals.activityNotRead ?? 0;
+  const old = totals.activityOld ?? 0;
+  const said = [
+    notRead > 0 ? `Activity not read for ${plural(notRead, 'seat')}.` : null,
+    old > 0
+      ? `Activity old for ${plural(old, 'seat')}${
+          totals.oldestReadAt
+            ? `, last read on ${totals.oldestReadAt.slice(0, 10)}`
+            : ''
+        }.`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return said || 'Idle days come from the last scheduled read.';
+}
+
+function unseatedHint(
+  unseated: NonNullable<SummaryResponse['unseatedMembers']>,
+  currency?: string,
+): string {
+  return [
+    `Cost a month: ${cost(unseated.monthlyCost, 0, currency)}`,
+    unseated.unpriced > 0 ? `${unseated.unpriced} not priced` : null,
+    unseated.readAt ? `Read on ${unseated.readAt.slice(0, 10)}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 export function SeatsView(props: { context: LookerContext }) {
   const api = useApi(lookerApiRef);
+  const { currency } = props.context;
   const load = useLoad(
     useCallback(async () => {
       const [summary, csv] = await Promise.all([
@@ -79,15 +114,31 @@ export function SeatsView(props: { context: LookerContext }) {
       {({ summary, csv }) => (
         <Flex direction="column" gap="4">
           <Text as="p">
-            Idle days need the last activity, which is not read from Looker yet:
-            they stay at 0. Costs use the unit costs of the configuration.
+            {freshness(summary.totals)} Costs use the unit costs of the
+            configuration.
           </Text>
           <Flex gap="3" style={{ flexWrap: 'wrap' }}>
             <KpiTile
               label="Seats"
               value={summary.totals.seats}
-              hint={`Cost a month: ${cost(summary.totals.monthlyCost)}`}
+              hint={`Cost a month: ${cost(
+                summary.totals.monthlyCost,
+                summary.totals.unpricedSeats,
+                currency,
+              )}`}
             />
+            {summary.unseatedMembers && (
+              <KpiTile
+                label="Members without a seat"
+                value={
+                  summary.unseatedMembers.count === 0 &&
+                  !summary.unseatedMembers.readAt
+                    ? 'None recorded'
+                    : summary.unseatedMembers.count
+                }
+                hint={unseatedHint(summary.unseatedMembers, currency)}
+              />
+            )}
             {summary.byTier.map(t => {
               const name =
                 props.context.tiers.find(x => x.id === t.key)?.displayName ??
@@ -100,7 +151,7 @@ export function SeatsView(props: { context: LookerContext }) {
                   hint={[
                     t.cap === null ? 'No cap' : null,
                     t.cap !== null && t.seats >= t.cap ? 'Full' : null,
-                    `Cost a month: ${cost(t.monthlyCost)}`,
+                    `Cost a month: ${money(t.monthlyCost, currency)}`,
                     t.unpricedSeats > 0
                       ? `${plural(t.unpricedSeats, 'seat')} not priced`
                       : null,
@@ -120,12 +171,30 @@ export function SeatsView(props: { context: LookerContext }) {
             </Section>
           ) : (
             <>
-              <Breakdown title="By team" name="Team" rows={summary.byDomain} />
+              <Breakdown
+                title="By team"
+                name="Team"
+                rows={summary.byDomain}
+                currency={currency}
+              />
               <Breakdown
                 title="By cost centre"
                 name="Cost centre"
                 rows={summary.byCostCenter}
+                currency={currency}
               />
+              {summary.byEnvironment && (
+                <Breakdown
+                  title="By environment"
+                  name="Environment"
+                  rows={summary.byEnvironment}
+                  currency={currency}
+                  label={id =>
+                    props.context.environments.find(e => e.id === id)?.name ??
+                    id
+                  }
+                />
+              )}
             </>
           )}
           <Flex gap="3" style={{ flexWrap: 'wrap' }}>
@@ -136,7 +205,9 @@ export function SeatsView(props: { context: LookerContext }) {
             />
             <Button
               variant="secondary"
-              onPress={() => download('looker-summary.json', summary)}
+              onPress={() =>
+                download('looker-summary.json', exported(summary, currency))
+              }
             >
               Export this summary (JSON)
             </Button>

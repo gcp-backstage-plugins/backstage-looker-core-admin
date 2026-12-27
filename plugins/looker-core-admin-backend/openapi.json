@@ -88,6 +88,9 @@
                     "shadowMode": {
                       "type": "boolean"
                     },
+                    "currency": {
+                      "type": "string"
+                    },
                     "minJustificationLength": {
                       "type": "integer",
                       "minimum": -9007199254740991,
@@ -135,6 +138,9 @@
                             "type": "string"
                           },
                           "requiresApproval": {
+                            "type": "boolean"
+                          },
+                          "managerApproves": {
                             "type": "boolean"
                           }
                         },
@@ -267,7 +273,8 @@
                                       "rejected",
                                       "provisioned",
                                       "revoked",
-                                      "failed"
+                                      "failed",
+                                      "withdrawn"
                                     ]
                                   },
                                   {
@@ -406,8 +413,7 @@
                               }
                             },
                             "required": [
-                              "used",
-                              "tierUsed"
+                              "used"
                             ],
                             "additionalProperties": {}
                           }
@@ -484,6 +490,33 @@
                               "number",
                               "null"
                             ]
+                          },
+                          "queries30d": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "lastQueryAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "activity": {
+                            "type": "string"
+                          },
+                          "activityLabel": {
+                            "type": "string"
+                          },
+                          "activityReadAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "lastQueryOlderThanHistory": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -542,7 +575,8 @@
                                   "rejected",
                                   "provisioned",
                                   "revoked",
-                                  "failed"
+                                  "failed",
+                                  "withdrawn"
                                 ]
                               },
                               {
@@ -766,7 +800,8 @@
                 "rejected",
                 "provisioned",
                 "revoked",
-                "failed"
+                "failed",
+                "withdrawn"
               ]
             }
           },
@@ -835,7 +870,8 @@
                                   "rejected",
                                   "provisioned",
                                   "revoked",
-                                  "failed"
+                                  "failed",
+                                  "withdrawn"
                                 ]
                               },
                               {
@@ -998,7 +1034,8 @@
                             "rejected",
                             "provisioned",
                             "revoked",
-                            "failed"
+                            "failed",
+                            "withdrawn"
                           ]
                         },
                         {
@@ -1183,7 +1220,8 @@
                             "rejected",
                             "provisioned",
                             "revoked",
-                            "failed"
+                            "failed",
+                            "withdrawn"
                           ]
                         },
                         {
@@ -1327,7 +1365,8 @@
                             "rejected",
                             "provisioned",
                             "revoked",
-                            "failed"
+                            "failed",
+                            "withdrawn"
                           ]
                         },
                         {
@@ -1474,7 +1513,8 @@
                             "rejected",
                             "provisioned",
                             "revoked",
-                            "failed"
+                            "failed",
+                            "withdrawn"
                           ]
                         },
                         {
@@ -1621,7 +1661,8 @@
                             "rejected",
                             "provisioned",
                             "revoked",
-                            "failed"
+                            "failed",
+                            "withdrawn"
                           ]
                         },
                         {
@@ -1776,7 +1817,8 @@
                             "rejected",
                             "provisioned",
                             "revoked",
-                            "failed"
+                            "failed",
+                            "withdrawn"
                           ]
                         },
                         {
@@ -1850,6 +1892,43 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "unseatedMembers": {
+                      "type": "object",
+                      "properties": {
+                        "count": {
+                          "type": "number"
+                        },
+                        "monthlyCost": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "annualCost": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "unpriced": {
+                          "type": "number"
+                        },
+                        "readAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "monthlyCost",
+                        "annualCost",
+                        "unpriced",
+                        "readAt"
+                      ],
+                      "additionalProperties": {}
+                    },
                     "byTier": {
                       "type": "array",
                       "items": {
@@ -1866,6 +1945,18 @@
                           },
                           "idleOver60": {
                             "type": "number"
+                          },
+                          "activityNotRead": {
+                            "type": "number"
+                          },
+                          "activityOld": {
+                            "type": "number"
+                          },
+                          "oldestReadAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "monthlyCost": {
                             "type": [
@@ -1930,6 +2021,18 @@
                           "idleOver60": {
                             "type": "number"
                           },
+                          "activityNotRead": {
+                            "type": "number"
+                          },
+                          "activityOld": {
+                            "type": "number"
+                          },
+                          "oldestReadAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "monthlyCost": {
                             "type": [
                               "number",
@@ -1974,6 +2077,18 @@
                           },
                           "idleOver60": {
                             "type": "number"
+                          },
+                          "activityNotRead": {
+                            "type": "number"
+                          },
+                          "activityOld": {
+                            "type": "number"
+                          },
+                          "oldestReadAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "monthlyCost": {
                             "type": [
@@ -2020,6 +2135,18 @@
                           "idleOver60": {
                             "type": "number"
                           },
+                          "activityNotRead": {
+                            "type": "number"
+                          },
+                          "activityOld": {
+                            "type": "number"
+                          },
+                          "oldestReadAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "monthlyCost": {
                             "type": [
                               "number",
@@ -2062,6 +2189,18 @@
                         },
                         "idleOver60": {
                           "type": "number"
+                        },
+                        "activityNotRead": {
+                          "type": "number"
+                        },
+                        "activityOld": {
+                          "type": "number"
+                        },
+                        "oldestReadAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "monthlyCost": {
                           "type": [
@@ -2382,6 +2521,141 @@
                   "required": [
                     "items",
                     "total"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/jobs": {
+      "get": {
+        "summary": "The latest job runs",
+        "description": "Permission `looker.admin.read`.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "job": {
+                            "type": "string"
+                          },
+                          "trigger": {
+                            "type": "string"
+                          },
+                          "startedAt": {
+                            "type": "string"
+                          },
+                          "finishedAt": {
+                            "type": "string"
+                          },
+                          "outcome": {
+                            "type": "string"
+                          },
+                          "summary": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string"
+                            },
+                            "additionalProperties": {}
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "job",
+                          "trigger",
+                          "startedAt",
+                          "outcome"
+                        ],
+                        "additionalProperties": {}
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/jobs/{id}": {
+      "get": {
+        "summary": "What one run did",
+        "description": "Permission `looker.admin.read`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "job": {
+                      "type": "string"
+                    },
+                    "trigger": {
+                      "type": "string"
+                    },
+                    "startedAt": {
+                      "type": "string"
+                    },
+                    "finishedAt": {
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "type": "string"
+                    },
+                    "summary": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "job",
+                    "trigger",
+                    "startedAt",
+                    "outcome"
                   ],
                   "additionalProperties": {}
                 }

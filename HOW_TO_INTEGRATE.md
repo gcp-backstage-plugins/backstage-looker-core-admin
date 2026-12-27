@@ -70,7 +70,7 @@ You can start with groups that have members. The plugin holds no seat for them a
   and for an alias: neither is documented.
 - A request made before this behaviour has no such record: nothing is taken back for it.
 - A member without a seat is counted by no cap. The drift engine reports it as `unseated_group_member`; the sync that
-  will raise the finding is not built yet, so compare each group with the seats yourself.
+  raises the finding once it has read every managed group (below).
 - A request for such a member gives them a seat. From then on a revoke or a replacement removes them like anybody else.
 
 ## Phase 2. Configure
@@ -122,6 +122,55 @@ You can start with groups that have members. The plugin holds no seat for them a
   `governance.approvedGrantMaxAge` days (default 7, `0` = never), and the head of the queue takes the seat. An
   administrator can close an approved grant or replacement with `POST /api/looker-core-admin/v1/requests/{id}/cancel` and a
   `reason`. A group dropped from the configuration still gets its pending removals.
+
+### The scheduled sync
+
+`looker-sync` runs on `schedule.syncCron` (first run five minutes after a start), one instance at a time. It retries the
+approved requests, serves the waiting lists, then reads:
+
+- the members of each managed group (Cloud Identity);
+- the Looker users, their roles and System Activity, with `providers.lookerApi.mode: live`: set
+  `providers.lookerApi.activityQuery` to the names of your instance. Google documents the `system__activity` model, the
+  History explore with "Query Run Count" and "Created Date"
+  ([System Activity explores](https://docs.cloud.google.com/looker/docs/usage-reports-with-system-activity-explores));
+  the fields of an account's e-mail, last login and last query are not documented. `queries30d` is asked apart, filtered
+  on `queryDate` (default `history.created_date`) being in the last `30 days`. With the simulated Looker API beside real
+  groups, Looker is not read;
+- the directory status of each seat holder, ten at a time.
+
+The environments share the run's time (25 minutes): one that is slow does not take the next one's, and the one reached
+longest ago goes first.
+
+**How fresh the figures are.** System Activity Explores are cached for up to 12 hours unless you have Elite System
+Activity ([Elite System Activity](https://docs.cloud.google.com/looker/docs/elite-system-activity)), so activity can be
+that old when read. Looker keeps 90 days of query history: a last query already known is kept when it leaves the
+history, and a seat older than that with none known reads "older than the history". A seat whose activity was not read
+for more than `sync.maxReadAgeDays` (default 2) reads "old, last read on …": its idle days and query count are not
+given, and it is not counted as idle. An answer that names nobody is a failed read.
+
+It writes nothing to Looker. What it could not read is "not read": a seat's activity stays unknown (never "idle 0
+days"), and no finding is resolved on the strength of a source not read. Direct IAM bindings are not read yet.
+
+Departed users are only reported (`departed_user`). With `sync.offboardDeparted: true` their seats are removed through
+the shadow boundary. A run over `sync.maxRemovalShare` of the seats of one environment, or of all seats (at least one),
+removes nothing, logs an error and is recorded as failed. A run cut by its time removes nothing either. An account the
+directory cannot confirm is never removed; gcp-core's `catalog` directory never reports anybody as inactive.
+
+The reporting summary gives, beside the seats, the members of the managed groups who have none and what they would cost
+at their tier's unit cost.
+
+Read what each run did at `GET /api/looker-core-admin/v1/admin/jobs` (`looker.admin.read`).
+
+**To go back** to a version without the sync reads: it does not start on a database that holds their migration. Stop
+every backend instance, run this on the plugin's database, and start the older version. The dates of the last reads and
+of the first sightings are lost; upgrading again reads them anew.
+
+<!-- go-back-sync-reads -->
+```sql
+DROP TABLE looker_group_sightings;
+ALTER TABLE looker_memberships DROP COLUMN activity_read_at;
+DELETE FROM looker_knex_migrations WHERE name = '20261226000000_sync_reads';
+```
 
 ## Phase 3. IAM and Looker API access
 
@@ -233,8 +282,8 @@ _To do when you upgrade_ in [CHANGELOG.md](CHANGELOG.md) for every date you pass
 **To try it without cloud access**: configure PostgreSQL (above) and leave the `lookerCoreAdmin`
 section out: the backend warns that the plugin is not configured and `GET /api/looker-core-admin/v1/health` answers
 `200`. Do not paste `templates/app-config.example.yaml` with its `<…>` placeholders still in it: an invalid section
-stops the whole backend. There is no page and no Scaffolder action yet (they arrive with later lots, `docs/LOTS.md`):
-the two packages load and serve nothing more.
+stops the whole backend. The page at `/looker-core` then says it could not be loaded (`HTTP_404`). There is no Scaffolder action
+yet (it arrives with a later lot, `docs/LOTS.md`).
 
 **Outputs**: `yarn.lock` pins the commit. **Stop and ask the operator if**: the build machines cannot reach
 `github.com`, or company policy forbids dependencies built at install time.
@@ -260,7 +309,7 @@ Register `templates/scaffolder/*/template.yaml` as catalog locations, and set `s
 ### A removal that keeps failing
 
 A removal (a `revoke` request) that Cloud Identity does not accept stays `approved` and is tried again at each sync run
-(`POST /api/looker-core-admin/v1/admin/sync`; no schedule runs it yet). It cannot be cancelled. To see them:
+(every `schedule.syncCron`, or `POST /api/looker-core-admin/v1/admin/sync`). It cannot be cancelled. To see them:
 
 - `GET /api/looker-core-admin/v1/requests?scope=all&status=approved` (`looker.request.read` and `looker.admin.read`):
   the items whose `requestType` is `revoke`;

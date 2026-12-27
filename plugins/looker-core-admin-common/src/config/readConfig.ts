@@ -37,6 +37,18 @@ export interface EnvironmentConfig {
   lookerApi?: { clientId: string; clientSecret: string };
 }
 
+/** What the `looker-sync` job may do beyond reading (`lookerCoreAdmin.sync`). @public */
+export interface SyncConfig {
+  /** Remove a seat holder the directory reports as inactive (through the shadow boundary). Default false. */
+  offboardDeparted: boolean;
+  /** A run that would remove more than this share of all seats (at least one) removes nothing. */
+  maxRemovalShare: number;
+  /** Past this many days without a good read, the figures of a seat are said old and are not counted as current. */
+  maxReadAgeDays: number;
+  /** Days a group member may stay without ever signing in before it is reported. */
+  orphanGraceDays: number;
+}
+
 /** @public */
 export interface LookerCoreAdminConfig {
   mode: 'native';
@@ -53,7 +65,10 @@ export interface LookerCoreAdminConfig {
     approvedGrantMaxAge: number;
     managedGroups: ManagedGroup[];
   };
+  /** A label said after the amounts; nothing is converted. */
+  currency?: string;
   schedule: { syncCron: string; activityCron: string };
+  sync: SyncConfig;
   /**
    * Licence tier of a Looker role by its lowercased name, for a read-only API user that cannot read permission sets
    * (#31). Raises the tier the permissions give, never lowers it.
@@ -86,6 +101,8 @@ export interface ActivityQuery {
     lastLoginAt: string;
     lastQueryAt: string;
     queries30d: string;
+    /** The date of a query, filtered on the last 30 days for `queries30d`. */
+    queryDate: string;
   };
 }
 
@@ -102,6 +119,7 @@ export const DEFAULT_ACTIVITY_QUERY: ActivityQuery = Object.freeze({
     lastLoginAt: 'simulated.last_login_at',
     lastQueryAt: 'simulated.last_query_at',
     queries30d: 'simulated.query_count_30d',
+    queryDate: 'simulated.query_date',
   }),
 });
 
@@ -112,6 +130,9 @@ const SUPPORTED_AUTHENTICATION = 'google-oauth';
 export const LOOKER_CORE_ADMIN_DEFAULTS = {
   syncCron: '0 */3 * * *',
   activityCron: '0 6 * * *',
+  maxRemovalShare: 0.1,
+  maxReadAgeDays: 2,
+  orphanGraceDays: 14,
   /** Spec §4.1: the business justification is mandatory, with no minimum length given; adopters may raise it. */
   minJustificationLength: 1,
   /** Operator decision of 2026-12-07 (#39). */
@@ -248,6 +269,15 @@ const schema = z.strictObject({
       activityCron: z.string().optional(),
     })
     .optional(),
+  sync: z
+    .strictObject({
+      offboardDeparted: flag.optional(),
+      maxRemovalShare: configNumber(0.1, { min: 0, max: 1 }).optional(),
+      orphanGraceDays: nonNegInt.optional(),
+      maxReadAgeDays: configNumber(2, { min: 1 }).optional(),
+    })
+    .optional(),
+  currency: z.string().trim().min(1).max(12).optional(),
   providers: z
     .strictObject({
       cloudIdentity: z
@@ -267,6 +297,7 @@ const schema = z.strictObject({
                   lastLoginAt: z.string().min(1).optional(),
                   lastQueryAt: z.string().min(1).optional(),
                   queries30d: z.string().min(1).optional(),
+                  queryDate: z.string().min(1).optional(),
                 })
                 .optional(),
             })
@@ -516,7 +547,12 @@ export function readLookerCoreAdminConfig(
   const overrides = c.providers?.lookerApi?.activityQuery;
   const activityQuery: ActivityQuery = {
     view: overrides?.view ?? DEFAULT_ACTIVITY_QUERY.view,
-    fields: { ...DEFAULT_ACTIVITY_QUERY.fields, ...overrides?.fields },
+    fields: {
+      ...DEFAULT_ACTIVITY_QUERY.fields,
+      // The History explore's "Created Date", which Google documents: a live instance need not set it.
+      ...(liveLooker ? { queryDate: 'history.created_date' } : {}),
+      ...overrides?.fields,
+    },
   };
   if (
     liveLooker &&
@@ -567,6 +603,16 @@ export function readLookerCoreAdminConfig(
         activityCron:
           c.schedule?.activityCron ?? LOOKER_CORE_ADMIN_DEFAULTS.activityCron,
       },
+      sync: {
+        offboardDeparted: c.sync?.offboardDeparted ?? false,
+        maxRemovalShare:
+          c.sync?.maxRemovalShare ?? LOOKER_CORE_ADMIN_DEFAULTS.maxRemovalShare,
+        orphanGraceDays:
+          c.sync?.orphanGraceDays ?? LOOKER_CORE_ADMIN_DEFAULTS.orphanGraceDays,
+        maxReadAgeDays:
+          c.sync?.maxReadAgeDays ?? LOOKER_CORE_ADMIN_DEFAULTS.maxReadAgeDays,
+      },
+      currency: c.currency,
       roleTierFallback,
       activityQuery,
       providers: {

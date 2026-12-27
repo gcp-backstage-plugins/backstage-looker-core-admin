@@ -88,7 +88,7 @@ export interface RequestPreview {
 export interface PendingApproval {
   request: StoredRequest;
   group: ManagedGroup;
-  seats: { used: number; cap?: number; tierUsed: number; tierCap?: number };
+  seats: { used: number; cap?: number; tierUsed?: number; tierCap?: number };
 }
 
 /** Statuses of a request that is still open on its group (blocks a duplicate). */
@@ -301,8 +301,9 @@ export class AccessService {
         throw new AccessError('NOT_PENDING', `The request is ${r.status}`);
       }
       const done = await tx.transitionRequest(id, [r.status], {
-        status: 'rejected',
-        decisionReason: 'WITHDRAWN',
+        status: 'withdrawn',
+        // Nobody decided it: an approval that had put it in the waiting list is not its end.
+        approverEmail: null,
         decidedAt: this.iso(),
         queuePosition: null,
       });
@@ -345,14 +346,21 @@ export class AccessService {
         state = await this.seatState(this.o.store, tier);
         states.set(tier.id, state);
       }
+      // A cap of 0 is no cap. The seats of the other groups concern who decides on every group, or a shared cap.
+      const cap = group.seatCap || undefined;
+      const tierCap = tier.globalSeatCap || undefined;
+      const wholeTier =
+        ctx.isAdmin ||
+        this.o.config.governance.defaultApprovers.includes(actor) ||
+        tierCap !== undefined;
       out.push({
         request,
         group,
         seats: {
           used: state.activeSeats.filter(s => s.groupId === group.id).length,
-          cap: group.seatCap,
-          tierUsed: state.activeSeats.length,
-          tierCap: tier.globalSeatCap,
+          ...(cap ? { cap } : {}),
+          ...(wholeTier ? { tierUsed: state.activeSeats.length } : {}),
+          ...(tierCap ? { tierCap } : {}),
         },
       });
     }

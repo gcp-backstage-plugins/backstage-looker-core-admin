@@ -24,10 +24,11 @@
 </p>
 
 > [!IMPORTANT]
-> Pre-alpha: the backend REST API works. **Not built yet**: no job reads your Looker instances (no drift report, no
-> departures, no inactivity reclamation: [#20](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/20),
-> [#21](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/21)), no notification is sent, and
-> there is no Scaffolder action. The screens are being added. See [Progress](#progress).
+> Pre-alpha: the backend REST API works, a scheduled job reads the groups, Looker and the directory, and the screens
+> are being added. **Not built yet**: no inactivity reclamation
+> ([#21](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/21)), no notification is sent
+> ([#17](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/17)), and there is no Scaffolder
+> action. See [Progress](#progress).
 
 **TL;DR**: Looker (Google Cloud core) seats are expensive and handed out through tickets; nobody knows who holds
 which tier, idle seats stay paid for, and direct grants bypass governance. This plugin turns access into a
@@ -44,7 +45,7 @@ The plugin page is `/looker-core`. Screenshots with sample data.
 
 <img src="docs/images/approvals.png" width="100%" alt="Approvals: the requests waiting for your decision, each with who asks and why, the seats taken against the cap, and buttons to approve or reject">
 
-<img src="docs/images/admin.png" width="100%" alt="Administration: seats by tier against their cap with the monthly cost, then the seats and cost by team and by cost centre, with CSV and JSON exports; other parts show the waiting requests, drift and the audit log">
+<img src="docs/images/admin.png" width="100%" alt="Administration: seats by tier against their cap with the monthly cost, the members without a seat, then the seats and cost by team, cost centre and environment, with CSV and JSON exports; other parts show the waiting requests, drift and the audit log">
 
 ## Install
 

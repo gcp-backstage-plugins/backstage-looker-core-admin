@@ -46,15 +46,36 @@ export function LoadError(props: {
 
 export function ReadState<T>(props: {
   what: string;
-  load: { data?: T; error?: ErrorText; reload: () => void };
+  load: {
+    data?: T;
+    error?: ErrorText;
+    stale?: boolean;
+    other?: boolean;
+    reload: () => void;
+  };
   children: (data: T) => ReactNode;
 }) {
-  const { data, error, reload } = props.load;
-  if (error) {
+  const { data, error, stale, other, reload } = props.load;
+  // What answers an earlier question is never shown under a new one.
+  if (error && !other) {
     return <LoadError what={props.what} error={error} onRetry={reload} />;
   }
-  if (data === undefined) return <Loading what={props.what.toLowerCase()} />;
-  return <>{props.children(data)}</>;
+  if (data === undefined || other) {
+    return <Loading what={props.what.toLowerCase()} />;
+  }
+  // Read again after an action: what is shown stays, marked busy, so that nothing jumps under the reader.
+  return <div aria-busy={stale || undefined}>{props.children(data)}</div>;
+}
+
+export function NotThisView() {
+  return (
+    <Alert
+      role="alert"
+      status="warning"
+      icon
+      title="You may not open this view: your permissions do not allow it, or it does not exist. Choose one above, or ask the administrators of your portal."
+    />
+  );
 }
 
 export function NoAccess() {

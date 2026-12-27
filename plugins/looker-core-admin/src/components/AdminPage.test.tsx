@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { LookerApiError } from '../api';
 import {
   accessRequest,
   context,
@@ -40,6 +41,36 @@ const open = (
     fakeApi({ getContext: async () => context(permissions), ...calls }),
     `/looker-core?view=admin&section=${section}`,
   );
+
+jest.setTimeout(30_000);
+
+const run = (extra: Record<string, unknown> = {}) => ({
+  id: '00000000-0000-4000-8000-00000000000a',
+  job: 'looker-sync',
+  trigger: 'schedule',
+  startedAt: '2026-12-26T03:00:00.000Z',
+  finishedAt: '2026-12-26T03:01:00.000Z',
+  outcome: 'succeeded',
+  summary: {
+    retried: 1,
+    promoted: 2,
+    departed: 3,
+    notReached: ['prod'],
+    environments: [
+      {
+        env: 'dev',
+        groups: { read: 3, notRead: 1 },
+        users: 'read',
+        roles: 'read',
+        activity: 'not_read',
+        cut: false,
+        findings: { opened: 4, resolved: 5 },
+      },
+    ],
+    offboarding: { enabled: true, removalsFiled: 6 },
+  },
+  ...extra,
+});
 
 const seats = {
   getSummary: async () => summary,
@@ -94,7 +125,9 @@ describe('Administration', () => {
   it('cancels an approved request with a reason, never a removal, and runs now', async () => {
     const cancelRequest = jest.fn(async () => accessRequest());
     const runSync = jest.fn(async () => ({ jobRunId: 'j' }));
+    const getJob = jest.fn(async () => run({ id: 'j', trigger: 'manual' }));
     await open('requests', {
+      getJob,
       listAllRequests: async () => [
         accessRequest({ id: 'a', status: 'approved' }),
         accessRequest({
@@ -126,13 +159,54 @@ describe('Administration', () => {
     );
     await userEvent.click(screen.getByRole('button', { name: 'Run now' }));
     expect(runSync).toHaveBeenCalled();
-    expect(await screen.findByText(/^Started/)).toBeInTheDocument();
+    expect(getJob).toHaveBeenCalledWith('j');
+    const result = await screen.findByRole('list', {
+      name: 'Result of the run',
+    });
+    expect(result).toHaveTextContent(
+      'Retried 1 approved request, served 2 from the waiting list.',
+    );
+    expect(result).toHaveTextContent('Development: 1 group not read');
+    expect(result).toHaveTextContent('Development: activity not read');
+    expect(result).toHaveTextContent('prod: not reached');
+    expect(result).toHaveTextContent('3 accounts gone from the directory');
+    expect(result).toHaveTextContent('6 removals filed');
   });
 
-  it('says that an empty drift list proves nothing', async () => {
-    await open('drift', { listDrift: async () => [] });
+  it('says that an empty drift list proves nothing before anything was read', async () => {
+    await open('drift', {
+      listDrift: async () => [],
+      listJobs: async () => [],
+    });
     expect(screen.getByText(/does not mean there is none/)).toBeInTheDocument();
     expect(screen.getByText('No finding recorded')).toBeInTheDocument();
+  });
+
+  it('says when drift was last read and what was not', async () => {
+    await open('drift', {
+      listDrift: async () => [
+        {
+          id: 1,
+          env: 'dev',
+          type: 'departed_user',
+          subjectEmail: 'user-002@example.com',
+          details: {},
+          firstSeenAt: '2026-12-20T03:00:00.000Z',
+          lastSeenAt: '2026-12-26T03:00:00.000Z',
+        },
+      ],
+      listJobs: async () => [run({ job: 'other', outcome: 'failed' }), run()],
+    });
+    expect(
+      screen.getByText(/Last read: 2026-12-26 03:01 UTC, succeeded/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('list', { name: 'Result of the run' }),
+    ).toHaveTextContent('Development: activity not read');
+    expect(screen.getByRole('grid')).toHaveTextContent(
+      'Account gone from the directory, still holding a seat',
+    );
+    expect(screen.queryByText(/Not automatic/)).not.toBeInTheDocument();
   });
 
   it('searches the audit log with the addresses in the call, not in the address of the page', async () => {
@@ -165,5 +239,198 @@ describe('Administration', () => {
       from: '2026-12-01T00:00:00.000Z',
     });
     expect(window.location.href).not.toContain('user-002');
+  });
+
+  const unread = {
+    ...row('total', 7),
+    idleOver30: 0,
+    activityNotRead: 7,
+    monthlyCost: 330.2,
+    annualCost: 3962.4,
+    unpricedSeats: 2,
+  };
+  const partly = {
+    ...row('domain-beta', 4),
+    idleOver30: 1,
+    activityNotRead: 1,
+    activityOld: 1,
+    oldestReadAt: '2026-12-01T03:00:00.000Z',
+  };
+  const figures = {
+    ...summary,
+    totals: unread,
+    byDomain: [{ ...unread, key: 'domain-alpha' }, partly],
+    byEnvironment: [row('dev', 5)],
+    unseatedMembers: {
+      count: 2,
+      monthlyCost: 60,
+      annualCost: 720,
+      unpriced: 0,
+      readAt: '2026-12-26T03:00:00.000Z',
+    },
+  };
+
+  it('never gives what was not read as zero, nor a total as whole when seats are not priced', async () => {
+    let exported = '';
+    const RealBlob = window.Blob;
+    jest.spyOn(window, 'Blob').mockImplementation((parts, options) => {
+      exported = String(parts![0]);
+      return new RealBlob(parts, options);
+    });
+    URL.createObjectURL = () => 'blob:x';
+    URL.revokeObjectURL = () => {};
+    jest
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+    await open('seats', {
+      ...seats,
+      getSummary: async () => figures,
+      getContext: async () => context(admin, { currency: 'EUR' }),
+    });
+    const [alpha, beta] = within(screen.getByRole('grid', { name: 'By team' }))
+      .getAllByRole('row')
+      .slice(1);
+    expect(alpha).toHaveTextContent('Not read');
+    expect(alpha).toHaveTextContent('330.2 EUR (2 seats not priced)');
+    expect(beta).toHaveTextContent('1 (2 not read or old)');
+    expect(screen.getByRole('region', { name: 'Seats' })).toHaveTextContent(
+      'Cost a month: 330.2 EUR (2 seats not priced)',
+    );
+    expect(
+      screen.getByRole('region', { name: 'Members without a seat' }),
+    ).toHaveTextContent('2');
+    expect(
+      screen.getByRole('grid', { name: 'By environment' }),
+    ).toHaveTextContent('Development');
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Export this summary (JSON)' }),
+    );
+    const json = JSON.parse(exported);
+    expect(json.currency).toBe('EUR');
+    expect(json.totals).toMatchObject({
+      idleOver30: 'not read',
+      idleOver60: 'not read',
+    });
+    expect(json.byDomain[1].idleOver30).toBe(1);
+  });
+
+  it('pages the audit log, filters it and reads it again, whatever order the entries come in', async () => {
+    const entry = (id: number) => ({
+      id,
+      occurredAt: '2026-12-01T10:00:00.000Z',
+      actor: `user-01${id % 10}@example.com`,
+      action: 'looker.request.approve',
+      target: 'user-002@example.com',
+      dryRun: false,
+    });
+    const answers = [
+      [entry(3), entry(2), entry(1)],
+      [entry(1), entry(3)],
+      [entry(3), entry(1)],
+      [entry(2), entry(3), entry(1)],
+    ];
+    let read = 0;
+    const searchAudit = jest.fn(async () => ({
+      total: 120,
+      items: answers[Math.min(read++, 3)],
+    }));
+    await open('audit', { searchAudit });
+    const newer = () => screen.getByRole('button', { name: 'Newer' });
+    expect(newer()).toBeDisabled();
+    await userEvent.type(
+      screen.getByRole('textbox', { name: /^Actor/ }),
+      ' user-001@example.com {Enter}',
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Older' }));
+    expect(searchAudit).toHaveBeenLastCalledWith({
+      limit: 50,
+      offset: 50,
+      actor: 'user-001@example.com',
+    });
+    expect(screen.getByText(/showing 51 to 52/)).toBeInTheDocument();
+    await userEvent.click(newer());
+    expect(searchAudit).toHaveBeenLastCalledWith({
+      limit: 50,
+      offset: 0,
+      actor: 'user-001@example.com',
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(screen.getByText(/showing 1 to 3/)).toBeInTheDocument();
+    expect(screen.getAllByText('user-002@example.com')).toHaveLength(3);
+  });
+
+  it('keeps cancel and run now for who manages', async () => {
+    await open(
+      'requests',
+      {
+        listAllRequests: async () => [
+          accessRequest({ id: 'a', status: 'approved' }),
+        ],
+      },
+      { readAdmin: true, readRequests: true },
+    );
+    expect(screen.getByRole('listitem')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /^Cancel the request/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Run now' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('says why a run could not start, and reads the list again after a refused cancellation', async () => {
+    const listAllRequests = jest
+      .fn()
+      .mockResolvedValueOnce([accessRequest({ id: 'a', status: 'approved' })])
+      .mockResolvedValue([]);
+    await open('requests', {
+      listAllRequests,
+      runSync: async () => {
+        throw new LookerApiError('UPSTREAM_UNAVAILABLE', 'Down', 503);
+      },
+      cancelRequest: async () => {
+        throw new LookerApiError('NOT_CANCELLABLE', 'Applied', 409);
+      },
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Run now' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'UPSTREAM_UNAVAILABLE',
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: /^Cancel the request:/ }),
+    );
+    const dialog = screen.getByRole('dialog');
+    await userEvent.type(within(dialog).getByRole('textbox'), 'Left');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Cancel the request' }),
+    );
+    await within(dialog).findByRole('alert');
+    expect(listAllRequests).toHaveBeenCalledTimes(2);
+    await userEvent.click(
+      within(dialog).getAllByRole('button', { name: 'Close' })[1],
+    );
+    expect(
+      screen.getByText('Nothing is waiting to be applied.'),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(document.activeElement?.tagName).toBe('H2'));
+  });
+
+  it('waits for a run to end, then reads the waiting requests again', async () => {
+    const listAllRequests = jest.fn(async () => []);
+    const getJob = jest
+      .fn()
+      .mockResolvedValueOnce(run({ outcome: 'running' }))
+      .mockResolvedValue(run({ outcome: 'failed' }));
+    await open('requests', {
+      listAllRequests,
+      runSync: async () => ({ jobRunId: 'j' }),
+      getJob,
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Run now' }));
+    expect(
+      await screen.findByText('Run finished: failed.', {}, { timeout: 5_000 }),
+    ).toBeInTheDocument();
+    expect(getJob).toHaveBeenCalledTimes(2);
+    expect(listAllRequests).toHaveBeenCalledTimes(2);
   });
 });
