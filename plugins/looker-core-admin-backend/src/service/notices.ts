@@ -342,10 +342,12 @@ async function deliver(
       const before = (await o.store.noticesOf(request.id)).filter(
         n => n.recipient === notice.recipient && n.event !== event,
       );
-      if (before.some(n => !n.outcome)) {
-        return expired ? 'skipped' : undefined;
+      if (
+        before.some(n => !n.outcome) ||
+        before.at(-1)?.outcome !== 'sent_not_yet'
+      ) {
+        return 'skipped';
       }
-      if (before.at(-1)?.outcome !== 'sent_not_yet') return 'skipped';
     }
     const words = renderNotice(event, vars, {
       status: request.status,

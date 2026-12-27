@@ -371,6 +371,18 @@ describe.each(databases.eachSupportedId())(
         status: 'approved',
       });
       await h.write(h.store, 'fail', { ...r, requestType: 'revoke' });
+      // The take-back of an access never given, and the offboarding of a departed account.
+      const removed = {
+        ...r,
+        requestType: 'revoke' as const,
+        status: 'revoked' as const,
+        requesterEmail: approver,
+      };
+      await h.write(h.store, 'revoke', { ...removed, undoes: r.id });
+      await h.write(h.store, 'revoke', {
+        ...removed,
+        requesterEmail: 'system:looker-sync',
+      });
       expect(await knex(LOOKER_TABLES.outbox)).toHaveLength(0);
     });
 
@@ -442,6 +454,30 @@ describe.each(databases.eachSupportedId())(
       expect(mail(h, 'accessInPlace').text).toContain('The access is in place');
     });
 
+    it('leaves it to an earlier message still to go, which will say it', async () => {
+      const h = await setup();
+      const r = await h.service.createRequest(who(1), ask(who(1), VIEW));
+      await knex(LOOKER_TABLES.outbox).del();
+      const row = (event: string) => ({
+        event,
+        requestId: r.id,
+        recipient: who(1),
+        vars: {},
+        at: new Date(START).toISOString(),
+      });
+      await h.store.enqueueNotice(row('requestApproved'));
+      await h.store.enqueueNotice(row('waitlistPlace'));
+      await knex(LOOKER_TABLES.outbox)
+        .where({ event: 'requestApproved' })
+        .update({ next_attempt_at: new Date(START + 3_600_000) });
+      await knex(LOOKER_TABLES.outbox)
+        .where({ event: 'waitlistPlace' })
+        .update({ done_at: new Date(START), outcome: 'sent_not_yet' });
+      await h.store.enqueueNotice(row('accessInPlace'));
+      await h.pass();
+      expect(h.send).not.toHaveBeenCalled();
+    });
+
     it('does not repeat it to whoever was already told it was in place', async () => {
       const h = await setup();
       await h.service.createRequest(who(1), ask(who(1), VIEW));
@@ -497,6 +533,29 @@ describe.each(databases.eachSupportedId())(
         'reached nobody',
       );
       expect(JSON.stringify(h.logger.warn.mock.calls)).not.toContain('@');
+    });
+
+    it('does not call unheard a request of which one approver was told', async () => {
+      const h = await setup();
+      const a = await h.service.createRequest(who(1), ask(who(1)));
+      await h.store.enqueueNotice({
+        event: 'requestReceived',
+        requestId: a.id,
+        recipient: 'second@example.com',
+        vars: {},
+        at: new Date(START).toISOString(),
+      });
+      h.send.mockResolvedValueOnce({ status: 'sent', provider: 'test' });
+      h.send.mockResolvedValue({
+        status: 'skipped',
+        provider: 'test',
+        reason: 'no-recipient',
+      });
+      await h.pass();
+      expect((await jobs(h))[0].summary).toMatchObject({
+        unreached: 1,
+        requestsWithNoApproverTold: [],
+      });
     });
 
     it('records a request for which there is nobody to ask', async () => {
@@ -571,6 +630,11 @@ describe.each(databases.eachSupportedId())(
       'in place': { status: 'provisioned', seated: true },
       'removed or replaced since': { status: 'provisioned', seated: false },
       'being removed': { status: 'provisioned', seated: true, leaving: true },
+      'approved, being removed': {
+        status: 'approved',
+        seated: false,
+        leaving: true,
+      },
       rejected: { status: 'rejected', seated: false },
       'rejected, then given again': { status: 'rejected', seated: true },
       withdrawn: { status: 'withdrawn', seated: false },
@@ -578,14 +642,15 @@ describe.each(databases.eachSupportedId())(
     } as const;
     /** What is said: `in` the access is there, `not` not yet, `said` something else, `-` nothing. */
     const TABLE: Record<(typeof EVENTS)[number], string> = {
-      requestReceived: 'said - - - - - - - - -',
-      requestApproved: '- not not in - - - - - -',
-      waitlistPlace: '- - not in - - - - - -',
-      accessInPlace: '- - - in - - - - - -',
-      requestRejected: 'said said said said said said said said said said',
-      requestWithdrawn: 'said said said said said said said said said said',
-      accessFailed: 'said said said said said said said said said said',
-      seatRemoved: 'said said said - said - said - said said',
+      requestReceived: 'said - - - - - - - - - -',
+      requestApproved: '- not not in - - - - - - -',
+      waitlistPlace: '- - not in - - - - - - -',
+      accessInPlace: '- - - in - - - - - - -',
+      requestRejected: 'said said said said said said said said said said said',
+      requestWithdrawn:
+        'said said said said said said said said said said said',
+      accessFailed: 'said said said said said said said said said said said',
+      seatRemoved: 'said said said - said - said said - said said',
     };
 
     it.each(EVENTS)('says nothing false in a late %s', event => {
