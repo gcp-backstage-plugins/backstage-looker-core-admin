@@ -145,6 +145,33 @@ export interface Config {
       [roleName: string]: 'developer' | 'standard' | 'viewer';
     };
 
+    /** What the scheduled sync may do beyond reading. */
+    sync?: {
+      /**
+       * Remove a seat holder the directory reports as inactive, through the shadow write boundary. Default false.
+       * @visibility backend
+       */
+      offboardDeparted?: boolean;
+      /**
+       * A run that would remove more than this share of all seats (at least one seat) removes nothing. Default 0.1.
+       * @visibility backend
+       */
+      maxRemovalShare?: number;
+      /** Days without a good read after which a seat's figures are said old. Default 2. */
+      maxReadAgeDays?: number;
+      /**
+       * Days a group member may stay without ever signing in before it is reported. Default 14.
+       * @visibility backend
+       */
+      orphanGraceDays?: number;
+    };
+
+    /**
+     * The currency of the unit costs, said after the amounts (for example `EUR`). Nothing is converted.
+     * @visibility backend
+     */
+    currency?: string;
+
     /** Schedules of the lifecycle jobs (cron, UTC). */
     schedule?: {
       /** @default "0 *\/3 * * *" */
@@ -173,6 +200,8 @@ export interface Config {
             lastLoginAt?: string;
             lastQueryAt?: string;
             queries30d?: string;
+            /** The date of a query (History "Created Date"), filtered for `queries30d`. */
+            queryDate?: string;
           };
         };
       };

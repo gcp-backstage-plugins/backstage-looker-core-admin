@@ -1,6 +1,6 @@
 /** What waits (for an approver, a seat or a write), and "run now". */
 import { useApi } from '@backstage/core-plugin-api';
-import { Alert, Button, Flex, Text } from '@backstage/ui';
+import { Button, Flex, Text } from '@backstage/ui';
 import { KpiTile } from '@gcp-backstage/backstage-plugin-gcp-core-react';
 import type {
   AccessRequestDto,
@@ -9,11 +9,15 @@ import type {
 import { useCallback, useState } from 'react';
 import { lookerApiRef } from '../api';
 import { ConfirmDialog } from './ConfirmDialog';
-import { day, errorText, type ErrorText } from './format';
+import { day } from './format';
+import { RunNow } from './RunNow';
 import { Entry, EntryList, Section } from './Section';
 import { ReadState } from './states';
 import { groupLabel } from './text';
 import { useLoad } from './useLoad';
+import { useNotice } from './useNotice';
+
+const HEADING = 'looker-unapplied';
 
 export function WaitingView(props: { context: LookerContext }) {
   const api = useApi(lookerApiRef);
@@ -27,24 +31,7 @@ export function WaitingView(props: { context: LookerContext }) {
     }, [api]),
   );
   const [cancelled, setCancelled] = useState<AccessRequestDto>();
-  const [started, setStarted] = useState<string>();
-  const [failed, setFailed] = useState<ErrorText>();
-  const [busy, setBusy] = useState(false);
-
-  const run = async () => {
-    setBusy(true);
-    setStarted(undefined);
-    setFailed(undefined);
-    try {
-      await api.runSync();
-      setStarted(
-        'Started. What it applied is in the audit log; read this page again in a moment.',
-      );
-    } catch (e) {
-      setFailed(errorText(e));
-    }
-    setBusy(false);
-  };
+  const { notice, say, focus } = useNotice();
 
   return (
     <ReadState what="The waiting requests" load={load}>
@@ -64,29 +51,11 @@ export function WaitingView(props: { context: LookerContext }) {
             </Flex>
             {props.context.permissions.manage && (
               <Section title="Apply what waits">
-                <Text as="p">
-                  Nothing retries by itself yet. This retries the approved
-                  requests and serves the waiting list.
-                </Text>
-                <Flex>
-                  <Button isPending={busy} onPress={run}>
-                    Run now
-                  </Button>
-                </Flex>
-                <div role="status">
-                  {started && <Alert status="success" icon title={started} />}
-                </div>
-                {failed && (
-                  <Alert
-                    role="alert"
-                    status="danger"
-                    icon
-                    title={`${failed.message} (${failed.code})`}
-                  />
-                )}
+                <RunNow context={props.context} onDone={load.reload} />
               </Section>
             )}
-            <Section title="Approved, not applied yet">
+            {notice}
+            <Section title="Approved, not applied yet" headingId={HEADING}>
               {unapplied.length === 0 ? (
                 <Text as="p">Nothing is waiting to be applied.</Text>
               ) : (
@@ -133,9 +102,14 @@ export function WaitingView(props: { context: LookerContext }) {
                 onConfirm={reason => api.cancelRequest(cancelled.id, reason)}
                 onDone={() => {
                   setCancelled(undefined);
+                  say('Request cancelled.');
                   load.reload();
                 }}
-                onClose={() => setCancelled(undefined)}
+                onRefused={load.reload}
+                onClose={refused => {
+                  setCancelled(undefined);
+                  if (refused) focus(HEADING);
+                }}
               />
             )}
           </Flex>

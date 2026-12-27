@@ -74,7 +74,9 @@ export function AuditView() {
                   `, showing ${offset + 1} to ${offset + page.items.length}`}
               </Text>
               <Scroll label="Audit entries">
+                {/* The shared table names rows by their place: a new answer is a new table. */}
                 <AuditLogTable
+                  key={page.items.map(e => e.id).join()}
                   entries={page.items.map(e => ({
                     ...e,
                     occurredAt: new Date(e.occurredAt),

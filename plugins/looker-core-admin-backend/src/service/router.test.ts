@@ -38,7 +38,7 @@ const ALL = [
   'looker.admin.manage',
 ];
 
-function config(secondEnv = false): LookerCoreAdminConfig {
+function config(secondEnv = false, viewerUnitCost = 30): LookerCoreAdminConfig {
   const r = readLookerCoreAdminConfig(
     {
       shadowMode: false,
@@ -62,7 +62,10 @@ function config(secondEnv = false): LookerCoreAdminConfig {
         cloudIdentity: { mode: 'google' },
         directory: { mode: 'gcp-core' },
       },
-      tiers: { viewer: { monthlyUnitCost: 30 }, developer: {} },
+      tiers: {
+        viewer: { monthlyUnitCost: viewerUnitCost },
+        developer: {},
+      },
       governance: {
         defaultApprovers: ['approver@example.com'],
         minJustificationLength: 5,
@@ -82,6 +85,7 @@ function config(secondEnv = false): LookerCoreAdminConfig {
             groupEmail: 'looker-alpha-viewers@example.com',
             managerEmail: 'manager@example.com',
             costCenter: '=cmd|calc',
+            catalogEntityRef: 'group:default/alpha-viewers',
             preApproved: true,
             seatCap: 5,
           },
@@ -190,9 +194,11 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     opts: {
       allowed?: string[];
       health?: 'ok' | 'degraded';
+      writesRefused?: boolean;
       identityError?: Error;
       secondEnv?: boolean;
       inactive?: string[];
+      viewerUnitCost?: number;
     } = {},
   ) {
     for (const t of [
@@ -202,10 +208,11 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       LOOKER_TABLES.audit,
       LOOKER_TABLES.jobRuns,
       LOOKER_TABLES.drift,
+      LOOKER_TABLES.sightings,
     ]) {
       await knex(t).del();
     }
-    const cfg = config(opts.secondEnv);
+    const cfg = config(opts.secondEnv, opts.viewerUnitCost);
     const store = new LookerStore(knex);
     await store.syncManagedGroups(cfg.governance.managedGroups);
     const groups = createSimulatedCloudIdentityGroupsClient({
@@ -257,6 +264,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       service,
       knex,
       health: () => opts.health ?? 'ok',
+      writesRefused: opts.writesRefused,
     });
     const app = express().use('/api/looker-core-admin', router);
     return { app, router, store, groups, permissions, knex };
@@ -870,7 +878,17 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     ]);
     const filed = await call(app, '/v1/requests', grant(DEV));
     const gone = await call(app, `/v1/requests/${filed.body.id}/withdraw`, {});
-    expect([gone.status, gone.body.reason]).toEqual([200, 'WITHDRAWN']);
+    expect([gone.status, gone.body.status, gone.body.reason]).toEqual([
+      200,
+      'withdrawn',
+      null,
+    ]);
+    const listed = await request(app)
+      .get('/api/looker-core-admin/v1/me')
+      .set(as('user-001'));
+    expect(listed.body.requests.map((r: any) => r.status)).toEqual([
+      'withdrawn',
+    ]);
   });
 
   it('serves the approvals only with looker.request.approve', async () => {
@@ -960,6 +978,56 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       expect([res.body.groups, res.body.hidden]).toEqual([[], 2]);
     });
 
+    it('gives members to who reads or manages the administration, replacement to who may', async () => {
+      const views = async (user: string, allowed: string[]) => {
+        const res = await team(user, allowed, asked);
+        const view = res.body.groups.find((g: any) => g.id === VIEW);
+        return view && [!!view.members, view.canReplace];
+      };
+      await expect(views('user-001', ['looker.admin.read'])).resolves.toEqual([
+        true,
+        false,
+      ]);
+      await expect(
+        views('user-001', ['looker.admin.manage', 'looker.user.replace']),
+      ).resolves.toEqual([true, true]);
+      await expect(views('user-001', ['looker.admin.manage'])).resolves.toEqual(
+        [true, false],
+      );
+      await expect(views('manager', [])).resolves.toEqual([true, false]);
+      await expect(
+        views('user-001', ['looker.reporting.read', 'looker.user.replace']),
+      ).resolves.toEqual([false, false]);
+    });
+
+    it('rounds money like the report, and never counts an activity that was not read', async () => {
+      const { app, store } = await setup({
+        allowed: [],
+        viewerUnitCost: 120.1,
+      });
+      for (const n of [2, 3, 4]) {
+        await store.insertMembership({
+          userEmail: `user-00${n}@example.com`,
+          groupId: VIEW,
+          source: 'portal',
+          provisionedAt: '2026-01-10T00:00:00.000Z',
+          status: 'active',
+        });
+      }
+      const res = await request(app)
+        .post('/api/looker-core-admin/v1/team-seats')
+        .set(as('manager'))
+        .send(asked);
+      const view = res.body.groups.find((g: any) => g.id === VIEW);
+      expect(view).toMatchObject({
+        seats: 3,
+        monthlyCost: 360.3,
+        idleOver30: 0,
+        activityNotRead: 3,
+      });
+      expect(view.members[0]).toMatchObject({ activity: 'not_read' });
+    });
+
     it('selects by group address or catalog entity, in the body', async () => {
       const byGroup = await team('manager', [], {
         groupEmails: ['Looker-Alpha-Viewers@example.com'],
@@ -969,6 +1037,10 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
         entityRef: 'group:default/nobody',
       });
       expect(none.body.groups).toEqual([]);
+      const byEntity = await team('manager', [], {
+        entityRef: 'group:default/alpha-viewers',
+      });
+      expect(byEntity.body.groups.map((g: any) => g.id)).toEqual([VIEW]);
       expect((await team('manager', [], {})).status).toBe(400);
     });
   });
@@ -1005,6 +1077,33 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect(res.body.decides).toBe(false);
     expect((await get('manager')).body.decides).toBe(true);
     expect(JSON.stringify(res.body)).not.toContain('@');
+  });
+
+  it('says shadow mode when either switch refuses the writes', async () => {
+    const context = async (writesRefused: boolean) => {
+      const { app } = await setup({ writesRefused });
+      const { body } = await request(app)
+        .get('/api/looker-core-admin/v1/context')
+        .set(as('user-001'));
+      return [body.shadowMode, body.environments[0].shadowMode];
+    };
+    expect(await context(false)).toEqual([false, false]);
+    expect(await context(true)).toEqual([true, true]);
+  });
+
+  it('knows who decides: a default approver or the manager of an active group', async () => {
+    const { app, store } = await setup();
+    const decides = async (user: string) =>
+      (
+        await request(app)
+          .get('/api/looker-core-admin/v1/context')
+          .set(as(user))
+      ).body.decides;
+    expect(await decides('approver')).toBe(true);
+    expect(await decides('other-manager')).toBe(true);
+    expect(await decides('user-001')).toBe(false);
+    await store.syncManagedGroups([]);
+    expect(await decides('other-manager')).toBe(false);
   });
 
   it('keeps the internal fields of a request out of the answers', async () => {
@@ -1139,6 +1238,11 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     await call('get', '/v1/context');
     await call('post', '/v1/requests/preview', { body: { groupId: DEV } });
     await act('withdraw', (await file('user-006', {}, DEV)).id, {}, 'user-006');
+    await call('get', '/v1/admin/jobs', { as: 'manager' });
+    await call('get', '/v1/admin/jobs/{id}', {
+      as: 'manager',
+      url: `/v1/admin/jobs/${jobRunId}`,
+    });
     await call('get', '/v1/health');
     await call('get', '/v1/groups');
     await call('get', '/v1/reporting/summary');
@@ -1221,6 +1325,118 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       .get('/api/looker-core-admin/v1/reporting/export.csv?delimiter=|')
       .set(as('user-001'));
     expect(bad.status).toBe(400);
+  });
+
+  describe('how old a figure is (#20)', () => {
+    const DAY = 86_400_000;
+    const ago = (days: number) =>
+      new Date(Date.now() - days * DAY).toISOString();
+
+    /** A seat idle 70 days, last read `read` days ago; `undefined`: never read. */
+    async function seated(read?: number, provisioned = 100) {
+      const h = await setup();
+      await h.store.insertMembership({
+        userEmail: 'user-001@example.com',
+        groupId: VIEW,
+        source: 'portal',
+        provisionedAt: ago(provisioned),
+        status: 'active',
+        idleDays: 70,
+        queries30d: 3,
+        ...(read === undefined ? {} : { activityReadAt: ago(read) }),
+      });
+      const get = async (path: string) =>
+        request(h.app)
+          .get(`/api/looker-core-admin/v1${path}`)
+          .set(as('user-001'));
+      const csv = async () => {
+        const [header, row] = (
+          await get('/reporting/export.csv?delimiter=;')
+        ).text
+          .trim()
+          .split('\r\n')
+          .map(l => l.split(';').map(v => v.replace(/^"(.*)"$/, '$1')));
+        return Object.fromEntries(header.map((k, i) => [k, row[i]]));
+      };
+      return { h, get, csv };
+    }
+
+    it('reads as current within the limit', async () => {
+      const { get, csv } = await seated(1);
+      expect((await get('/me')).body.seats[0]).toMatchObject({
+        activity: 'read',
+        activityLabel: 'read',
+        idleDays: 70,
+        queries30d: 3,
+      });
+      const totals = (await get('/reporting/summary')).body.totals;
+      expect(totals).toMatchObject({
+        idleOver60: 1,
+        activityOld: 0,
+        activityNotRead: 0,
+      });
+      expect(totals.oldestReadAt.slice(0, 10)).toBe(ago(1).slice(0, 10));
+      expect(await csv()).toMatchObject({ activity: 'read', idleDays: '70' });
+    });
+
+    it('past the limit is old, and idle stops being counted as current', async () => {
+      const { get, csv } = await seated(45);
+      const label = `old, last read on ${ago(45).slice(0, 10)}`;
+      const seat = (await get('/me')).body.seats[0];
+      expect(seat).toMatchObject({ activity: 'old', activityLabel: label });
+      expect(seat.idleDays).toBeUndefined();
+      expect(seat.queries30d).toBeUndefined();
+      expect((await get('/reporting/summary')).body.totals).toMatchObject({
+        idleOver30: 0,
+        idleOver60: 0,
+        activityOld: 1,
+      });
+      expect(await csv()).toMatchObject({
+        activity: label,
+        idleDays: '',
+      });
+    });
+
+    it('never read: no idle days, although the column holds some', async () => {
+      const { get, csv } = await seated(undefined);
+      expect((await get('/me')).body.seats[0]).toMatchObject({
+        activity: 'not_read',
+        activityLabel: 'not read',
+      });
+      expect(await csv()).toMatchObject({
+        activity: 'not read',
+        idleDays: '',
+        lastQueryAt: '',
+      });
+    });
+
+    it('says a last query older than the history, when nothing is known of it', async () => {
+      expect((await (await seated(1)).csv()).lastQueryAt).toBe(
+        'older than the history',
+      );
+      expect((await (await seated(1, 30)).csv()).lastQueryAt).toBe('');
+    });
+
+    it('counts the members without a seat beside the seats, with what they would cost', async () => {
+      const { h, get } = await seated(1);
+      await h.store.recordSightings(
+        VIEW,
+        ['user-001@example.com', 'user-002@example.com'],
+        ago(1),
+      );
+      await h.store.recordSightings(DEV, ['user-003@example.com'], ago(2));
+      const body = (await get('/reporting/summary')).body;
+      expect(body.totals.seats).toBe(1);
+      expect(body.unseatedMembers).toMatchObject({
+        count: 2,
+        monthlyCost: 30,
+        annualCost: 360,
+        unpriced: 1,
+      });
+      expect(body.unseatedMembers.readAt.slice(0, 10)).toBe(
+        ago(2).slice(0, 10),
+      );
+    });
   });
 
   it('pages the audit log and filters it by group', async () => {

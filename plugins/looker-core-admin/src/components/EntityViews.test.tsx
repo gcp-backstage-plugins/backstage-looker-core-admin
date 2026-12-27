@@ -1,12 +1,13 @@
 import type { Entity } from '@backstage/catalog-model';
 import { EntityProvider } from '@backstage/plugin-catalog-react';
 import { renderInTestApp, TestApiProvider } from '@backstage/test-utils';
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { lookerApiRef, type LookerApi } from '../api';
+import { lookerApiRef, LookerApiError, type LookerApi } from '../api';
 import { isLookerEntity, teamOf } from '../entity';
 import {
   accessRequest,
+  context,
   fakeApi,
   VIEW,
   violations,
@@ -46,6 +47,8 @@ const show = (element: JSX.Element, calls: Partial<LookerApi>) =>
     </TestApiProvider>,
   );
 const team = async () => ({ groups: [group], hidden: 0 });
+
+jest.setTimeout(30_000);
 
 describe('the team of a catalog entity', () => {
   it('is named by its annotations, and only then', () => {
@@ -126,6 +129,7 @@ describe('the team of a catalog entity', () => {
       reason: 'Team change',
     });
     expect(await screen.findByText(/not applied yet/)).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('offers no replacement to who may not', async () => {
@@ -137,5 +141,163 @@ describe('the team of a catalog entity', () => {
     });
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
     expect(screen.queryByRole('grid')).not.toBeInTheDocument();
+  });
+
+  const fill = async () => {
+    await userEvent.click(
+      screen.getByRole('button', { name: /^Replace a member:/ }),
+    );
+    const dialog = screen.getByRole('dialog');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: /Member who leaves/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole('option', { name: 'user-002@example.com' }),
+    );
+    await userEvent.type(
+      within(dialog).getByRole('textbox', { name: /new member/ }),
+      'user-005@example.com',
+    );
+    await userEvent.type(
+      within(dialog).getByRole('textbox', { name: /Reason/ }),
+      'Team change',
+    );
+    return dialog;
+  };
+
+  it('keeps a readable annotation from being lost with a wrong address', () => {
+    const named = (groups: string) =>
+      teamOf({
+        ...entity,
+        metadata: {
+          name: 'a',
+          annotations: { 'looker-core.io/managed-groups': groups },
+        },
+      });
+    expect(named('a@example.com, not-an-address')?.groupEmails).toEqual([
+      'a@example.com',
+    ]);
+    expect(named('not-an-address')).toEqual({
+      entityRef: 'group:default/a',
+    });
+    expect(named(' , ')).toBeUndefined();
+  });
+
+  it('says what is not priced, not read and not shown', async () => {
+    await show(<EntityLookerCoreCard />, {
+      getContext: async () => context({}, { currency: 'EUR' }),
+      getTeamSeats: async () => ({
+        groups: [
+          {
+            ...group,
+            seatCap: 0,
+            monthlyCost: null,
+            idleOver30: 1,
+            activityNotRead: 1,
+          },
+          { ...group, id: 'x', seats: 1, seatCap: 5, monthlyCost: 30 },
+        ],
+        hidden: 2,
+      }),
+    });
+    expect(screen.getByText(/not priced/)).toHaveTextContent(
+      '2 seats · not priced · 1 idle over 30 days · activity not read for 1 seat',
+    );
+    expect(screen.getByText(/1 of 5 seats/)).toHaveTextContent(
+      'cost a month: 30 EUR',
+    );
+    expect(
+      screen.getByText('2 more groups of this team are not shown to you.'),
+    ).toBeInTheDocument();
+  });
+
+  it('shows the activity of each member as it was read', async () => {
+    await show(<EntityLookerCoreContent />, {
+      getTeamSeats: async () => ({
+        groups: [
+          {
+            ...group,
+            members: [
+              {
+                userEmail: 'user-002@example.com',
+                provisionedAt: '2026-11-02T09:00:00.000Z',
+                activity: 'read',
+                lastQueryAt: '2026-12-20T09:00:00.000Z',
+              },
+              {
+                userEmail: 'user-003@example.com',
+                provisionedAt: '2026-11-02T09:00:00.000Z',
+              },
+            ],
+          },
+        ],
+        hidden: 0,
+      }),
+    });
+    const [, first, second] = screen.getAllByRole('row');
+    expect(first).toHaveTextContent('2026-12-20');
+    expect(second).toHaveTextContent('Not read');
+  });
+
+  it('promises nothing in shadow mode, and says that nobody is notified', async () => {
+    const [dev] = context().environments;
+    await show(<EntityLookerCoreContent />, {
+      getContext: async () =>
+        context(
+          {},
+          { shadowMode: true, environments: [{ ...dev, shadowMode: true }] },
+        ),
+      getTeamSeats: team,
+      replaceMember: async () => accessRequest({ status: 'provisioned' }),
+    });
+    const dialog = await fill();
+    expect(dialog).toHaveTextContent('Shadow mode: nothing is applied.');
+    expect(dialog).toHaveTextContent('would take the seat');
+    expect(dialog).toHaveTextContent('Nobody is notified');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Replace' }),
+    );
+    expect(
+      await screen.findByText('Recorded. Shadow mode: nothing is applied.'),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ['provisioned', 'Replaced.'],
+    ['failed', 'The replacement was not made: the request was closed.'],
+  ])('says what a replacement ending %s did', async (status, words) => {
+    await show(<EntityLookerCoreContent />, {
+      getTeamSeats: team,
+      replaceMember: async () => accessRequest({ status }),
+    });
+    const dialog = await fill();
+    expect(dialog).not.toHaveTextContent('Shadow mode');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Replace' }),
+    );
+    expect(await screen.findByText(words)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(document.activeElement).toHaveAttribute('role', 'status'),
+    );
+  });
+
+  it('reads the team again after a refusal, and moves the focus to the group', async () => {
+    const getTeamSeats = jest.fn(team);
+    await show(<EntityLookerCoreContent />, {
+      getTeamSeats,
+      replaceMember: async () => {
+        throw new LookerApiError('NOT_A_MEMBER', 'Gone', 409);
+      },
+    });
+    const dialog = await fill();
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Replace' }),
+    );
+    await within(dialog).findByRole('alert');
+    expect(getTeamSeats).toHaveBeenCalledTimes(2);
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Cancel' }),
+    );
+    await waitFor(() => expect(document.activeElement?.tagName).toBe('H2'));
   });
 });

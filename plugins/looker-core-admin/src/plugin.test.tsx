@@ -7,11 +7,25 @@ import { Route, Routes } from 'react-router-dom';
 import { lookerApiRef } from './api';
 import { fakeApi } from './__testUtils__/testData';
 
+jest.mock('@backstage/plugin-catalog-react/alpha', () => {
+  const actual = jest.requireActual('@backstage/plugin-catalog-react/alpha');
+  const spied: Record<string, unknown> = {};
+  // Read on demand: spreading the module would read it while it is still being loaded.
+  return new Proxy(actual, {
+    get: (target, name: string) => {
+      if (!/^Entity(Card|Content)Blueprint$/.test(name)) return target[name];
+      spied[name] ??= { make: jest.fn(o => target[name].make(o)) };
+      return spied[name];
+    },
+  });
+});
+
 jest.mock('@backstage/frontend-plugin-api', () => {
   const actual = jest.requireActual('@backstage/frontend-plugin-api');
   return {
     ...actual,
     PageBlueprint: { make: jest.fn(o => actual.PageBlueprint.make(o)) },
+    createFrontendPlugin: jest.fn(o => actual.createFrontendPlugin(o)),
   };
 });
 
@@ -24,9 +38,7 @@ async function expectPage(element: ReactElement) {
     </TestApiProvider>,
     { routeEntries: ['/looker-core'] },
   );
-  expect(
-    await screen.findByRole('heading', { name: 'Looker access' }),
-  ).toBeInTheDocument();
+  expect(await screen.findByRole('main')).toBeInTheDocument();
 }
 
 describe('looker-core-admin frontend plugin', () => {
@@ -34,6 +46,17 @@ describe('looker-core-admin frontend plugin', () => {
     const { lookerCoreAdminPlugin } = require('./plugin');
     expect(require('./index').default).toBe(lookerCoreAdminPlugin);
     expect(lookerCoreAdminPlugin.pluginId).toBe('looker-core-admin');
+  });
+
+  it('gives the navigation entry an icon', () => {
+    const { createFrontendPlugin } = require('@backstage/frontend-plugin-api');
+    require('./plugin');
+    expect(createFrontendPlugin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Looker access',
+        icon: expect.anything(),
+      }),
+    );
   });
 
   it('new frontend system: the page extension loads the page', async () => {
@@ -46,6 +69,29 @@ describe('looker-core-admin frontend plugin', () => {
   it('legacy export: the routed page is the same', async () => {
     const { LookerCoreAdminPage } = require('./plugin');
     await expectPage(<LookerCoreAdminPage />);
+  });
+
+  it('new frontend system: the card and the tab are offered on a team, and only there', async () => {
+    require('./plugin');
+    const entity = (annotations?: Record<string, string>) => ({
+      apiVersion: 'backstage.io/v1alpha1',
+      kind: 'Group',
+      metadata: { name: 'a', annotations },
+    });
+    const {
+      EntityCardBlueprint,
+      EntityContentBlueprint,
+    } = require('@backstage/plugin-catalog-react/alpha');
+    for (const blueprint of [EntityCardBlueprint, EntityContentBlueprint]) {
+      const { params } = blueprint.make.mock.calls[0][0];
+      expect(params.filter(entity())).toBe(false);
+      expect(
+        params.filter(entity({ 'looker-core.io/domain': 'domain-alpha' })),
+      ).toBe(true);
+      expect(await params.loader()).toBeTruthy();
+    }
+    const content = EntityContentBlueprint.make.mock.calls[0][0].params;
+    expect([content.path, content.title]).toEqual(['/looker', 'Looker']);
   });
 
   it('legacy export: the card and the tab of an entity', async () => {

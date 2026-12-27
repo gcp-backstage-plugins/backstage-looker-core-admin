@@ -139,6 +139,7 @@ const knownRequestStatuses = [
   'provisioned',
   'revoked',
   'failed',
+  'withdrawn',
 ] as const satisfies readonly RequestStatus[];
 // A status added to `RequestStatus` but not here fails to compile.
 const allRequestStatusesListed: Exclude<
@@ -238,6 +239,14 @@ export const seatSchema = z.looseObject({
   provisionedAt: z.string(),
   lastLoginAt: z.string().nullish(),
   idleDays: z.number().nullish(),
+  queries30d: z.number().nullish(),
+  lastQueryAt: z.string().nullish(),
+  /** `read`, `old` (past `sync.maxReadAgeDays`: no idle days nor query count) or `not_read`. */
+  activity: z.string().optional(),
+  /** The same in words: `old, last read on …`. */
+  activityLabel: z.string().optional(),
+  activityReadAt: z.string().nullish(),
+  lastQueryOlderThanHistory: z.boolean().optional(),
 });
 
 /** `GET /v1/health` (public). @public */
@@ -253,6 +262,8 @@ export const healthResponseSchema = z.looseObject({
  */
 export const contextResponseSchema = z.looseObject({
   shadowMode: z.boolean(),
+  /** The label of the unit costs (`lookerCoreAdmin.currency`), when one is configured. */
+  currency: z.string().optional(),
   minJustificationLength: z.number().int(),
   environments: z.array(
     z.looseObject({
@@ -268,6 +279,8 @@ export const contextResponseSchema = z.looseObject({
       displayName: z.string(),
       licenceTier: z.string(),
       requiresApproval: z.boolean(),
+      /** The group manager may approve requests of this tier. */
+      managerApproves: z.boolean().optional(),
     }),
   ),
   permissions: z.looseObject({
@@ -315,6 +328,8 @@ export const teamSeatsResponseSchema = z.looseObject({
       seats: z.number().int(),
       seatCap: z.number().int().optional(),
       idleOver30: z.number().int(),
+      /** Seats whose activity was not read, or read too long ago: they are not counted as idle nor as active. */
+      activityNotRead: z.number().int().optional(),
       monthlyCost: z.number().nullable(),
       canReplace: z.boolean(),
       members: z
@@ -323,7 +338,11 @@ export const teamSeatsResponseSchema = z.looseObject({
             userEmail: email,
             provisionedAt: z.string(),
             lastLoginAt: z.string().optional(),
+            lastQueryAt: z.string().optional(),
             idleDays: z.number().optional(),
+            activity: z.string().optional(),
+            activityLabel: z.string().optional(),
+            lastQueryOlderThanHistory: z.boolean().optional(),
           }),
         )
         .optional(),
@@ -362,6 +381,10 @@ const seatRowSchema = z.looseObject({
   seats: z.number(),
   idleOver30: z.number(),
   idleOver60: z.number(),
+  // Absent from the answer of a server older than this field.
+  activityNotRead: z.number().optional(),
+  activityOld: z.number().optional(),
+  oldestReadAt: z.string().nullish(),
   monthlyCost: z.number().nullable(),
   annualCost: z.number().nullable(),
   unpricedSeats: z.number(),
@@ -376,7 +399,8 @@ export const approvalsResponseSchema = z.looseObject({
       seats: z.looseObject({
         used: z.number().int(),
         cap: z.number().int().optional(),
-        tierUsed: z.number().int(),
+        /** Absent for a group manager when the tier has no cap: the other groups are not theirs. */
+        tierUsed: z.number().int().optional(),
         tierCap: z.number().int().optional(),
       }),
     }),
@@ -387,6 +411,16 @@ export type ApprovalsResponse = z.infer<typeof approvalsResponseSchema>;
 
 /** `GET /v1/reporting/summary` (the cost engine's `SeatSummary`). @public */
 export const reportingSummaryResponseSchema = z.looseObject({
+  /** Members of the managed groups without a seat: what they would cost beside the seats. */
+  unseatedMembers: z
+    .looseObject({
+      count: z.number(),
+      monthlyCost: z.number().nullable(),
+      annualCost: z.number().nullable(),
+      unpriced: z.number(),
+      readAt: z.string().nullable(),
+    })
+    .optional(),
   byTier: z.array(
     seatRowSchema.extend({
       licenceTier: z.string(),
@@ -437,6 +471,23 @@ export const auditResponseSchema = z.looseObject({
   total: z.number().int(),
 });
 
+/** A run of a job, as `job_runs` records it. @public */
+export const jobRunSchema = z.looseObject({
+  id: z.string(),
+  job: z.string(),
+  trigger: z.string(),
+  startedAt: z.string(),
+  finishedAt: z.string().optional(),
+  outcome: z.string(),
+  /** What the run read, did and could not read; counts, never an address. */
+  summary: z.record(z.string(), z.unknown()).optional(),
+});
+/** @public */
+export type JobRunDto = z.infer<typeof jobRunSchema>;
+/** `GET /v1/admin/jobs`: the latest runs. @public */
+export const jobRunsResponseSchema = z.looseObject({
+  items: z.array(jobRunSchema),
+});
 /** @public */
 export type AuditPage = z.infer<typeof auditResponseSchema>;
 /** @public */

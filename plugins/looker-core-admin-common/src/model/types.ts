@@ -79,7 +79,8 @@ export type RequestStatus =
   | 'provisioned'
   | 'revoked'
   /** The Cloud Identity write was refused for good (operator decision of 2026-12-07); the seat is released. */
-  | 'failed';
+  | 'failed'
+  | 'withdrawn';
 
 /**
  * Lifecycle of a seat (spec §5.1 `memberships.status`).
@@ -102,6 +103,8 @@ export type DriftFindingType =
   | 'direct_iam_binding'
   | 'orphaned_group_member'
   | 'unseated_group_member'
+  | 'departed_user'
+  | 'unconfirmed_account'
   | 'tier_mismatch';
 
 /** Lowercases and trims an e-mail, the identity key of the suite (SUITE.md §5). @public */

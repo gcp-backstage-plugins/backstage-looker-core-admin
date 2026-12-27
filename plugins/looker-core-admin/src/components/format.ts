@@ -11,11 +11,21 @@ export interface ErrorText {
   code: string;
   message: string;
   status?: number;
+  details?: Array<{ path: string; message: string }>;
 }
+
+/** "justification: Required", one per refused field. */
+export const fieldErrors = (error: ErrorText) =>
+  (error.details ?? []).map(d => `${d.path}: ${d.message}`).join('; ');
 
 export function errorText(e: unknown): ErrorText {
   if (e instanceof LookerApiError) {
-    return { code: e.code, message: e.message, status: e.status };
+    return {
+      code: e.code,
+      message: e.message,
+      status: e.status,
+      details: e.details,
+    };
   }
   return {
     code: 'UNKNOWN',
