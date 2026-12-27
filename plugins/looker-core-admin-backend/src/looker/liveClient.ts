@@ -291,6 +291,8 @@ export function createLiveLookerApiClient(
           z.array(userSchema),
           await call('users.list', 'GET', '/users', {
             fields: USER_FIELDS,
+            // An order of its own: without one, two pages may repeat a user and miss another.
+            sorts: 'id',
             limit: String(pageSize),
             offset: String(offset),
           }),
@@ -334,6 +336,7 @@ export function createLiveLookerApiClient(
         const page = parse(
           z.array(groupSchema),
           await call('groups.list', 'GET', '/groups', {
+            sorts: 'id',
             limit: String(pageSize),
             offset: String(offset),
           }),

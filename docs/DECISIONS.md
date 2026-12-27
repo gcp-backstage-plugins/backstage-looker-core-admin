@@ -46,10 +46,13 @@ bind until the operator accepts them; the accepted one moves to the table above 
 table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 
 - `looker.sync.offboarding` (#20, proposed 2026-12-26): departed users are only reported by default
-  (`sync.offboardDeparted: false`); when on, a run that would remove more than 10 % of all seats, at least one, removes
-  nothing. An account the directory cannot confirm is never removed.
+  (`sync.offboardDeparted: false`); when on, a run over 10 % of the seats of one environment or of all seats (at least
+  one), or cut by its time, removes nothing. An account the directory cannot confirm is never removed.
 - `looker.sync.members` (#20, proposed 2026-12-26): the sync creates no seat for a group member without one; it
-  reports them. Otherwise a member who was there before the plugin would become reclaimable.
+  reports them, and the reporting summary gives their number and estimated cost beside the seats. Otherwise a member
+  who was there before the plugin would become reclaimable.
+- `looker.sync.read-age` (#20, proposed 2026-12-26): a seat's figures not read for more than 2 days
+  (`sync.maxReadAgeDays`) are said old, with the date of the last good read, and are not counted as current.
 - `looker.cancel.scope` (#39, proposed 2026-12-25): `POST /v1/requests/{id}/cancel` closes approved grants and
   replacements only; an approved revoke answers `409 NOT_CANCELLABLE` and is retried until written, because its removal
   may already have landed. Open: how an administrator ends a removal that can never be written.

@@ -224,6 +224,14 @@ export const seatSchema = z.looseObject({
   provisionedAt: z.string(),
   lastLoginAt: z.string().nullish(),
   idleDays: z.number().nullish(),
+  queries30d: z.number().nullish(),
+  lastQueryAt: z.string().nullish(),
+  /** `read`, `old` (past `sync.maxReadAgeDays`: no idle days nor query count) or `not_read`. */
+  activity: z.string().optional(),
+  /** The same in words: `old, last read on …`. */
+  activityLabel: z.string().optional(),
+  activityReadAt: z.string().nullish(),
+  lastQueryOlderThanHistory: z.boolean().optional(),
 });
 
 /** `GET /v1/health` (public). @public */
@@ -255,6 +263,8 @@ const seatRowSchema = z.looseObject({
   idleOver60: z.number(),
   // Absent from the answer of a server older than this field.
   activityNotRead: z.number().optional(),
+  activityOld: z.number().optional(),
+  oldestReadAt: z.string().nullish(),
   monthlyCost: z.number().nullable(),
   annualCost: z.number().nullable(),
   unpricedSeats: z.number(),
@@ -262,6 +272,16 @@ const seatRowSchema = z.looseObject({
 
 /** `GET /v1/reporting/summary` (the cost engine's `SeatSummary`). @public */
 export const reportingSummaryResponseSchema = z.looseObject({
+  /** Members of the managed groups without a seat: what they would cost beside the seats. */
+  unseatedMembers: z
+    .looseObject({
+      count: z.number(),
+      monthlyCost: z.number().nullable(),
+      annualCost: z.number().nullable(),
+      unpriced: z.number(),
+      readAt: z.string().nullable(),
+    })
+    .optional(),
   byTier: z.array(
     seatRowSchema.extend({
       licenceTier: z.string(),

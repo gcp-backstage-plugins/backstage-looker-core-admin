@@ -43,6 +43,8 @@ export interface SyncConfig {
   offboardDeparted: boolean;
   /** A run that would remove more than this share of all seats (at least one) removes nothing. */
   maxRemovalShare: number;
+  /** Past this many days without a good read, the figures of a seat are said old and are not counted as current. */
+  maxReadAgeDays: number;
   /** Days a group member may stay without ever signing in before it is reported. */
   orphanGraceDays: number;
 }
@@ -97,6 +99,8 @@ export interface ActivityQuery {
     lastLoginAt: string;
     lastQueryAt: string;
     queries30d: string;
+    /** The date of a query, filtered on the last 30 days for `queries30d`. */
+    queryDate: string;
   };
 }
 
@@ -113,6 +117,7 @@ export const DEFAULT_ACTIVITY_QUERY: ActivityQuery = Object.freeze({
     lastLoginAt: 'simulated.last_login_at',
     lastQueryAt: 'simulated.last_query_at',
     queries30d: 'simulated.query_count_30d',
+    queryDate: 'simulated.query_date',
   }),
 });
 
@@ -124,6 +129,7 @@ export const LOOKER_CORE_ADMIN_DEFAULTS = {
   syncCron: '0 */3 * * *',
   activityCron: '0 6 * * *',
   maxRemovalShare: 0.1,
+  maxReadAgeDays: 2,
   orphanGraceDays: 14,
   /** Spec §4.1: the business justification is mandatory, with no minimum length given; adopters may raise it. */
   minJustificationLength: 1,
@@ -266,6 +272,7 @@ const schema = z.strictObject({
       offboardDeparted: flag.optional(),
       maxRemovalShare: configNumber(0.1, { min: 0, max: 1 }).optional(),
       orphanGraceDays: nonNegInt.optional(),
+      maxReadAgeDays: configNumber(2, { min: 1 }).optional(),
     })
     .optional(),
   providers: z
@@ -287,6 +294,7 @@ const schema = z.strictObject({
                   lastLoginAt: z.string().min(1).optional(),
                   lastQueryAt: z.string().min(1).optional(),
                   queries30d: z.string().min(1).optional(),
+                  queryDate: z.string().min(1).optional(),
                 })
                 .optional(),
             })
@@ -536,7 +544,12 @@ export function readLookerCoreAdminConfig(
   const overrides = c.providers?.lookerApi?.activityQuery;
   const activityQuery: ActivityQuery = {
     view: overrides?.view ?? DEFAULT_ACTIVITY_QUERY.view,
-    fields: { ...DEFAULT_ACTIVITY_QUERY.fields, ...overrides?.fields },
+    fields: {
+      ...DEFAULT_ACTIVITY_QUERY.fields,
+      // The History explore's "Created Date", which Google documents: a live instance need not set it.
+      ...(liveLooker ? { queryDate: 'history.created_date' } : {}),
+      ...overrides?.fields,
+    },
   };
   if (
     liveLooker &&
@@ -593,6 +606,8 @@ export function readLookerCoreAdminConfig(
           c.sync?.maxRemovalShare ?? LOOKER_CORE_ADMIN_DEFAULTS.maxRemovalShare,
         orphanGraceDays:
           c.sync?.orphanGraceDays ?? LOOKER_CORE_ADMIN_DEFAULTS.orphanGraceDays,
+        maxReadAgeDays:
+          c.sync?.maxReadAgeDays ?? LOOKER_CORE_ADMIN_DEFAULTS.maxReadAgeDays,
       },
       roleTierFallback,
       activityQuery,

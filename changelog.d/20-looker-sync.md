@@ -2,9 +2,11 @@
 
 - The `looker-sync` job runs on `schedule.syncCron`: it retries what waits, reads the groups, Looker and the directory,
   records the last activity of each seat and the drift findings, and records what it could not read as not read (#20).
-- `sync.offboardDeparted` (default `false`), `sync.maxRemovalShare`, `sync.orphanGraceDays`.
+- `sync.offboardDeparted` (default `false`), `sync.maxRemovalShare`, `sync.orphanGraceDays`, `sync.maxReadAgeDays`
+  (default 2), `providers.lookerApi.activityQuery.fields.queryDate`.
 - `GET /v1/admin/jobs` and `/v1/admin/jobs/{id}`: what each run did. Reporting gains `activityNotRead`; the CSV export
-  gains `activityReadAt`.
+  gains `activityReadAt`, `activity` and `lastQueryAt`. A figure past `sync.maxReadAgeDays` says "old, last read on …".
+  The summary gains the members without a seat, with their estimated cost.
 
 ### To do when you upgrade
 

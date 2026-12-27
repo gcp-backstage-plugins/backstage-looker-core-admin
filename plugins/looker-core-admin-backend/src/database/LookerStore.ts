@@ -99,9 +99,18 @@ export type NewMembership = Omit<StoredMembership, 'id'>;
 export type MembershipPatch = Partial<
   Omit<
     StoredMembership,
-    'id' | 'userEmail' | 'groupId' | 'lastLoginAt' | 'lastQueryAt'
+    | 'id'
+    | 'userEmail'
+    | 'groupId'
+    | 'lastLoginAt'
+    | 'lastQueryAt'
+    | 'queries30d'
   >
-> & { lastLoginAt?: string | null; lastQueryAt?: string | null };
+> & {
+  lastLoginAt?: string | null;
+  lastQueryAt?: string | null;
+  queries30d?: number | null;
+};
 
 /** @public */
 export interface StoredFinding {
@@ -253,9 +262,18 @@ function toMembership(r: any): StoredMembership {
   );
 }
 
+/** Pieces of a list small enough for one query. */
+function chunked<T>(list: readonly T[], size = 5000): T[][] {
+  return Array.from({ length: Math.ceil(list.length / size) }, (_, i) =>
+    list.slice(i * size, (i + 1) * size),
+  );
+}
+
 const membershipColumns = (
-  p: Partial<Omit<StoredMembership, 'lastLoginAt' | 'lastQueryAt'>> &
-    Pick<MembershipPatch, 'lastLoginAt' | 'lastQueryAt'>,
+  p: Partial<
+    Omit<StoredMembership, 'lastLoginAt' | 'lastQueryAt' | 'queries30d'>
+  > &
+    Pick<MembershipPatch, 'lastLoginAt' | 'lastQueryAt' | 'queries30d'>,
 ) =>
   defined({
     user_email: p.userEmail && normalizeEmail(p.userEmail),
@@ -499,25 +517,45 @@ export class LookerStore {
     at: string,
   ): Promise<Map<string, string>> {
     const emails = [...new Set(members.map(normalizeEmail))];
-    const gone = this.db(T.sightings).where('group_id', groupId);
-    await (emails.length
-      ? gone.whereNotIn('user_email', emails)
-      : gone
-    ).delete();
-    if (emails.length) {
+    const now = new Set(emails);
+    const before = await this.db(T.sightings)
+      .where('group_id', groupId)
+      .select('user_email');
+    const gone = before.map(r => r.user_email).filter(e => !now.has(e));
+    // In pieces: PostgreSQL takes 65,535 values in one query, a group can hold more.
+    for (const some of chunked(gone)) {
+      await this.db(T.sightings)
+        .where('group_id', groupId)
+        .whereIn('user_email', some)
+        .delete();
+    }
+    for (const some of chunked(emails)) {
       await this.db(T.sightings)
         .insert(
-          emails.map(user_email => ({
+          some.map(user_email => ({
             group_id: groupId,
             user_email,
             first_seen_at: at,
+            last_seen_at: at,
           })),
         )
         .onConflict(['group_id', 'user_email'])
-        .ignore();
+        .merge(['last_seen_at']);
     }
     const rows = await this.db(T.sightings).where('group_id', groupId);
     return new Map(rows.map(r => [r.user_email, iso(r.first_seen_at)!]));
+  }
+
+  /** Who the groups held at their last read. */
+  async listSightings(): Promise<
+    Array<{ groupId: string; userEmail: string; lastSeenAt: string }>
+  > {
+    const rows = await this.db(T.sightings);
+    return rows.map(r => ({
+      groupId: r.group_id,
+      userEmail: r.user_email,
+      lastSeenAt: iso(r.last_seen_at)!,
+    }));
   }
 
   async listJobRuns(limit = 20): Promise<JobRun[]> {
@@ -565,28 +603,26 @@ export class LookerStore {
     now: string,
   ): Promise<void> {
     await this.db.transaction(async trx => {
-      for (const f of plan.toOpen) {
-        await trx(T.drift).insert({
-          finding_key: f.key,
-          env,
-          finding_type: f.type,
-          subject_email: normalizeEmail(f.subjectEmail),
-          details_json: JSON.stringify(f.details),
-          first_seen_at: now,
-          last_seen_at: now,
-        });
+      for (const some of chunked(plan.toOpen)) {
+        await trx(T.drift).insert(
+          some.map(f => ({
+            finding_key: f.key,
+            env,
+            finding_type: f.type,
+            subject_email: normalizeEmail(f.subjectEmail),
+            details_json: JSON.stringify(f.details),
+            first_seen_at: now,
+            last_seen_at: now,
+          })),
+        );
       }
       const open = () =>
         trx(T.drift).where('env', env).whereNull('resolved_at');
-      if (plan.toRefresh.length) {
-        await open()
-          .whereIn('finding_key', plan.toRefresh)
-          .update({ last_seen_at: now });
+      for (const some of chunked(plan.toRefresh)) {
+        await open().whereIn('finding_key', some).update({ last_seen_at: now });
       }
-      if (plan.toResolve.length) {
-        await open()
-          .whereIn('finding_key', plan.toResolve)
-          .update({ resolved_at: now });
+      for (const some of chunked(plan.toResolve)) {
+        await open().whereIn('finding_key', some).update({ resolved_at: now });
       }
     });
   }

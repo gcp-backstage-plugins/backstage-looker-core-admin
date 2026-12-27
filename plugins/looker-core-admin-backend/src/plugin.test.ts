@@ -214,6 +214,30 @@ describe('lookerCoreAdminPlugin', () => {
         return { groups, data, features: [gcpCore] };
       }
 
+      it('reads no simulated Looker beside real group members', async () => {
+        const live = liveProviders();
+        const { server, knex } = await start(
+          undefined,
+          [userEntity],
+          live.data,
+          live.features,
+        );
+        await request(server)
+          .post('/api/looker-core-admin/v1/admin/sync')
+          .set(asUser);
+        let run;
+        for (let i = 0; i < 100; i++) {
+          [run] = await knex(LOOKER_TABLES.jobRuns);
+          if (run && run.outcome !== 'running') break;
+          await new Promise(r => setTimeout(r, 50));
+        }
+        const summary =
+          typeof run.summary_json === 'string'
+            ? JSON.parse(run.summary_json)
+            : run.summary_json;
+        expect(summary.environments[0]).toMatchObject({ users: 'simulated' });
+      });
+
       it('records its outbound calls in the telemetry table, without any address (#14)', async () => {
         const live = liveProviders();
         const add = live.groups.addMember.bind(live.groups);
@@ -509,12 +533,21 @@ describe('lookerCoreAdminPlugin', () => {
       });
 
       it('reports degraded health and refuses writes when the migrations fail', async () => {
-        const { server, logger } = await start(async knex => {
-          // A table in the way of the first migration.
-          await knex.schema.createTable('looker_managed_groups', (t: any) => {
-            t.integer('x');
-          });
-        });
+        const scheduler = mockServices.scheduler.mock();
+        const { server, logger } = await start(
+          async knex => {
+            // A table in the way of the first migration.
+            await knex.schema.createTable('looker_managed_groups', (t: any) => {
+              t.integer('x');
+            });
+          },
+          [userEntity],
+          { lookerCoreAdmin: validSection },
+          [scheduler.factory],
+        );
+        expect(
+          scheduler.scheduleTask.mock.calls.map(c => c[0].id),
+        ).not.toContain('looker-core-admin:looker-sync');
         expect(logger.error).toHaveBeenCalledWith(
           expect.stringContaining('migrations failed'),
         );

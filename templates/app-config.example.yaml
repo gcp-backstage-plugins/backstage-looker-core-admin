@@ -86,7 +86,8 @@ lookerCoreAdmin:
   # What the scheduled sync may do beyond reading:
   # sync:
   #   offboardDeparted: false            # remove seat holders the directory reports as inactive (shadow mode applies)
-  #   maxRemovalShare: 0.1               # a run that would remove more than this share of all seats removes nothing
+  #   maxRemovalShare: 0.1               # over this share of one environment's seats, or of all, nothing is removed
+  #   maxReadAgeDays: 2                  # past this without a good read, a seat's figures are said old
   #   orphanGraceDays: 14                # days a member may stay without ever signing in before it is reported
 
   providers:
@@ -97,5 +98,6 @@ lookerCoreAdmin:
       # activityQuery:                   # required with mode live: System Activity names of your instance
       #   view: <system-activity-view>
       #   fields: { email: <field>, lastLoginAt: <field>, lastQueryAt: <field>, queries30d: <field> }
+      #   # queryDate: history.created_date   # filtered on the last 30 days for queries30d
     directory:
       mode: simulated                    # 'catalog' or 'gcp-core' (gcpCore.directory.mode must match); shadowMode false requires it

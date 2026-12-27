@@ -231,6 +231,7 @@ const migrations: Migration[] = [
         t.string('group_id', 400).notNullable();
         t.string('user_email', 320).notNullable();
         t.timestamp('first_seen_at', { useTz: true }).notNullable();
+        t.timestamp('last_seen_at', { useTz: true }).notNullable();
         t.primary(['group_id', 'user_email']);
       });
     },

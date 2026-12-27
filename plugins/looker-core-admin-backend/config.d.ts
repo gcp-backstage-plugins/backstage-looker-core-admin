@@ -157,6 +157,8 @@ export interface Config {
        * @visibility backend
        */
       maxRemovalShare?: number;
+      /** Days without a good read after which a seat's figures are said old. Default 2. */
+      maxReadAgeDays?: number;
       /**
        * Days a group member may stay without ever signing in before it is reported. Default 14.
        * @visibility backend
@@ -192,6 +194,8 @@ export interface Config {
             lastLoginAt?: string;
             lastQueryAt?: string;
             queries30d?: string;
+            /** The date of a query (History "Created Date"), filtered for `queries30d`. */
+            queryDate?: string;
           };
         };
       };

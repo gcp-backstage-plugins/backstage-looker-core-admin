@@ -34,7 +34,11 @@ import {
   normalizeEmail,
   rejectRequestBodySchema,
   replacementBodySchema,
+  activityLabel,
+  activityState,
+  queriesOlderThanHistory,
   summariseSeats,
+  summariseUnseated,
   unitCostOf,
   zodErrorDetails,
   type LookerCoreAdminConfig,
@@ -50,6 +54,7 @@ import type { LookerAuditLog } from '../database/auditLog';
 import {
   ConflictError,
   type LookerStore,
+  type StoredMembership,
   type StoredRequest,
 } from '../database/LookerStore';
 import { AccessError, type AccessService } from './AccessService';
@@ -109,6 +114,8 @@ const emptyCsvRow = {
   idleDays: '',
   monthlyUnitCost: '',
   activityReadAt: '',
+  activity: '',
+  lastQueryAt: '',
 };
 
 type Handler = (req: Request, res: Response) => Promise<void>;
@@ -210,6 +217,25 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
     return parsed.data;
   };
 
+  /** A seat with the age of its figures: past the limit, or never read, they are not given as current. */
+  const dated = (s: StoredMembership) => {
+    const activity = activityState(
+      s.activityReadAt,
+      Date.now(),
+      o.config.sync.maxReadAgeDays,
+    );
+    const { idleDays, queries30d, ...seat } = s;
+    return {
+      ...seat,
+      ...(activity === 'read' ? { idleDays, queries30d } : {}),
+      activity,
+      activityLabel: activityLabel(activity, s.activityReadAt),
+      ...(queriesOlderThanHistory(s)
+        ? { lastQueryOlderThanHistory: true }
+        : {}),
+    };
+  };
+
   router.get('/v1/health', (_req, res) => {
     const status = o.health();
     res.status(status === 'ok' ? 200 : 503).json({ status });
@@ -224,7 +250,11 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
         o.store.listSeats({ userEmail: email }),
         o.store.listRequests({ involving: email }),
       ]);
-      res.json({ email, seats, requests: await present(requests, viewer) });
+      res.json({
+        email,
+        seats: seats.map(dated),
+        requests: await present(requests, viewer),
+      });
     }),
   );
 
@@ -377,18 +407,32 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
     route(async (req, res) => {
       await guard(req, lookerReportingReadPermission);
       const { seats, groups } = await seatsWithGroups();
-      res.json(
-        summariseSeats(
-          seats.map(s => ({
+      const active = groups.filter(g => g.active);
+      const held = new Set(seats.map(s => `${s.groupId} ${s.userEmail}`));
+      for (const r of await o.store.listRequests({ statuses: ['approved'] })) {
+        if (r.requestType !== 'revoke') {
+          held.add(`${r.groupId} ${r.targetEmail}`);
+        }
+      }
+      const unseated = (await o.store.listSightings()).filter(
+        m =>
+          active.some(g => g.id === m.groupId) &&
+          !held.has(`${m.groupId} ${m.userEmail}`),
+      );
+      res.json({
+        ...summariseSeats(
+          seats.map(dated).map(s => ({
             groupId: s.groupId,
-            idleDays: s.activityReadAt ? s.idleDays ?? null : null,
-            activityRead: !!s.activityReadAt,
+            idleDays: s.idleDays ?? null,
+            activity: s.activity,
+            activityReadAt: s.activityReadAt,
             status: s.status,
           })),
           groups,
           o.config.tiers,
         ),
-      );
+        unseatedMembers: summariseUnseated(unseated, active, o.config.tiers),
+      });
     }),
   );
 
@@ -399,7 +443,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       const q = exportQuerySchema.parse(req.query);
       const { seats, groups } = await seatsWithGroups();
       const byId = new Map(groups.map(g => [g.id, g]));
-      const rows = seats.map(s => {
+      const rows = seats.map(dated).map(s => {
         const g = byId.get(s.groupId);
         return {
           env: g?.env,
@@ -411,9 +455,13 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
           status: s.status,
           provisionedAt: s.provisionedAt,
           lastLoginAt: s.lastLoginAt,
-          idleDays: s.activityReadAt ? s.idleDays : undefined,
+          idleDays: s.idleDays,
           monthlyUnitCost: g ? unitCostOf(g.roleTier, o.config.tiers) : null,
           activityReadAt: s.activityReadAt,
+          activity: s.activityLabel,
+          lastQueryAt: s.lastQueryOlderThanHistory
+            ? 'older than the history'
+            : s.lastQueryAt,
         };
       });
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');

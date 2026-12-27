@@ -123,6 +123,33 @@
                               "number",
                               "null"
                             ]
+                          },
+                          "queries30d": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "lastQueryAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "activity": {
+                            "type": "string"
+                          },
+                          "activityLabel": {
+                            "type": "string"
+                          },
+                          "activityReadAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "lastQueryOlderThanHistory": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -1304,6 +1331,43 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "unseatedMembers": {
+                      "type": "object",
+                      "properties": {
+                        "count": {
+                          "type": "number"
+                        },
+                        "monthlyCost": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "annualCost": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "unpriced": {
+                          "type": "number"
+                        },
+                        "readAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "monthlyCost",
+                        "annualCost",
+                        "unpriced",
+                        "readAt"
+                      ],
+                      "additionalProperties": {}
+                    },
                     "byTier": {
                       "type": "array",
                       "items": {
@@ -1323,6 +1387,15 @@
                           },
                           "activityNotRead": {
                             "type": "number"
+                          },
+                          "activityOld": {
+                            "type": "number"
+                          },
+                          "oldestReadAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "monthlyCost": {
                             "type": [
@@ -1390,6 +1463,15 @@
                           "activityNotRead": {
                             "type": "number"
                           },
+                          "activityOld": {
+                            "type": "number"
+                          },
+                          "oldestReadAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "monthlyCost": {
                             "type": [
                               "number",
@@ -1437,6 +1519,15 @@
                           },
                           "activityNotRead": {
                             "type": "number"
+                          },
+                          "activityOld": {
+                            "type": "number"
+                          },
+                          "oldestReadAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "monthlyCost": {
                             "type": [
@@ -1486,6 +1577,15 @@
                           "activityNotRead": {
                             "type": "number"
                           },
+                          "activityOld": {
+                            "type": "number"
+                          },
+                          "oldestReadAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "monthlyCost": {
                             "type": [
                               "number",
@@ -1531,6 +1631,15 @@
                         },
                         "activityNotRead": {
                           "type": "number"
+                        },
+                        "activityOld": {
+                          "type": "number"
+                        },
+                        "oldestReadAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "monthlyCost": {
                           "type": [

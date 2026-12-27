@@ -157,6 +157,12 @@ describe('live Looker API client', () => {
       '200',
       '400',
     ]);
+    // Without an order, two pages can hold the same user and miss another.
+    expect(pages.map(c => new URL(c.url).searchParams.get('sorts'))).toEqual([
+      'id',
+      'id',
+      'id',
+    ]);
     expect(
       pages.every(c => new URL(c.url).searchParams.get('limit') === '200'),
     ).toBe(true);
