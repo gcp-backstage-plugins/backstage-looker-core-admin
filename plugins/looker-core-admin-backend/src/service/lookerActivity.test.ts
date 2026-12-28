@@ -1067,7 +1067,7 @@ describe.each(databases.eachSupportedId())(
     });
 
     it('gives one date each as the ceiling shrinks with the seats', async () => {
-      const h = await setup({ maxReclaimShare: 0.25 });
+      const h = await setup({ maxReclaimShare: 0.5 });
       for (const n of [1, 2, 3, 4, 5, 6, 7, 8]) {
         await h.seat(n, 100 - n, warned(100 - n));
       }
