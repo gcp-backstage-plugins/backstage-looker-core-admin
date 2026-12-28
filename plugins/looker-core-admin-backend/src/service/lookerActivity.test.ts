@@ -874,6 +874,67 @@ describe.each(databases.eachSupportedId())(
       expect(dates.filter(d => d < told)).toEqual([]);
     });
 
+    const lifted = (h: Awaited<ReturnType<typeof setup>>) =>
+      h.mails().filter(m => m.includes('no longer planned'));
+
+    it('tells who becomes an exception that the date no longer holds, once', async () => {
+      const h = await setup();
+      await h.seat(1, 90, warned());
+      await h.run({ exceptions: [who(1)] });
+      await h.run({ exceptions: [who(1)] });
+      expect(lifted(h)).toEqual([
+        `${who(1)} Your Looker access is no longer planned for removal`,
+      ]);
+      expect(h.send.mock.calls[0][0].text).toContain(dayOf(-5));
+    });
+
+    it('counts it when that could not be told', async () => {
+      const h = await setup();
+      await h.seat(1, 90, warned());
+      h.send.mockResolvedValueOnce({ status: 'failed', provider: 'test' });
+      expect((await h.run({ exceptions: [who(1)] })).summary).toMatchObject({
+        warningsCancelled: 1,
+        notDelivered: 1,
+      });
+    });
+
+    it('says nothing of it in shadow mode, nor to who was told nothing', async () => {
+      const shadow = await setup({ shadowMode: true });
+      await shadow.seat(1, 90, warned());
+      await shadow.run({ exceptions: [who(1)] });
+      expect(shadow.send).not.toHaveBeenCalled();
+      const h = await setup();
+      await h.seat(1, 2);
+      await h.run({ exceptions: [who(1)] });
+      expect(h.send).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['somebody asked for', 'approver@example.com', 0],
+      ['of the job', 'system:looker-activity', 1],
+    ])(
+      'while a removal %s waits, says so only if nothing will be removed',
+      async (_n, by, told) => {
+        const h = await setup();
+        await h.seat(1, 90, warned());
+        jest
+          .spyOn(h.groups, 'removeMember')
+          .mockRejectedValueOnce(new Error('down'));
+        await h.service.createRequest(
+          by,
+          {
+            requestType: 'revoke',
+            groupId: ID,
+            targetEmail: who(1),
+            justification: 'x',
+          },
+          { isAdmin: true },
+        );
+        await h.run({ exceptions: [who(1)] });
+        expect(lifted(h)).toHaveLength(told);
+      },
+    );
+
     it('lets a new idleness have its own date, whatever an exception had left', async () => {
       const h = await setup({ policy: { ...POLICY, reclaimDays: 90 } });
       await h.seat(1, 50);
@@ -1462,6 +1523,55 @@ describe.each(databases.eachSupportedId())(
         for (let i = 1; i < 8; i++) await retry();
         expect(await retry()).toBe('revoked');
         expect(await added()).toHaveLength(0);
+      });
+
+      it('undoes nothing when another retry has kept the seat already', async () => {
+        const { h, retry } = await waiting(true);
+        h.looker[who(1)] = { login: ago(0) };
+        const add = h.groups.addMember.bind(h.groups);
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockImplementationOnce(async (...args) => {
+            // A second retry runs from end to end while the first one adds.
+            expect(await retry()).toBe('rejected');
+            return add(...args);
+          });
+        expect(await retry()).toBe('rejected');
+        expect(await h.members()).toEqual([who(1)]);
+        expect(await h.store.getSeat(ID, who(1))).toBeDefined();
+      });
+
+      it('adds nothing when the request ended while the membership was read', async () => {
+        const { h, retry, ask } = await waiting(true);
+        h.looker[who(1)] = { login: ago(0) };
+        const look = h.groups.lookupMember!.bind(h.groups);
+        jest
+          .spyOn(h.groups, 'lookupMember')
+          .mockImplementationOnce(async (...args) => {
+            const seen = await look(...args);
+            await ask('approver@example.com');
+            return seen;
+          });
+        h.logger.warn.mockClear();
+        expect(await retry()).toBe('revoked');
+        expect(await added()).toHaveLength(0);
+        expect(JSON.stringify(h.logger.warn.mock.calls)).not.toContain(
+          'Retry of request',
+        );
+      });
+
+      it('takes nothing back of an add that was not sent', async () => {
+        const { h, retry, ask } = await waiting(true);
+        h.looker[who(1)] = { login: ago(0) };
+        const { writer } = (h.service as any).o;
+        jest.spyOn(writer, 'add').mockImplementationOnce(async () => {
+          await ask('approver@example.com');
+          return { executed: false };
+        });
+        const remove = jest.spyOn(writer, 'remove');
+        await retry();
+        // The administrator's own removal, and no second one.
+        expect(remove).toHaveBeenCalledTimes(1);
       });
 
       const runs = async (h: H) =>

@@ -141,6 +141,25 @@ const withdrawWarnings = (o: ActivityDeps, seat: StoredMembership) =>
     status: 'active',
   });
 
+/** To who was told a date and will not be removed on it: an exception now. */
+async function tellNoLongerPlanned(
+  o: ActivityDeps,
+  group: ManagedGroup,
+  seat: StoredMembership,
+  counts: { notDelivered: number },
+) {
+  const date = seat.warning?.removalNotBefore;
+  const sent = await send(
+    o,
+    seat.userEmail,
+    'Your Looker access is no longer planned for removal',
+    `The removal of your unused Looker access (${describe(o, group)})${
+      date ? `, announced for on or after ${date},` : ''
+    } no longer stands: nothing is removed without a new warning.\n`,
+  );
+  if (!sent) counts.notDelivered += 1;
+}
+
 /** The final warning was told, its date has come and its delay has run; a longer setting since then applies too. */
 function mayRemove(p: Candidate, now: number): boolean {
   const told = p.seat.warning!;
@@ -252,10 +271,10 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
   const due: Candidate[] = [];
   const today = day(now().getTime());
   // A removal already filed is the retries' work: until it ends, its seat is warned of nothing new.
-  const filed = new Set(
+  const filed = new Map(
     (await o.store.listRequests({ statuses: ['approved'] }))
       .filter(r => r.requestType === 'revoke')
-      .map(r => `${r.groupId} ${r.targetEmail}`),
+      .map(r => [`${r.groupId} ${r.targetEmail}`, r.id]),
   );
   for (const read of all) {
     const group = groups.get(read.groupId);
@@ -267,8 +286,17 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
       // Nothing will be removed: no warning stands. The date told is kept, never to be undercut once the exception
       // is taken off.
       if (read.warn1SentAt || read.warn2SentAt) {
-        if (await withdrawWarnings(o, read)) counts.warningsCancelled += 1;
-        else counts.changedMeanwhile += 1;
+        if (await withdrawWarnings(o, read)) {
+          counts.warningsCancelled += 1;
+          // A removal somebody asked for still happens: nothing to take back then.
+          const waiting = filed.get(`${group.id} ${read.userEmail}`);
+          if (
+            !isShadow(o, group) &&
+            (!waiting || (await o.store.removalCause(waiting)) === 'inactivity')
+          ) {
+            await tellNoLongerPlanned(o, group, read, counts);
+          }
+        } else counts.changedMeanwhile += 1;
       }
       continue;
     }

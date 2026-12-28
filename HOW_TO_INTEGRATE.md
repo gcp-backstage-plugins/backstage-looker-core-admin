@@ -246,8 +246,8 @@ is done.
 
 **The date told is kept.** Each warning gives the first day a removal can happen and is stored with it: nothing is
 removed before that day, whatever the settings become (a shorter delay applies to new warnings only, a longer one at
-once). Making somebody an exception withdraws the warnings but keeps the date told: taken off again, the new warnings
-give no sooner one. Using Looker again cancels the warnings, and a new idle period needs new ones. A final warning still not acted
+once). Making somebody an exception withdraws the warnings, tells them that the date no longer holds, and keeps it:
+taken off again, the new warnings give no sooner one. Using Looker again cancels the warnings, and a new idle period needs new ones. A final warning still not acted
 on 14 days after its date expires and is sent again. `GET /v1/me` gives each seat its `warnedAt` and
 `removalNotBefore`; warnings are in the audit log.
 
@@ -271,6 +271,39 @@ In shadow mode, the plugin's or gcp-core's, nothing is sent nor removed: read in
 (`wouldWarn`, `wouldRemove`). `reclaimDays` cannot exceed 90 while the job is on: Looker keeps 90 days of query
 history. Read several shadow runs before switching it on, and check that seat holders are matched to Looker accounts
 (drift findings).
+
+#### Switching it on, step by step
+
+The job has been tried against a simulated Looker, Google and mail only. Go through the four steps in order. **To stop
+at any time:** `inactivity.enabled: false` and restart; nothing more is warned, and an inactivity removal still waiting
+is dropped at its next retry. Routes below are under `/api/looker-core-admin`; "the job runs" are
+`GET /v1/admin/jobs` (`looker.admin.read`), "the export" is `GET /v1/reporting/export.csv` (`looker.reporting.read`).
+
+1. **Right activity fields.** With `shadowMode: true` and the real Looker (`providers.lookerApi.mode: live`), run the
+   sync (`POST /v1/admin/sync`, `looker.admin.manage`). Take about 20 people you know, some of whom only use dashboards,
+   schedules or the API, and compare `lastLoginAt`, `lastQueryAt` and `idleDays` in the export with Looker's Users page
+   and what you know of them. Google does not document all the field names of `activityQuery`. **Stop** if somebody who
+   uses Looker reads as idle: fix the fields, or list the account in `inactivity.exceptions`.
+2. **One to two weeks in shadow mode**, with `inactivity.enabled: true`. Every day: each job run succeeded; in the
+   sync's summary `seats.activityNotRead` and `seats.unconfirmed` are understood; in `GET /v1/drift` no
+   `unconfirmed_account` or `unmanaged_looker_user` is a seat holder under another address. Shadow mode records no
+   warning: it shows who would be warned, not the removals (`wouldRemove` stays 0). The job runs give how many
+   (`wouldWarn`); the names are the rows of the export whose `idleDays` reach their tier's `warn1Days`, less the
+   exceptions and the seats never used. **Stop** if a name surprises you.
+3. **Writes on, for volunteers only.** Give them a group and a tier of their own (for example `pilot`, with
+   `licenceTier: viewer`) with short delays (`graceDays: 0`, `warn1Days: 2`, `warn2Days: 3`, `reclaimDays: 5`), and
+   remove `inactivityPolicy` from every other tier. Turn `shadowMode` and `gcpCore.shadowMode` off with a real
+   `gcpCore.notifications` mode; keep every other environment in `shadowMode`. In the environment left live, access
+   requests are written too. Check, with them: a warning arrives by mail; one who signs in (a day before the date) has it
+   cancelled (`warningsCancelled`, after a sync and a run); one who does not is removed on or after the date told, leaves
+   the Google group and gets the mail; asking again puts them back. **Stop** on any removal that was not announced, any
+   mail that does not arrive, or a run failed for a reason you cannot explain.
+4. **Wider.** Put back each tier's real delays, one environment at a time. Keep `maxReclaimShare` at 0.1, leave
+   `reclaimNeverSignedIn` off, list the service accounts in `exceptions`. Read the job runs every day for a whole cycle
+   (`reclaimDays`): `removed`, `deferred`, `unconfirmed`, `unreadBeforeRemoval`, `notDelivered`; a failed run says why
+   (`removal_ceiling`, `not_read_before_removal`, `removal_not_confirmed`). The pages do not show the removal date yet
+   (#106): the mails, the export (`removalNotBefore`) and `GET /v1/me` do. **Stop** on a ceiling reached that you did not
+   expect.
 
 **To go back** to a version without this job: remove `lookerCoreAdmin.inactivity` from the configuration (the older
 version refuses keys it does not know and does not start). On a database that holds the migration it starts degraded:
