@@ -170,4 +170,30 @@ describe('the page of the plugin', () => {
     );
     expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
   });
+
+  it('links each view to its query, and leads back to the first', async () => {
+    const views = [
+      { id: '', label: 'First', allowed: () => true, render: () => <p>1</p> },
+      {
+        id: 'second',
+        label: 'Second',
+        allowed: () => true,
+        render: () => <p>2</p>,
+      },
+    ];
+    await renderInTestApp(
+      <TestApiProvider apis={[[lookerApiRef, fakeApi()]]}>
+        <LookerCorePage views={views} />
+      </TestApiProvider>,
+      { routeEntries: ['/looker-core?view=second'] },
+    );
+    expect(screen.getByRole('link', { name: 'First' })).toHaveAttribute(
+      'href',
+      '/looker-core',
+    );
+    expect(screen.getByRole('link', { name: 'Second' })).toHaveAttribute(
+      'href',
+      '/looker-core?view=second',
+    );
+  });
 });

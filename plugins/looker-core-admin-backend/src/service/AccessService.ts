@@ -295,8 +295,9 @@ export class AccessService {
       }
       const done = await tx.transitionRequest(id, [r.status], {
         status: 'withdrawn',
-        // Nobody decided it: an approval that had put it in the waiting list is not its end.
+        // Nobody decided it: an approval that had put it in the waiting list is not its end, nor is its comment.
         approverEmail: null,
+        decisionReason: null,
         decidedAt: this.iso(),
         queuePosition: null,
       });
