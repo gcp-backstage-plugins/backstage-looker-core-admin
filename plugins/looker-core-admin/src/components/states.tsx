@@ -1,7 +1,7 @@
 /** The states every view shares: loading, a failed read, no access, shadow mode. */
 import { Alert, Box, Button, Text } from '@backstage/ui';
 import { EmptyState } from '@gcp-backstage/backstage-plugin-gcp-core-react';
-import type { ReactNode } from 'react';
+import { ReactNode, useEffect, useRef } from 'react';
 import type { ErrorText } from './format';
 
 export function Loading(props: { what: string }) {
@@ -14,11 +14,13 @@ export function Loading(props: { what: string }) {
   );
 }
 
-/** A read that failed: what it means, the error code and a retry. */
+/** A read that failed: what it means, the error code and a retry. `old`: an earlier answer is still shown. */
 export function LoadError(props: {
   what: string;
   error: ErrorText;
   onRetry: () => void;
+  old?: boolean;
+  retrying?: boolean;
 }) {
   const { what, error } = props;
   let text = `${what} could not be loaded (${error.code}): ${error.message}`;
@@ -29,6 +31,7 @@ export function LoadError(props: {
       error.code
     }).`;
   }
+  if (props.old) text = `${text} What is shown below was read earlier.`;
   return (
     <Alert
       role="alert"
@@ -36,8 +39,9 @@ export function LoadError(props: {
       icon
       title={text}
       customActions={
+        // Not disabled nor "pending" while it reads: it keeps the focus it has.
         <Button size="small" variant="secondary" onPress={props.onRetry}>
-          Retry
+          {props.retrying ? 'Retrying…' : 'Retry'}
         </Button>
       }
     />
@@ -57,14 +61,43 @@ export function ReadState<T>(props: {
 }) {
   const { data, error, stale, other, reload } = props.load;
   // What answers an earlier question is never shown under a new one.
-  if (error && !other) {
-    return <LoadError what={props.what} error={error} onRetry={reload} />;
-  }
-  if (data === undefined || other) {
-    return <Loading what={props.what.toLowerCase()} />;
-  }
-  // Read again after an action: what is shown stays, marked busy, so that nothing jumps under the reader.
-  return <div aria-busy={stale || undefined}>{props.children(data)}</div>;
+  const failed = other ? undefined : error;
+  const shown = other ? undefined : data;
+  const box = useRef<HTMLDivElement>(null);
+  const retried = useRef(false);
+  useEffect(() => {
+    if (!retried.current || failed || shown === undefined) return;
+    retried.current = false;
+    // Retry went with the error: what it read takes the focus it held.
+    if (document.activeElement === document.body) box.current?.focus();
+  }, [failed, shown]);
+  return (
+    <div
+      ref={box}
+      tabIndex={-1}
+      style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+    >
+      {failed && (
+        <LoadError
+          what={props.what}
+          error={failed}
+          old={shown !== undefined}
+          retrying={stale}
+          onRetry={() => {
+            retried.current = true;
+            reload();
+          }}
+        />
+      )}
+      {/* Read again after an action: what is shown stays, marked busy, so that nothing jumps under the reader. */}
+      {shown !== undefined && (
+        <div aria-busy={stale || undefined}>{props.children(shown)}</div>
+      )}
+      {shown === undefined && !failed && (
+        <Loading what={props.what.toLowerCase()} />
+      )}
+    </div>
+  );
 }
 
 export function NotThisView() {

@@ -1813,6 +1813,32 @@ describe.each(databases.eachSupportedId())(
     describe('the answer of the rules before a request is sent', () => {
       const me = 'user-001@example.com';
 
+      it('lets a failure that is no answer of the rules through', async () => {
+        const h = await setup();
+        jest
+          .spyOn(h.store, 'transaction')
+          .mockRejectedValueOnce(new Error('database down'));
+        await expect(h.service.preview(me, VIEW)).rejects.toThrow(
+          'database down',
+        );
+      });
+
+      it('counts the waiting list of the group asked, not of its tier', async () => {
+        const h = await setup({ devSeatCap: 0, viewerTierCap: 1 });
+        await h.service.createRequest(me, grant(me));
+        // One waits in this group; the other group of the tier has its own list.
+        await h.service.createRequest(
+          'user-002@example.com',
+          grant('user-002@example.com'),
+        );
+        await expect(
+          h.service.preview('user-003@example.com', VIEW),
+        ).resolves.toEqual({ outcome: 'queue', queuePosition: 2 });
+        await expect(
+          h.service.preview('user-003@example.com', VIEW_B),
+        ).resolves.toEqual({ outcome: 'queue', queuePosition: 1 });
+      });
+
       it('says what would happen and writes nothing', async () => {
         const h = await setup();
         await expect(h.service.preview(me, VIEW)).resolves.toEqual({
@@ -1973,6 +1999,24 @@ describe.each(databases.eachSupportedId())(
         expect(item.seats).toEqual({ used: 0, tierUsed: 0 });
       });
 
+      it('shows the whole tier to an administrator, and to no manager for a tier cap of 0', async () => {
+        const h = await setup({ viewerTierCap: 0 });
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        await h.service.createRequest(
+          'user-009@example.com',
+          grant('user-002@example.com'),
+        );
+        const [mine] = await h.service.approvals('manager@example.com', no);
+        expect(mine.seats).toEqual({ used: 1, cap: 1 });
+        const [theirs] = await h.service.approvals('user-005@example.com', {
+          isAdmin: true,
+        });
+        expect(theirs.seats).toEqual({ used: 1, cap: 1, tierUsed: 1 });
+      });
+
       it('lists only what the actor may decide: not their own, not a tier closed to managers', async () => {
         const h = await setup();
         await h.service.createRequest(
@@ -2039,15 +2083,17 @@ describe.each(databases.eachSupportedId())(
           'user-009@example.com',
           grant(me),
         );
-        await h.service.approve(
+        const approved = await h.service.approve(
           filed.id,
           'manager@example.com',
-          {},
+          { comment: 'Fine for me' },
           { isAdmin: false },
         );
+        expect(approved.decisionReason).toBe('Fine for me');
         const gone = await h.service.withdraw(filed.id, me);
-        expect([gone.status, gone.approverEmail]).toEqual([
+        expect([gone.status, gone.approverEmail, gone.decisionReason]).toEqual([
           'withdrawn',
+          undefined,
           undefined,
         ]);
       });
