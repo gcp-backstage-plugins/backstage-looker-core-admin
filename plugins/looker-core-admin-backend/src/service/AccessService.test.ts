@@ -1999,6 +1999,24 @@ describe.each(databases.eachSupportedId())(
         expect(item.seats).toEqual({ used: 0, tierUsed: 0 });
       });
 
+      it('shows the whole tier to an administrator, and to no manager for a tier cap of 0', async () => {
+        const h = await setup({ viewerTierCap: 0 });
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        await h.service.createRequest(
+          'user-009@example.com',
+          grant('user-002@example.com'),
+        );
+        const [mine] = await h.service.approvals('manager@example.com', no);
+        expect(mine.seats).toEqual({ used: 1, cap: 1 });
+        const [theirs] = await h.service.approvals('user-005@example.com', {
+          isAdmin: true,
+        });
+        expect(theirs.seats).toEqual({ used: 1, cap: 1, tierUsed: 1 });
+      });
+
       it('lists only what the actor may decide: not their own, not a tier closed to managers', async () => {
         const h = await setup();
         await h.service.createRequest(

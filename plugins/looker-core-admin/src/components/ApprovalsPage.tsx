@@ -52,7 +52,11 @@ export function approved(
   if (request.status === 'approved') {
     return ['Approved. The access is not applied yet.', 'success'];
   }
-  return ['Approved: access given.', 'success'];
+  if (request.status === 'provisioned') {
+    return ['Approved: access given.', 'success'];
+  }
+  // A status this page does not know: nothing is promised about the access.
+  return ['Approved.', 'success'];
 }
 
 export function ApprovalsPage(props: { context: LookerContext }) {
