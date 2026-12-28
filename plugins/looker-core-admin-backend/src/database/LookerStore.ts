@@ -103,6 +103,8 @@ export interface WarningPromise {
   removalNotBefore: string;
   warn2Days: number;
   reclaimDays: number;
+  /** A removal was due and the account could not be confirmed: warned once, not again while that lasts. */
+  blocked?: boolean;
 }
 
 /** @public */

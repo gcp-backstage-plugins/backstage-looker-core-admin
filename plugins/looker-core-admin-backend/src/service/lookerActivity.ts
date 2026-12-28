@@ -9,7 +9,9 @@
  * - a warning is recorded only once delivered, with what it promised: never a removal before the date told, never one
  *   about another idleness, a warning left too long expires, a shorter setting applies to new warnings only;
  * - using Looker again cancels the warnings;
- * - an account the directory does not confirm as active is left alone (departures are the sync's work);
+ * - an account the directory does not confirm as active, or that Looker no longer names, is left alone (departures are
+ *   the sync's work): warned once, then reported at each run, not warned again every month;
+ * - a run that could not read Looker before a removal is recorded as failed;
  * - a run removes at most `inactivity.maxReclaimShare` of the seats, the longest idle first; who waits is told the new
  *   date and the run is marked failed, so that somebody looks;
  * - a seat changed while the job runs is left as it is;
@@ -29,7 +31,11 @@ import {
   type LookerCoreAdminConfig,
   type ManagedGroup,
 } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
-import type { LookerStore, StoredMembership } from '../database/LookerStore';
+import type {
+  LookerStore,
+  StoredMembership,
+  WarningPromise,
+} from '../database/LookerStore';
 import { AccessError, type AccessService } from './AccessService';
 import type { DirectoryActivity } from './AccessService';
 import type { JobResult } from './jobs';
@@ -115,6 +121,9 @@ const isShadow = (o: ActivityDeps, group: ManagedGroup) =>
   o.config.shadowMode ||
   !!o.writesRefused ||
   (o.config.environments.find(e => e.id === group.env)?.shadowMode ?? true);
+
+const expired = (told: WarningPromise, today: string) =>
+  today > day(Date.parse(told.removalNotBefore) + WARNING_EXPIRY_DAYS * DAY_MS);
 
 const cancelWarnings = (o: ActivityDeps, seat: StoredMembership) =>
   o.store.updateSeatIfUnchanged(seat, {
@@ -232,12 +241,17 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     if (!group) continue;
     counts.seats += 1;
     held.set(group.env, (held.get(group.env) ?? 0) + 1);
-    const policy = o.config.tiers[group.roleTier]?.inactivityPolicy;
-    if (!policy) continue;
     if (o.config.inactivity.exceptions.includes(read.userEmail)) {
       counts.exceptions += 1;
+      // Nothing will be removed: no date stays on the seat.
+      if (read.warn1SentAt || read.warn2SentAt || read.warning) {
+        if (await cancelWarnings(o, read)) counts.warningsCancelled += 1;
+        else counts.changedMeanwhile += 1;
+      }
       continue;
     }
+    const policy = o.config.tiers[group.roleTier]?.inactivityPolicy;
+    if (!policy) continue;
     if (
       activityState(
         read.activityReadAt,
@@ -261,13 +275,10 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     const told = seat.warning;
     const stale =
       (seat.warn1SentAt || seat.warn2SentAt) &&
-      // No record of what was told, another idleness, or a date long gone.
+      // No record of what was told, another idleness, or a date long gone (of a removal nothing held back).
       (!told ||
         last > Date.parse(told.idleSince) ||
-        today >
-          day(
-            Date.parse(told.removalNotBefore) + WARNING_EXPIRY_DAYS * DAY_MS,
-          ));
+        (!told.blocked && expired(told, today)));
     if (stale) {
       if (isShadow(o, group)) continue;
       if (!(await cancelWarnings(o, seat))) {
@@ -316,6 +327,8 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
   const used = new Map<string, number>();
   let usedInAll = 0;
   const waiting = new Map<string, number>();
+  let waitingInAll = 0;
+  let unreadLooker = false;
   const look = freshLook(o, now);
   // The longest idle first.
   for (const p of due.sort((a, b) => a.last - b.last)) {
@@ -329,20 +342,29 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     if ((used.get(env) ?? 0) >= inEnv || usedInAll >= inAll) {
       const place = waiting.get(env) ?? 0;
       waiting.set(env, place + 1);
+      // The run it can be expected at: after those ahead of it in its environment, and in all.
+      const runs = Math.max(
+        Math.floor(place / inEnv),
+        Math.floor(waitingInAll / inAll),
+      );
+      waitingInAll += 1;
       counts.deferred += 1;
       if (!isShadow(o, p.group)) {
-        const later = day(
-          now().getTime() +
-            (Math.floor(place / Math.min(inEnv, inAll)) + 1) * DAY_MS,
+        await postpone(
+          o,
+          p,
+          day(now().getTime() + (runs + 1) * DAY_MS),
+          counts,
         );
-        await postpone(o, p, later, counts);
       }
       continue;
     }
     if (isShadow(o, p.group)) {
       counts.wouldRemove += 1;
-    } else if (!(await reclaim(o, p, look, counts))) {
-      continue;
+    } else {
+      const done = await reclaim(o, p, look, counts, today);
+      if (done === 'unread') unreadLooker = true;
+      if (done !== 'filed') continue;
     }
     used.set(env, (used.get(env) ?? 0) + 1);
     usedInAll += 1;
@@ -358,6 +380,10 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
       `${ACTIVITY_JOB}: removal ceiling reached, ${counts.deferred} removals wait: look before they happen`,
     );
   }
+  // Recorded as failed so that it is looked at; what could be done was done.
+  let error: string | undefined;
+  if (unreadLooker) error = 'not_read_before_removal';
+  if (overCeiling.length) error = 'removal_ceiling';
   return {
     summary: {
       enabled: true,
@@ -366,8 +392,7 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
       ...(overCeiling.length ? { overCeiling } : {}),
       ...(unmatchedExceptions.length ? { unmatchedExceptions } : {}),
     },
-    // Recorded as failed so that it is looked at; what the ceiling allows was done.
-    ...(overCeiling.length ? { error: 'removal_ceiling' } : {}),
+    ...(error ? { error } : {}),
   };
 }
 
@@ -466,15 +491,23 @@ async function warn(
   }
 }
 
-/** Who waits for the ceiling is told the new date; not told, what was told before stands until it expires. */
+/** Who waits for the ceiling gets a later date: recorded first, so that it holds whatever happens to the mail. */
 async function postpone(
   o: ActivityDeps,
   p: Candidate,
   date: string,
   counts: { notDelivered: number; changedMeanwhile: number },
 ) {
+  // Due today or before, so any later day is a later date than the one told.
   const told = p.seat.warning!;
-  if (date <= told.removalNotBefore || !(await stillThere(o, p.seat))) return;
+  const written = await o.store.updateSeatIfUnchanged(p.seat, {
+    warning: { ...told, removalNotBefore: date },
+  });
+  if (!written) {
+    counts.changedMeanwhile += 1;
+    return;
+  }
+  await audited(o, p, 'postponed', date);
   const sent = await send(
     o,
     p.seat.userEmail,
@@ -484,18 +517,30 @@ async function postpone(
       p.group,
     )}) is now planned on or after ${date}. Sign in to Looker or run a query before then to keep it. ${SEEN}\n`,
   );
-  if (!sent) {
-    counts.notDelivered += 1;
-    return;
-  }
-  const written = await o.store.updateSeatIfUnchanged(p.seat, {
-    warning: { ...told, removalNotBefore: date },
-  });
-  if (!written) counts.changedMeanwhile += 1;
-  else await audited(o, p, 'postponed', date);
+  if (!sent) counts.notDelivered += 1;
 }
 
-/** True when a removal was filed, so that it counts against the ceiling. */
+/** A due removal that the account itself holds back: noted once on the warning, reported at each run. */
+async function block(o: ActivityDeps, p: Candidate) {
+  const told = p.seat.warning!;
+  if (told.blocked) return;
+  const written = await o.store.updateSeatIfUnchanged(p.seat, {
+    warning: { ...told, blocked: true },
+  });
+  if (!written) return;
+  o.logger.warn(
+    `${ACTIVITY_JOB}: a removal is held back, the account could not be confirmed: see the audit log`,
+  );
+  await o.audit.append({
+    actor: ACTOR,
+    action: 'looker.inactivity.blocked',
+    target: p.seat.userEmail,
+    dryRun: false,
+    details: { groupId: p.group.id },
+  });
+}
+
+/** `filed`: a removal was filed, so it counts against the ceiling; `unread`: Looker could not be read. */
 async function reclaim(
   o: ActivityDeps,
   p: Candidate,
@@ -508,7 +553,8 @@ async function reclaim(
     warningsCancelled: number;
     changedMeanwhile: number;
   },
-): Promise<boolean> {
+  today: string,
+): Promise<'filed' | 'unread' | 'kept'> {
   let account: DirectoryActivity;
   try {
     account = await o.activityOf(p.seat.userEmail);
@@ -517,23 +563,25 @@ async function reclaim(
   }
   if (account !== 'active') {
     counts.unconfirmed += 1;
-    return false;
+    await block(o, p);
+    return 'kept';
   }
   const fresh = await look(p.group);
   const seen = fresh?.get(p.seat.userEmail);
   // Not readable now, or an account with a known use that Looker no longer names: no removal.
-  if (
-    !fresh ||
-    seen === null ||
-    (!seen && (p.seat.lastLoginAt || p.seat.lastQueryAt))
-  ) {
+  if (!fresh || seen === null) {
     counts.unreadBeforeRemoval += 1;
-    return false;
+    return 'unread';
+  }
+  if (!seen && (p.seat.lastLoginAt || p.seat.lastQueryAt)) {
+    counts.unreadBeforeRemoval += 1;
+    await block(o, p);
+    return 'kept';
   }
   const current = await stillThere(o, p.seat);
   if (!current || current.warn2SentAt !== p.seat.warn2SentAt) {
     counts.changedMeanwhile += 1;
-    return false;
+    return 'kept';
   }
   const latest = Math.max(
     lastUse(current),
@@ -542,7 +590,13 @@ async function reclaim(
   if (latest > Date.parse(p.seat.warning!.idleSince)) {
     if (await cancelWarnings(o, current)) counts.warningsCancelled += 1;
     else counts.changedMeanwhile += 1;
-    return false;
+    return 'kept';
+  }
+  // Held back past the date told, and settled now: what was told is old, warn anew at the next run.
+  if (current.warning?.blocked && expired(current.warning, today)) {
+    if (await cancelWarnings(o, current)) counts.warningsCancelled += 1;
+    else counts.changedMeanwhile += 1;
+    return 'kept';
   }
   let status: string;
   try {
@@ -560,11 +614,11 @@ async function reclaim(
     // Already filed, or given up meanwhile.
     if (!(e instanceof AccessError)) throw e;
     counts.changedMeanwhile += 1;
-    return false;
+    return 'kept';
   }
   if (status !== 'revoked') {
     counts.removalPending += 1;
-    return true;
+    return 'filed';
   }
   counts.removed += 1;
   const about = describe(o, p.group);
@@ -583,5 +637,5 @@ async function reclaim(
       `The access of ${p.seat.userEmail} (${about}) was removed because it was not used.\n`,
     );
   }
-  return true;
+  return 'filed';
 }

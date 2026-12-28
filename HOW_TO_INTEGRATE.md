@@ -192,7 +192,10 @@ removal, Looker is read again: unreadable, or no longer naming somebody with a k
 can take up to 12 hours to report a use
 ([cache](https://docs.cloud.google.com/looker/docs/elite-system-activity)): the mails say to act a day before. A
 warning is recorded only once `gcpCore.notifications` answers that it was sent (with `log` alone, nothing is ever
-removed). An account the directory does not confirm as active is left alone.
+removed). An account the directory does not confirm as active, or that Looker no longer names, is left alone: it was
+warned once, each run counts it (`unconfirmed`, `unreadBeforeRemoval`), the audit log names it
+(`looker.inactivity.blocked`), and it is warned anew only once it is settled. A run that could not read Looker before a
+removal is recorded as failed (`not_read_before_removal`).
 
 **Exceptions and ceiling.** `inactivity.exceptions` are accounts never warned nor removed: a value that is not an
 address stops the start, one that holds no seat is named by its place in the job run (`unmatchedExceptions`). Unless

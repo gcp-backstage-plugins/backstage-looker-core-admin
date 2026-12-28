@@ -174,7 +174,8 @@ export interface Config {
       /** @visibility backend */
       enabled?: boolean;
       /**
-       * A run that would remove more than this share of the seats (at least one) does nothing. Default 0.1.
+       * A run removes at most this share of the seats (at least one), the longest idle first; the others are told a
+       * later date and the run is recorded as failed. Default 0.1.
        * @visibility backend
        */
       maxReclaimShare?: number;

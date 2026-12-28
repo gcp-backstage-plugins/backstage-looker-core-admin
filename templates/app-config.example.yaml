@@ -86,7 +86,7 @@ lookerCoreAdmin:
   # Notices, then removal, of seats nobody uses, by each tier's inactivityPolicy (looker-activity). Off by default:
   # inactivity:
   #   enabled: false
-  #   maxReclaimShare: 0.1               # a run that would remove more than this share of the seats does nothing
+  #   maxReclaimShare: 0.1               # a run removes at most this share of the seats; the others get a later date
   #   exceptions: []                     # e-mails never warned nor removed
   #   reclaimNeverSignedIn: false        # true: also who was never seen signing in nor querying
 
