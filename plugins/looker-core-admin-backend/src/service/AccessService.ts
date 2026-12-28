@@ -73,7 +73,7 @@ export interface AccessServiceOptions {
    * Looks again, before a retry writes an inactivity removal, whether the seat is still unused: `used` drops the
    * removal, `unknown` leaves it for a later retry.
    */
-  stillUnused?: (
+  stillUnused: (
     removal: StoredRequest,
   ) => Promise<'unused' | 'used' | 'unknown'>;
   /** Tells people of a change, inside its transaction. */
@@ -706,7 +706,6 @@ export class AccessService {
   ): Promise<StoredRequest> {
     const { stillUnused, store } = this.o;
     if (
-      !stillUnused ||
       (await store.removalCause(request.id)) !== 'inactivity' ||
       (await this.replacementNeeds(store, request))
     ) {

@@ -108,6 +108,7 @@ describe.each(databases.eachSupportedId())(
           return call(...args);
         };
       const service = new AccessService({
+        stillUnused: async () => 'unused',
         store,
         config,
         logger,

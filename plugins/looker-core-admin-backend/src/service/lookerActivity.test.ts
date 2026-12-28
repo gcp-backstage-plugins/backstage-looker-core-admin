@@ -1045,6 +1045,43 @@ describe.each(databases.eachSupportedId())(
       expect((await retry())[0]).toBe('revoked');
     });
 
+    it('looks at no activity to write again a removal somebody asked', async () => {
+      const h = await setup();
+      await h.seat(1, 2);
+      jest
+        .spyOn(h.groups, 'removeMember')
+        .mockRejectedValueOnce(new Error('down'));
+      await h.service.createRequest(
+        'approver@example.com',
+        {
+          requestType: 'revoke',
+          groupId: ID,
+          targetEmail: who(1),
+          justification: 'Left the team',
+        },
+        { isAdmin: true },
+      );
+      h.looker[who(1)] = { login: ago(0) };
+      await h.service.retryApproved('system:retry');
+      expect(await h.store.getSeat(ID, who(1))).toBeUndefined();
+    });
+
+    it('gives one date each as the ceiling shrinks with the seats', async () => {
+      const h = await setup({ maxReclaimShare: 0.25 });
+      for (const n of [1, 2, 3, 4, 5, 6, 7, 8]) {
+        await h.seat(n, 100 - n, warned(100 - n));
+      }
+      for (let i = 0; i < 12; i++) {
+        await h.run();
+        await h.later(1);
+      }
+      expect(await h.store.listSeats({})).toHaveLength(0);
+      const planned = h.send.mock.calls
+        .filter(([m]) => m.text.includes('is now planned'))
+        .map(([m]) => m.to.join());
+      expect(planned).toEqual([...new Set(planned)]);
+    });
+
     it('writes the removal a replacement needs, whatever the activity', async () => {
       const h = await setup();
       await h.seat(1, 90, warned());

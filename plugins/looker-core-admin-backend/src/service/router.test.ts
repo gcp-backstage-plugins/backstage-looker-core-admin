@@ -227,6 +227,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       getGroup: id => store.getGroup(id),
     });
     const service = new AccessService({
+      stillUnused: async () => 'unused',
       store,
       writer,
       config: cfg,

@@ -161,6 +161,7 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
       return a;
     };
     const service = new AccessService({
+      stillUnused: async () => 'unused',
       store,
       config,
       logger,
