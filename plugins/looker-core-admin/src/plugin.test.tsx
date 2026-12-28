@@ -66,6 +66,13 @@ describe('looker-core-admin frontend plugin', () => {
     await expectPage(await params.loader());
   });
 
+  it('new frontend system: the app shows the title, so the page adds none', async () => {
+    require('./plugin');
+    const { params } = jest.mocked(PageBlueprint.make).mock.calls[0][0] as any;
+    await expectPage(await params.loader());
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
+  });
+
   it('legacy export: the routed page is the same', async () => {
     const { LookerCoreAdminPage } = require('./plugin');
     await expectPage(<LookerCoreAdminPage />);

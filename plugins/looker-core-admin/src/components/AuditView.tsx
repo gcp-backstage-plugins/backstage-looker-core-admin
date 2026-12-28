@@ -11,6 +11,7 @@ import { ReadState } from './states';
 import { useLoad } from './useLoad';
 
 export const AUDIT_PAGE_SIZE = 50;
+const HEADING = 'looker-audit-entries';
 const EMPTY = { actor: '', target: '', action: '', from: '', to: '' };
 type Typed = typeof EMPTY;
 
@@ -44,6 +45,11 @@ export function AuditView() {
     ),
   );
   const offset = asked.offset ?? 0;
+  // The buttons of the pages go with the page they were on: the heading takes the focus they held.
+  const goTo = (to: number) => {
+    document.getElementById(HEADING)?.focus();
+    setAsked({ ...asked, offset: to });
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
     setAsked(filtersOf(typed));
@@ -64,7 +70,7 @@ export function AuditView() {
           <Button type="submit">Search</Button>
         </Flex>
       </form>
-      <Section title="Entries">
+      <Section title="Entries" headingId={HEADING}>
         <ReadState what="The audit log" load={load}>
           {page => (
             <Flex direction="column" gap="2">
@@ -88,21 +94,14 @@ export function AuditView() {
                 <Button
                   variant="secondary"
                   isDisabled={offset === 0}
-                  onPress={() =>
-                    setAsked({
-                      ...asked,
-                      offset: Math.max(0, offset - AUDIT_PAGE_SIZE),
-                    })
-                  }
+                  onPress={() => goTo(Math.max(0, offset - AUDIT_PAGE_SIZE))}
                 >
                   Newer
                 </Button>
                 <Button
                   variant="secondary"
                   isDisabled={offset + page.items.length >= page.total}
-                  onPress={() =>
-                    setAsked({ ...asked, offset: offset + AUDIT_PAGE_SIZE })
-                  }
+                  onPress={() => goTo(offset + AUDIT_PAGE_SIZE)}
                 >
                   Older
                 </Button>

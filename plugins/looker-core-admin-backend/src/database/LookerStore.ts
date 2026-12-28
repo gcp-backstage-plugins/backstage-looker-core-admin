@@ -57,7 +57,6 @@ export type RequestPatch = Partial<
   Pick<
     StoredRequest,
     | 'status'
-    | 'decisionReason'
     | 'decidedAt'
     | 'provisionedAt'
     | 'queuedAt'
@@ -69,6 +68,8 @@ export type RequestPatch = Partial<
   queuePosition?: number | null;
   /** `null`: nobody decided the request any more. */
   approverEmail?: string | null;
+  /** `null` forgets the reason of an earlier decision. */
+  decisionReason?: string | null;
   /** `null` forgets the attempt (the write was skipped). */
   addAttemptedAt?: string | null;
 };
@@ -214,9 +215,13 @@ function toRequest(r: any): StoredRequest {
 
 const requestColumns = (
   p: Partial<
-    Omit<StoredRequest, 'queuePosition' | 'addAttemptedAt' | 'approverEmail'>
+    Omit<
+      StoredRequest,
+      'queuePosition' | 'addAttemptedAt' | 'approverEmail' | 'decisionReason'
+    >
   > & {
     approverEmail?: string | null;
+    decisionReason?: string | null;
     queuePosition?: number | null;
     addAttemptedAt?: string | null;
   },
