@@ -4,6 +4,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { z } from 'zod';
 import { LOOKER_CORE_ADMIN_CONFIG_ROOT as ROOT } from '../constants';
+import { LOOKER_HISTORY_DAYS } from '../engine/freshness';
 import { isSuiteEmail, LICENCE_TIERS, normalizeEmail } from '../model/types';
 import type {
   InactivityPolicy,
@@ -49,6 +50,18 @@ export interface SyncConfig {
   orphanGraceDays: number;
 }
 
+/** Notices, then removal, of seats nobody uses (`lookerCoreAdmin.inactivity`, #21). @public */
+export interface InactivityConfig {
+  /** Default false: nobody is warned nor removed. */
+  enabled: boolean;
+  /** A run that would remove more than this share of the seats (at least one) does nothing at all. */
+  maxReclaimShare: number;
+  /** Accounts never warned nor removed, lowercased. */
+  exceptions: string[];
+  /** Also warn and remove who was never seen signing in nor querying. Default false. */
+  reclaimNeverSignedIn: boolean;
+}
+
 /** What is told by e-mail, and about which events (`lookerCoreAdmin.notifications`). @public */
 export type NotificationEvent =
   | 'requestReceived'
@@ -90,6 +103,7 @@ export interface LookerCoreAdminConfig {
   };
   schedule: { syncCron: string; activityCron: string };
   sync: SyncConfig;
+  inactivity: InactivityConfig;
   /** Which events are told; all of them by default. */
   notifications: Record<NotificationEvent, boolean>;
   /**
@@ -155,6 +169,7 @@ export const LOOKER_CORE_ADMIN_DEFAULTS = {
   activityCron: '0 6 * * *',
   maxRemovalShare: 0.1,
   maxReadAgeDays: 2,
+  maxReclaimShare: 0.1,
   orphanGraceDays: 14,
   /** Spec §4.1: the business justification is mandatory, with no minimum length given; adopters may raise it. */
   minJustificationLength: 1,
@@ -290,6 +305,14 @@ const schema = z.strictObject({
     .strictObject({
       syncCron: z.string().optional(),
       activityCron: z.string().optional(),
+    })
+    .optional(),
+  inactivity: z
+    .strictObject({
+      enabled: flag.optional(),
+      maxReclaimShare: configNumber(0.1, { min: 0, max: 1 }).optional(),
+      exceptions: z.array(z.string()).optional(),
+      reclaimNeverSignedIn: flag.optional(),
     })
     .optional(),
   sync: z
@@ -510,6 +533,13 @@ export function readLookerCoreAdminConfig(
           'needs warn1Days < warn2Days < reclaimDays',
         );
       }
+      // Looker keeps 90 days of queries: past that, somebody who queries without signing in again would look idle.
+      if (c.inactivity?.enabled && p.reclaimDays > LOOKER_HISTORY_DAYS) {
+        issue(
+          `tiers.${id}.inactivityPolicy.reclaimDays`,
+          `at most ${LOOKER_HISTORY_DAYS} while inactivity is enabled: Looker keeps no older query`,
+        );
+      }
       inactivityPolicy = p;
     }
     tiers[id] = {
@@ -612,6 +642,13 @@ export function readLookerCoreAdminConfig(
     roleTierFallback[name.trim().toLowerCase()] = tier;
   }
 
+  (c.inactivity?.exceptions ?? []).forEach((account, i) => {
+    // A mistyped exception would protect nobody, silently.
+    if (!isSuiteEmail(normalizeEmail(account))) {
+      issue(`inactivity.exceptions[${i}]`, 'not an e-mail address');
+    }
+  });
+
   if (issues.length > 0) return { configured: true, issues, warnings };
   return {
     configured: true,
@@ -649,6 +686,14 @@ export function readLookerCoreAdminConfig(
           c.sync?.orphanGraceDays ?? LOOKER_CORE_ADMIN_DEFAULTS.orphanGraceDays,
         maxReadAgeDays:
           c.sync?.maxReadAgeDays ?? LOOKER_CORE_ADMIN_DEFAULTS.maxReadAgeDays,
+      },
+      inactivity: {
+        enabled: c.inactivity?.enabled ?? false,
+        maxReclaimShare:
+          c.inactivity?.maxReclaimShare ??
+          LOOKER_CORE_ADMIN_DEFAULTS.maxReclaimShare,
+        exceptions: (c.inactivity?.exceptions ?? []).map(normalizeEmail),
+        reclaimNeverSignedIn: c.inactivity?.reclaimNeverSignedIn ?? false,
       },
       notifications: Object.fromEntries(
         NOTIFICATION_EVENTS.map(event => [

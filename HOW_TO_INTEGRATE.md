@@ -184,10 +184,10 @@ DELETE FROM looker_knex_migrations WHERE name = '20261226000000_sync_reads';
 | `requestWithdrawn` | its requester withdraws it (needs the withdraw action, not on the page yet) | the requester and the account asked for |
 | `accessFailed` | Google refuses the change for good | the requester and the account asked for |
 | `accessInPlace` | the access is there, for somebody last told "no access yet" | whoever was told so |
-| `seatRemoved` | the person is replaced, or their seat is removed by somebody else (whoever writes the removal, a retry included) | the person removed |
+| `seatRemoved` | the person is replaced, their seat is removed by somebody else, or for inactivity (whoever writes the removal, a retry included) | the person removed |
 
 Every event is on by default. A removal of one's own seat, the take-back of an access never given and the offboarding of
-a departed account send nothing. A holder of `looker.request.approve` through your permission
+a departed account send nothing. The warnings of `looker-activity` are its own e-mails, not events of this table. A holder of `looker.request.approve` through your permission
 policy who is in neither list above gets no e-mail: the plugin has no address list of them.
 
 The words say what is true when the e-mail leaves: approved is not access while the group is not changed or a seat is
@@ -198,7 +198,7 @@ reject or cancel a request goes into the e-mail; the requester's justification a
 **Who could not be told.** When a message cannot be delivered (no address to reach, nobody to ask) or keeps failing
 (three times in a row, about a quarter of an hour: the mail provider is down), it is logged without an address and
 `GET /api/looker-core-admin/v1/admin/jobs` (`looker.admin.read`) shows a failed run `looker-notifications`, one a day
-for each reason (`unreached`, `provider_down`), with the number of messages and, in `requestsWithNoApproverTold`, the
+for each reason (`unreached`, `address_failing` when a single address keeps failing, `provider_down`), with the number of messages and, in `requestsWithNoApproverTold`, the
 requests that wait and of which no approver was told. **Stop and ask** to fix the addresses or the provider, or decide
 those requests.
 
@@ -210,12 +210,61 @@ and the database can send one twice.
 
 **To go back** to a version without the e-mails: it does not start on a database that holds their migration. Stop every
 backend instance, run this on the plugin's database, and start the older version. What was still to be sent is lost.
+A version that old has no inactivity job either: run the statements of "Inactive seats" below too.
 
 <!-- go-back-notification-outbox -->
 ```sql
 DROP TABLE looker_notification_outbox;
 ALTER TABLE looker_access_requests DROP COLUMN removal_cause;
 DELETE FROM looker_knex_migrations WHERE name = '20261226000001_notification_outbox';
+```
+
+### Inactive seats
+
+`looker-activity` runs on `schedule.activityCron` only with `lookerCoreAdmin.inactivity.enabled: true`, or on demand
+(`POST /api/looker-core-admin/v1/admin/activity`, `looker.admin.manage`; `409` while it is off). By each tier's
+`inactivityPolicy`, counted from the last sign-in or query (or from the day the seat was given), it sends a first
+warning at `warn1Days`, a final one at `warn2Days` (the group manager is told too), and removes the seat at
+`reclaimDays`, never sooner than `reclaimDays - warn2Days` after the final warning. The freed seat goes to the waiting
+list. The person removed gets one e-mail, the `seatRemoved` event of "E-mails" (none if it is switched off), also when
+the removal is written by a retry.
+
+**The date told is kept.** Each warning gives the first day a removal can happen and is stored with it: nothing is
+removed before that day, whatever the settings become (a shorter delay applies to new warnings only, a longer one at
+once). Using Looker again cancels the warnings, and a new idle period needs new ones. A final warning still not acted
+on 14 days after its date expires and is sent again. `GET /v1/me` gives each seat its `warnedAt` and
+`removalNotBefore`; warnings are in the audit log.
+
+**It does nothing on a doubt.** No activity read within `sync.maxReadAgeDays`, no warning nor removal. Right before a
+removal, Looker is read again: unreadable, or no longer naming somebody with a known use, nothing is removed. Looker
+can take up to 12 hours to report a use
+([cache](https://docs.cloud.google.com/looker/docs/elite-system-activity)): the mails say to act a day before. A
+warning is recorded only once `gcpCore.notifications` answers that it was sent (with `log` alone, nothing is ever
+removed). An account the directory does not confirm as active, or that Looker no longer names, is left alone: it was
+warned once, each run counts it (`unconfirmed`, `unreadBeforeRemoval`), the audit log names it
+(`looker.inactivity.blocked`), and it is warned anew only once it is settled. A run that could not read Looker before a
+removal is recorded as failed (`not_read_before_removal`).
+
+**Exceptions and ceiling.** `inactivity.exceptions` are accounts never warned nor removed: a value that is not an
+address stops the start, one that holds no seat is named by its place in the job run (`unmatchedExceptions`). Unless
+`reclaimNeverSignedIn`, seats never seen are left alone. A run removes at most `inactivity.maxReclaimShare` of the
+seats, per environment and in all (at least one), the longest idle first; the others are told their new date, and the
+run is recorded as failed (`removal_ceiling`) so that somebody looks.
+
+In shadow mode, the plugin's or gcp-core's, nothing is sent nor removed: read in the job runs what it would do
+(`wouldWarn`, `wouldRemove`). `reclaimDays` cannot exceed 90 while the job is on: Looker keeps 90 days of query
+history. Read several shadow runs before switching it on, and check that seat holders are matched to Looker accounts
+(drift findings).
+
+**To go back** to a version without this job: remove `lookerCoreAdmin.inactivity` from the configuration (the older
+version refuses keys it does not know and does not start). It does not start on a database that holds the migration
+either: stop every backend instance, run this on the plugin's database, and start the older version. The warnings told
+are lost; upgrading again warns anew.
+
+<!-- go-back-inactivity -->
+```sql
+ALTER TABLE looker_memberships DROP COLUMN warning_json;
+DELETE FROM looker_knex_migrations WHERE name = '20261226000002_inactivity_promise';
 ```
 
 ## Phase 3. IAM and Looker API access

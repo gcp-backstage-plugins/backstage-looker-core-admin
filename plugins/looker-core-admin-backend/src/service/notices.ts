@@ -48,10 +48,11 @@ function eventOf(
   r: StoredRequest,
   cause: string | undefined,
 ): NotificationEvent | undefined {
-  // A removal is told, once it is made, to the person replaced or removed by somebody else. Not one's own; not a
-  // departed account; not the inactivity job's, which sends its own e-mail; not the take-back of an add.
+  // A removal is told, once it is made, to the person replaced, removed by somebody else or for inactivity (the only
+  // e-mail of that removal, whoever writes it). Not one's own; not a departed account; not the take-back of an add.
   if (r.requestType === 'revoke') {
-    return verb === 'revoke' && (cause === 'replacement' || cause === 'removal')
+    return verb === 'revoke' &&
+      (cause === 'replacement' || cause === 'removal' || cause === 'inactivity')
       ? 'seatRemoved'
       : undefined;
   }
@@ -136,6 +137,7 @@ export function createNoticeWriter(
       requester: r.requesterEmail,
       target: r.targetEmail,
       ...(cause === 'replacement' ? { replaced: true } : {}),
+      ...(cause === 'inactivity' ? { inactive: true } : {}),
     };
     // Told apart by who wrote it, never by what it looks like: the plugin's codes are not mailed.
     if (event === 'requestRejected' && reason) {
@@ -164,6 +166,8 @@ interface NoticeVars extends Record<string, unknown> {
   closedByPlugin?: boolean;
   /** On a removal: the seat was given to somebody else. */
   replaced?: boolean;
+  /** On a removal: the seat was not used, after the warnings of `looker-activity`. */
+  inactive?: boolean;
 }
 
 export interface NoticeText {
@@ -185,6 +189,15 @@ export interface NoticeFacts {
 const NOT_YET =
   'No access yet: it is given once the change to the group is made.';
 const IN_PLACE = 'The access is in place.';
+
+function whyRemoved(vars: NoticeVars): string {
+  if (vars.replaced) {
+    return 'Your seat in this group was given to somebody else and removed from you. Ask your group manager why.';
+  }
+  return vars.inactive
+    ? 'Your seat in this group was removed because it was not used, after the warnings sent to you. You can ask for it again.'
+    : 'Your seat in this group was removed. Ask your group manager or Looker administrator why.';
+}
 
 /**
  * The words of one message, from what is true now; undefined when there is nothing true left to say (a later message
@@ -262,12 +275,7 @@ export function renderNotice(
     case 'seatRemoved':
       return seated
         ? undefined
-        : say(
-            'Looker access removed',
-            vars.replaced
-              ? 'Your seat in this group was given to somebody else and removed from you. Ask your group manager why.'
-              : 'Your seat in this group was removed. Ask your group manager or Looker administrator why.',
-          );
+        : say('Looker access removed', whyRemoved(vars));
     default:
       return undefined;
   }
@@ -291,7 +299,11 @@ export async function sendNotices(o: SendNoticesOptions): Promise<void> {
   await o.store.purgeNotices(
     new Date(clock().getTime() - NOTICE_KEEP_DAYS * DAY_MS).toISOString(),
   );
-  const missed = { unreached: 0, abandoned: 0, failing: false };
+  const missed = {
+    unreached: 0,
+    abandoned: [] as string[],
+    failing: false,
+  };
   for (const notice of await o.store.dueNotices(clock().toISOString())) {
     const now = clock();
     const delay = Math.min(
@@ -311,21 +323,27 @@ export async function sendNotices(o: SendNoticesOptions): Promise<void> {
     }
     await o.store.finishNotice(notice.id, outcome, clock().toISOString());
     if (outcome === 'unreached') missed.unreached++;
-    if (outcome === 'abandoned') missed.abandoned++;
+    if (outcome === 'abandoned') missed.abandoned.push(notice.recipient);
   }
   if (missed.unreached) {
     await report(o.store, 'unreached', before => before + missed.unreached);
   }
-  if (missed.failing || missed.abandoned) {
+  if (missed.failing || missed.abandoned.length) {
     // What keeps failing now, not a sum: the same message fails again and again.
-    const now =
-      (await o.store.countFailingNotices(FAILURES_TOLD)) + missed.abandoned;
-    await report(o.store, 'provider_down', () => now);
+    const now = (await o.store.failingNoticeRecipients(FAILURES_TOLD)).concat(
+      missed.abandoned,
+    );
+    // One address alone may be wrong itself; several point at the provider.
+    const reason =
+      new Set(now).size === 1 ? 'address_failing' : 'provider_down';
+    await report(o.store, reason, () => now.length);
   }
 }
 
 const REPORTS = {
   unreached: (n: number) => `${n} e-mail(s) reached nobody`,
+  address_failing: (n: number) =>
+    `${n} e-mail(s) to one address cannot be delivered: check that address, then the mail provider`,
   provider_down: (n: number) =>
     `${n} e-mail(s) cannot be delivered: check the mail provider`,
 };

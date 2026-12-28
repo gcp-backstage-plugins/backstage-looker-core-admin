@@ -828,7 +828,7 @@ export class AccessService {
       });
       const existing = pending.find(p => p.requestType === 'revoke');
       // A removal filed before the replacement: the person is told they were replaced, unless a job filed it (a
-      // departed account has nobody to read; the inactivity job sends its own e-mail).
+      // departed account has nobody to read; a removal for inactivity says that reason).
       if (existing && !existing.undoes) {
         const cause = await tx.removalCause(existing.id);
         if (cause !== 'departure' && cause !== 'inactivity') {

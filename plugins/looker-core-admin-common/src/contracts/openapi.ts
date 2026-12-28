@@ -245,6 +245,16 @@ const routes: Array<['get' | 'post', string, Operation]> = [
       response: syncResponseSchema,
     },
   ],
+  [
+    'post',
+    '/v1/admin/activity',
+    {
+      summary: 'Run the inactivity job now (409 when it is off)',
+      permission: 'looker.admin.manage',
+      status: 202,
+      response: syncResponseSchema,
+    },
+  ],
 ];
 
 /** The content of `openapi.json`. */

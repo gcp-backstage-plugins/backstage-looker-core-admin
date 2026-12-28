@@ -274,6 +274,20 @@ const migrations: Migration[] = [
       });
     },
   },
+  {
+    // What an inactivity warning promised (#21): the date told, the idleness it is about, the delays. Additive.
+    name: '20261226000002_inactivity_promise',
+    async up(knex) {
+      await knex.schema.alterTable(T.memberships, t => {
+        t.jsonb('warning_json');
+      });
+    },
+    async down(knex) {
+      await knex.schema.alterTable(T.memberships, t => {
+        t.dropColumn('warning_json');
+      });
+    },
+  },
 ];
 
 const source: Knex.MigrationSource<Migration> = {

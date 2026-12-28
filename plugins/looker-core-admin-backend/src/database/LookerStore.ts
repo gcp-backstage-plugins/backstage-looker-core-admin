@@ -90,7 +90,21 @@ export interface StoredMembership {
   activityReadAt?: string;
   warn1SentAt?: string;
   warn2SentAt?: string;
+  /** What the last warning promised. */
+  warning?: WarningPromise;
   status: MembershipStatus;
+}
+
+/** What an inactivity warning told, kept so that nothing is done sooner or about another idleness. @public */
+export interface WarningPromise {
+  /** The last activity (or the day the seat was given) the warning is about. */
+  idleSince: string;
+  /** First day (YYYY-MM-DD, UTC) a removal may happen. */
+  removalNotBefore: string;
+  warn2Days: number;
+  reclaimDays: number;
+  /** A removal was due and the account could not be confirmed: warned once, not again while that lasts. */
+  blocked?: boolean;
 }
 
 /** @public */
@@ -105,11 +119,17 @@ export type MembershipPatch = Partial<
     | 'lastLoginAt'
     | 'lastQueryAt'
     | 'queries30d'
+    | 'warn1SentAt'
+    | 'warn2SentAt'
+    | 'warning'
   >
 > & {
+  warning?: WarningPromise | null;
   lastLoginAt?: string | null;
   lastQueryAt?: string | null;
   queries30d?: number | null;
+  warn1SentAt?: string | null;
+  warn2SentAt?: string | null;
 };
 
 /** @public */
@@ -267,6 +287,7 @@ function toMembership(r: any): StoredMembership {
       idleDays: opt(r.idle_days),
       activityReadAt: iso(r.activity_read_at),
       warn1SentAt: iso(r.warn1_sent_at),
+      warning: r.warning_json ? json(r.warning_json) : undefined,
       warn2SentAt: iso(r.warn2_sent_at),
       status: r.status,
     }),
@@ -282,9 +303,25 @@ function chunked<T>(list: readonly T[], size = 5000): T[][] {
 
 const membershipColumns = (
   p: Partial<
-    Omit<StoredMembership, 'lastLoginAt' | 'lastQueryAt' | 'queries30d'>
+    Omit<
+      StoredMembership,
+      | 'lastLoginAt'
+      | 'lastQueryAt'
+      | 'queries30d'
+      | 'warn1SentAt'
+      | 'warn2SentAt'
+      | 'warning'
+    >
   > &
-    Pick<MembershipPatch, 'lastLoginAt' | 'lastQueryAt' | 'queries30d'>,
+    Pick<
+      MembershipPatch,
+      | 'lastLoginAt'
+      | 'lastQueryAt'
+      | 'queries30d'
+      | 'warn1SentAt'
+      | 'warn2SentAt'
+      | 'warning'
+    >,
 ) =>
   defined({
     user_email: p.userEmail && normalizeEmail(p.userEmail),
@@ -301,6 +338,8 @@ const membershipColumns = (
     activity_read_at: p.activityReadAt,
     warn1_sent_at: p.warn1SentAt,
     warn2_sent_at: p.warn2SentAt,
+    warning_json: p.warning && JSON.stringify(p.warning),
+    ...(p.warning === null ? { warning_json: null } : {}),
     status: p.status,
   });
 
@@ -513,6 +552,25 @@ export class LookerStore {
   }
 
   /** Seats (statuses that hold a licence), optionally filtered. */
+  /** Writes only if the seat is still as it was read: one given up or removed meanwhile is left as it is. */
+  async updateSeatIfUnchanged(
+    read: StoredMembership,
+    patch: MembershipPatch,
+  ): Promise<boolean> {
+    const q = this.db(T.memberships).where({
+      id: read.id,
+      status: read.status,
+    });
+    for (const [column, value] of [
+      ['warn1_sent_at', read.warn1SentAt],
+      ['warn2_sent_at', read.warn2SentAt],
+    ] as const) {
+      if (value) q.where(column, value);
+      else q.whereNull(column);
+    }
+    return (await q.update(membershipColumns(patch))) === 1;
+  }
+
   async listSeats(filter: {
     groupId?: string;
     userEmail?: string;
@@ -600,13 +658,12 @@ export class LookerStore {
   }
 
   /** The messages that keep failing: a mail provider that is down. */
-  async countFailingNotices(attempts: number): Promise<number> {
-    const row = await this.db(T.outbox)
+  async failingNoticeRecipients(attempts: number): Promise<string[]> {
+    const rows = await this.db(T.outbox)
       .whereNull('done_at')
       .where('attempts', '>=', attempts)
-      .count({ n: '*' })
-      .first();
-    return Number(row?.n ?? 0);
+      .select('recipient');
+    return rows.map(r => r.recipient as string);
   }
 
   /** Runs still `running` while their lock is free died with their process. */

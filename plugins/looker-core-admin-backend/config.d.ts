@@ -188,6 +188,28 @@ export interface Config {
       };
     };
 
+    /**
+     * Notices, then removal, of seats nobody uses, by each tier's `inactivityPolicy`. Off by default. A removal needs
+     * a final notice really delivered (`gcpCore.notifications`), an activity read recently and no shadow mode.
+     */
+    inactivity?: {
+      /** @visibility backend */
+      enabled?: boolean;
+      /**
+       * A run removes at most this share of the seats (at least one), the longest idle first; the others are told a
+       * later date and the run is recorded as failed. Default 0.1.
+       * @visibility backend
+       */
+      maxReclaimShare?: number;
+      /** Accounts never warned nor removed. */
+      exceptions?: string[];
+      /**
+       * Also warn and remove who was never seen signing in nor querying. Default false.
+       * @visibility backend
+       */
+      reclaimNeverSignedIn?: boolean;
+    };
+
     /** Schedules of the lifecycle jobs (cron, UTC). */
     schedule?: {
       /** @default "0 *\/3 * * *" */

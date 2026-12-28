@@ -83,6 +83,13 @@ lookerCoreAdmin:
     syncCron: '0 */3 * * *'              # looker-sync
     activityCron: '0 6 * * *'            # looker-activity
 
+  # Notices, then removal, of seats nobody uses, by each tier's inactivityPolicy (looker-activity). Off by default:
+  # inactivity:
+  #   enabled: false
+  #   maxReclaimShare: 0.1               # a run removes at most this share of the seats; the others get a later date
+  #   exceptions: []                     # e-mails never warned nor removed
+  #   reclaimNeverSignedIn: false        # true: also who was never seen signing in nor querying
+
   # What the scheduled sync may do beyond reading:
   # sync:
   #   offboardDeparted: false            # remove seat holders the directory reports as inactive (shadow mode applies)

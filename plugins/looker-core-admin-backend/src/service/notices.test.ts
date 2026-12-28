@@ -618,6 +618,8 @@ describe.each(databases.eachSupportedId())(
     it('says within the hour that the mail provider is down', async () => {
       const h = await setup();
       await h.service.createRequest(who(1), ask(who(1)));
+      // Two people, so that it is not one address.
+      await h.service.createRequest(who(2), ask(who(2), VIEW));
       h.send.mockResolvedValue({ status: 'failed', provider: 'test' });
       await h.pass();
       h.advance(6 * 60_000);
@@ -631,9 +633,97 @@ describe.each(databases.eachSupportedId())(
       expect(runs).toHaveLength(1);
       expect(runs[0]).toMatchObject({
         outcome: 'failed',
-        summary: { reason: 'provider_down', messages: 1 },
+        summary: { reason: 'provider_down', messages: 2 },
       });
     });
+
+    it('says to check the address when a single one keeps failing', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1)));
+      h.send.mockResolvedValue({ status: 'failed', provider: 'test' });
+      for (const minutes of [0, 6, 11, 21]) {
+        h.advance(minutes * 60_000);
+        await h.pass();
+      }
+      const [run] = await jobs(h);
+      expect(run.summary).toMatchObject({
+        reason: 'address_failing',
+        messages: 1,
+        error:
+          '1 e-mail(s) to one address cannot be delivered: check that address, then the mail provider',
+      });
+    });
+
+    it('reports a message given up at its first failure', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1)));
+      h.advance(8 * 86_400_000);
+      h.send.mockResolvedValue({ status: 'failed', provider: 'test' });
+      await h.pass();
+      expect((await jobs(h))[0].summary).toMatchObject({
+        reason: 'address_failing',
+        messages: 1,
+      });
+    });
+
+    it('tells a removal filed before its cause was kept from who filed it', async () => {
+      const h = await setup();
+      const r = await h.service.createRequest(who(1), ask(who(1)));
+      await knex(LOOKER_TABLES.outbox).del();
+      await h.write(h.store, 'revoke', {
+        ...r,
+        requestType: 'revoke',
+        status: 'revoked',
+        requesterEmail: approver,
+      });
+      expect(
+        (await knex(LOOKER_TABLES.outbox)).map(n => [n.event, n.recipient]),
+      ).toEqual([['seatRemoved', who(1)]]);
+    });
+
+    it.each([
+      ['system:looker-activity', 'was not used'],
+      [approver, 'given to somebody else'],
+    ])(
+      'keeps what a pending removal by %s says through a replacement',
+      async (by, words) => {
+        const h = await setup();
+        await h.service.createRequest(who(1), ask(who(1), VIEW));
+        await h.pass();
+        h.send.mockClear();
+        h.broken.on = true;
+        await h.service.replace(
+          approver,
+          {
+            groupId: VIEW,
+            incomingUserEmail: who(2),
+            outgoingUserEmail: who(1),
+            reason: 'team change',
+          },
+          { isAdmin: true },
+        );
+        // The retries go oldest first: the replacement, then the removal filed while it waited.
+        h.advance(1_000);
+        await h.service.createRequest(
+          by,
+          {
+            requestType: 'revoke',
+            groupId: VIEW,
+            targetEmail: who(1),
+            justification: 'x',
+          },
+          { isAdmin: true },
+        );
+        h.broken.on = false;
+        await h.service.retryApproved();
+        await h.pass();
+        const removed = h.send.mock.calls
+          .map(([m]) => m)
+          .filter(m => m.topic === 'looker.seatRemoved');
+        expect(removed).toHaveLength(1);
+        expect(removed[0].text).toContain(words);
+      },
+    );
 
     it('lists the last runs of each job, whatever the others did', async () => {
       const h = await setup();
@@ -753,7 +843,12 @@ describe.each(databases.eachSupportedId())(
           .map(([m]) => m)
           .filter(m => m.topic === 'looker.seatRemoved');
         expect(removed.map(m => m.to.join())).toEqual(
-          cause === 'replacement' || cause === 'removal' ? [who(1)] : [],
+          ['replacement', 'removal', 'inactivity'].includes(cause)
+            ? [who(1)]
+            : [],
+        );
+        expect(removed.map(m => m.text.includes('was not used'))).toEqual(
+          removed.map(() => cause === 'inactivity'),
         );
         expect(
           removed.map(m => m.text.includes('given to somebody else')),
