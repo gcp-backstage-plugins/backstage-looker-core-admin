@@ -96,6 +96,17 @@ describe.each(databases.eachSupportedId())(
       let clock = START;
       const now = () => new Date(clock);
       const logger = mockServices.logger.mock();
+      const groups = createSimulatedCloudIdentityGroupsClient({
+        'looker-alpha-developers@example.com': [],
+        'looker-alpha-viewers@example.com': [],
+      });
+      const broken = { on: false };
+      const failing =
+        <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
+        async (...args: A) => {
+          if (broken.on) throw new Error('down');
+          return call(...args);
+        };
       const service = new AccessService({
         store,
         config,
@@ -104,10 +115,11 @@ describe.each(databases.eachSupportedId())(
         activityOf: async () => 'active',
         notify: createNoticeWriter(config, now),
         writer: createMembershipWriter({
-          groupsClient: createSimulatedCloudIdentityGroupsClient({
-            'looker-alpha-developers@example.com': [],
-            'looker-alpha-viewers@example.com': [],
-          }),
+          groupsClient: {
+            ...groups,
+            addMember: failing(groups.addMember.bind(groups)),
+            removeMember: failing(groups.removeMember.bind(groups)),
+          },
           audit: createLookerAuditLog(knex),
           logger,
           shadowModeFor: () => config.shadowMode,
@@ -130,6 +142,7 @@ describe.each(databases.eachSupportedId())(
       const sent = () =>
         send.mock.calls.map(([m]) => `${m.topic} ${m.to.join()}`);
       return {
+        broken,
         write: createNoticeWriter(config, now),
         service,
         store,
@@ -526,7 +539,11 @@ describe.each(databases.eachSupportedId())(
       expect(runs).toHaveLength(1);
       expect(runs[0]).toMatchObject({
         outcome: 'failed',
-        summary: { unreached: 1, requestsWithNoApproverTold: [a.id] },
+        summary: {
+          reason: 'unreached',
+          messages: 1,
+          requestsWithNoApproverTold: [a.id],
+        },
       });
       expect(JSON.stringify(runs)).not.toContain('@');
       expect(JSON.stringify(h.logger.warn.mock.calls)).toContain(
@@ -553,7 +570,7 @@ describe.each(databases.eachSupportedId())(
       });
       await h.pass();
       expect((await jobs(h))[0].summary).toMatchObject({
-        unreached: 1,
+        messages: 1,
         requestsWithNoApproverTold: [],
       });
     });
@@ -567,10 +584,182 @@ describe.each(databases.eachSupportedId())(
       await h.pass();
       expect(h.send).not.toHaveBeenCalled();
       expect((await jobs(h))[0].summary).toMatchObject({
-        unreached: 1,
+        messages: 1,
         requestsWithNoApproverTold: [r.id],
       });
     });
+
+    const nobody = {
+      status: 'skipped' as const,
+      provider: 'test',
+      reason: 'no-recipient' as const,
+    };
+
+    it('writes one failed run a day for a reason, kept up to date', async () => {
+      const h = await setup();
+      h.send.mockResolvedValue(nobody);
+      const a = await h.service.createRequest(who(1), ask(who(1)));
+      await h.pass();
+      const b = await h.service.createRequest(who(2), ask(who(2)));
+      await h.pass();
+      expect(await jobs(h)).toHaveLength(1);
+      expect((await jobs(h))[0].summary).toMatchObject({
+        messages: 2,
+        requestsWithNoApproverTold: [a.id, b.id],
+      });
+      await knex(LOOKER_TABLES.jobRuns).update({
+        started_at: new Date(Date.now() - 25 * 3_600_000),
+      });
+      await h.service.createRequest(who(3), ask(who(3)));
+      await h.pass();
+      expect(await jobs(h)).toHaveLength(2);
+    });
+
+    it('says within the hour that the mail provider is down', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1)));
+      h.send.mockResolvedValue({ status: 'failed', provider: 'test' });
+      await h.pass();
+      h.advance(6 * 60_000);
+      await h.pass();
+      expect(await jobs(h)).toEqual([]);
+      h.advance(11 * 60_000);
+      await h.pass();
+      h.advance(21 * 60_000);
+      await h.pass();
+      const runs = await jobs(h);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]).toMatchObject({
+        outcome: 'failed',
+        summary: { reason: 'provider_down', messages: 1 },
+      });
+    });
+
+    it('lists the last runs of each job, whatever the others did', async () => {
+      const h = await setup();
+      await h.store.startJobRun('looker-sync', 'schedule');
+      await new Promise(r => setTimeout(r, 5));
+      for (let i = 0; i < 25; i += 1) {
+        await h.store.startJobRun('looker-notifications', 'schedule');
+      }
+      const listed = (await h.store.listJobRuns()).map(j => j.job);
+      expect(listed).toContain('looker-sync');
+      expect(listed.filter(j => j === 'looker-notifications')).toHaveLength(20);
+      expect(
+        (await h.store.listJobRuns(5, 'looker-sync')).map(j => j.job),
+      ).toEqual(['looker-sync']);
+    });
+
+    it('does not call unheard a request whose other approver is still to be told', async () => {
+      const h = await setup();
+      const a = await h.service.createRequest(who(1), ask(who(1)));
+      await h.store.enqueueNotice({
+        event: 'requestReceived',
+        requestId: a.id,
+        recipient: 'second@example.com',
+        vars: {},
+        at: new Date(START).toISOString(),
+      });
+      h.send.mockResolvedValueOnce(nobody);
+      h.send.mockResolvedValue({ status: 'failed', provider: 'test' });
+      await h.pass();
+      expect(await h.store.requestsWaitingUnheard()).toEqual([]);
+    });
+
+    it('holds a late "in place" back only for a removal still to be written', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1), VIEW));
+      const [r] = await h.store.listRequests({});
+      // Another request of the account, not a removal.
+      await h.store.insertRequest({
+        requestType: 'grant',
+        requesterEmail: who(1),
+        targetEmail: who(1),
+        groupId: r.groupId,
+        status: 'approved',
+        createdAt: new Date(START).toISOString(),
+      });
+      await h.pass();
+      expect(h.sent()).toContain(`looker.requestApproved ${who(1)}`);
+
+      const other = await setup();
+      await other.service.createRequest(who(1), ask(who(1), VIEW));
+      other.broken.on = true;
+      await other.service.createRequest(who(1), {
+        requestType: 'revoke',
+        groupId: VIEW,
+        justification: 'Done',
+      });
+      await other.pass();
+      expect(other.sent()).toEqual([]);
+    });
+
+    const CAUSES = [
+      'replacement',
+      'removal',
+      'own',
+      'departure',
+      'inactivity',
+    ] as const;
+    const PATHS = ['at once', 'retried', 'by the sync'] as const;
+
+    it.each(CAUSES.flatMap(c => PATHS.map(p => [c, p] as const)))(
+      'tells the person removed by %s, written %s, once or not at all',
+      async (cause, path) => {
+        const h = await setup();
+        await h.service.createRequest(who(1), ask(who(1), VIEW));
+        await h.pass();
+        h.send.mockClear();
+        h.broken.on = path !== 'at once';
+        if (cause === 'replacement') {
+          await h.service.replace(
+            approver,
+            {
+              groupId: VIEW,
+              incomingUserEmail: who(2),
+              outgoingUserEmail: who(1),
+              reason: 'team change',
+            },
+            { isAdmin: true },
+          );
+        } else {
+          const by = {
+            removal: approver,
+            own: who(1),
+            departure: 'system:looker-sync',
+            inactivity: 'system:looker-activity',
+          }[cause];
+          await h.service.createRequest(
+            by,
+            {
+              requestType: 'revoke',
+              groupId: VIEW,
+              targetEmail: who(1),
+              justification: 'x',
+            },
+            { isAdmin: true },
+          );
+        }
+        if (path !== 'at once') {
+          h.broken.on = false;
+          await h.service.retryApproved(
+            path === 'retried' ? 'system:retry' : 'system:looker-sync',
+          );
+        }
+        await h.pass();
+        await h.pass();
+        expect(await h.store.getSeat(VIEW, who(1))).toBeUndefined();
+        const removed = h.send.mock.calls
+          .map(([m]) => m)
+          .filter(m => m.topic === 'looker.seatRemoved');
+        expect(removed.map(m => m.to.join())).toEqual(
+          cause === 'replacement' || cause === 'removal' ? [who(1)] : [],
+        );
+        expect(
+          removed.map(m => m.text.includes('given to somebody else')),
+        ).toEqual(removed.map(() => cause === 'replacement'));
+      },
+    );
 
     it('records nothing when everybody was told', async () => {
       const h = await setup();

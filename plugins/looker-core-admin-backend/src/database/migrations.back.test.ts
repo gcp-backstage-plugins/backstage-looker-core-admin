@@ -68,6 +68,9 @@ describe.each(databases.eachSupportedId())('going back on %p', databaseId => {
     });
     await runPlaybook(knex, 'go-back-notification-outbox');
     expect(await knex.schema.hasTable(LOOKER_TABLES.outbox)).toBe(false);
+    expect(
+      await knex.schema.hasColumn(LOOKER_TABLES.requests, 'removal_cause'),
+    ).toBe(false);
     expect(await migrateLatest(knex)).toEqual([
       '20261226000001_notification_outbox',
     ]);

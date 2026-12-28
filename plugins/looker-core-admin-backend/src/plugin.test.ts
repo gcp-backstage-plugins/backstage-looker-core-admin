@@ -674,6 +674,9 @@ describe('lookerCoreAdminPlugin', () => {
         expect(
           scheduler.scheduleTask.mock.calls.map(c => c[0].id),
         ).not.toContain('looker-core-admin:looker-sync');
+        expect(
+          scheduler.scheduleTask.mock.calls.map(c => c[0].id),
+        ).not.toContain('looker-core-admin:notifications');
         expect(logger.error).toHaveBeenCalledWith(
           expect.stringContaining('migrations failed'),
         );

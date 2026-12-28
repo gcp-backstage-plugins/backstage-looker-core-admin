@@ -56,8 +56,8 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 - `looker.notifications` (#17, proposed 2026-12-27): e-mails on eight events, all on by default, none in shadow mode.
   A request waiting for a decision goes to the default approvers and, where the tier allows it, the group manager, not
   to holders of the permission alone (no address list) nor to the requester; the others go to the requester and the
-  account asked for. A rule's approval and a replacement count as approved; a seat removed by somebody else is told to
-  the person, one's own removal, a take-back, the offboarding of a departed account and a failed removal to nobody;
+  account asked for. A rule's approval and a replacement count as approved; a seat removed by a replacement or by somebody else
+  is told to the person (decided on the cause of the removal, kept with it, whoever writes it), one's own removal, a take-back, the offboarding of a departed account and a failed removal to nobody;
   whoever was told "no access yet" is told when it is there; no justification and no system code in an e-mail; a
   message and its address are deleted after 30 days, once its request is closed.
 - `looker.cancel.scope` (#39, proposed 2026-12-25): `POST /v1/requests/{id}/cancel` closes approved grants and

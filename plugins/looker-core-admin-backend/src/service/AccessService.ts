@@ -23,6 +23,7 @@ import {
   type StoredRequest,
 } from '../database/LookerStore';
 import type { MembershipWriter } from './membershipWriter';
+import { causeOfRemoval, type RemovalCause } from './removalCause';
 
 /** HTTP status of each refusal code (spec §5.2 error envelope); any other code is a 409. */
 const STATUS: Record<string, number> = {
@@ -518,6 +519,8 @@ export class AccessService {
       justification?: string;
       ticketRef?: string;
       undoes?: string;
+      /** Given by a replacement; otherwise told from who files it. */
+      cause?: RemovalCause;
     },
   ): Promise<StoredRequest> {
     const at = this.iso();
@@ -533,6 +536,12 @@ export class AccessService {
       createdAt: at,
       decidedAt: at,
     });
+    if (!r.undoes) {
+      await tx.setRemovalCause(
+        created.id,
+        r.cause ?? causeOfRemoval(r.actor, r.target),
+      );
+    }
     await this.auditRequest(tx, 'create', r.actor, created);
     return created;
   }
@@ -818,6 +827,14 @@ export class AccessService {
         targetEmail: outgoing,
       });
       const existing = pending.find(p => p.requestType === 'revoke');
+      // A removal filed before the replacement: the person is told they were replaced, unless a job filed it (a
+      // departed account has nobody to read; the inactivity job sends its own e-mail).
+      if (existing && !existing.undoes) {
+        const cause = await tx.removalCause(existing.id);
+        if (cause !== 'departure' && cause !== 'inactivity') {
+          await tx.setRemovalCause(existing.id, 'replacement');
+        }
+      }
       const rev =
         existing ??
         (await this.insertRevoke(tx, {
@@ -826,6 +843,7 @@ export class AccessService {
           groupId: r.groupId,
           justification: `Replaced through request ${r.id}`,
           ticketRef: r.ticketRef,
+          cause: 'replacement',
         }));
       return { done: provisioned, removal: rev };
     });

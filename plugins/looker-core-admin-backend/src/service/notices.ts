@@ -17,6 +17,7 @@ import type {
   StoredNotice,
   StoredRequest,
 } from '../database/LookerStore';
+import { causeOfRemoval } from './removalCause';
 
 export const NOTICE_DAYS = 7;
 /** A message is forgotten, with its address, this long after it was queued. */
@@ -30,8 +31,8 @@ const NOBODY = '';
 
 /** The job of the runs that say who could not be told, read at `GET /v1/admin/jobs`. */
 export const NOTICE_JOB = 'looker-notifications';
-/** Removals by this actor are of accounts the directory reports as departed: nobody to tell. */
-const OFFBOARDING = 'system:looker-sync';
+/** From this many failures in a row, about a quarter of an hour, the administrators are told. */
+const FAILURES_TOLD = 3;
 
 /** One line of plain text: nothing typed by a person starts a new line of the message. */
 const oneLine = (value: string) =>
@@ -45,14 +46,12 @@ const oneLine = (value: string) =>
 function eventOf(
   verb: string,
   r: StoredRequest,
+  cause: string | undefined,
 ): NotificationEvent | undefined {
-  // A removal is told to the person removed by somebody else (a replacement included), once it is made; taking
-  // back an add that never gave access is not a removal.
+  // A removal is told, once it is made, to the person replaced or removed by somebody else. Not one's own; not a
+  // departed account; not the inactivity job's, which sends its own e-mail; not the take-back of an add.
   if (r.requestType === 'revoke') {
-    return verb === 'revoke' &&
-      !r.undoes &&
-      r.requesterEmail !== r.targetEmail &&
-      r.requesterEmail !== OFFBOARDING
+    return verb === 'revoke' && (cause === 'replacement' || cause === 'removal')
       ? 'seatRemoved'
       : undefined;
   }
@@ -95,7 +94,12 @@ export function createNoticeWriter(
     reason?: string,
     actor?: string,
   ): Promise<void> => {
-    const event = eventOf(verb, r);
+    const cause =
+      r.requestType === 'revoke' && !r.undoes
+        ? (await tx.removalCause(r.id)) ??
+          causeOfRemoval(r.requesterEmail, r.targetEmail)
+        : undefined;
+    const event = eventOf(verb, r, cause);
     if (!event || !config.notifications[event]) return;
     const group = await tx.getGroup(r.groupId);
     if (shadowed(config, group?.env)) return;
@@ -131,6 +135,7 @@ export function createNoticeWriter(
         : 'Looker',
       requester: r.requesterEmail,
       target: r.targetEmail,
+      ...(cause === 'replacement' ? { replaced: true } : {}),
     };
     // Told apart by who wrote it, never by what it looks like: the plugin's codes are not mailed.
     if (event === 'requestRejected' && reason) {
@@ -157,6 +162,8 @@ interface NoticeVars extends Record<string, unknown> {
   target: string;
   reason?: string;
   closedByPlugin?: boolean;
+  /** On a removal: the seat was given to somebody else. */
+  replaced?: boolean;
 }
 
 export interface NoticeText {
@@ -257,7 +264,9 @@ export function renderNotice(
         ? undefined
         : say(
             'Looker access removed',
-            'Your seat in this group was removed. Ask your group manager or Looker administrator why.',
+            vars.replaced
+              ? 'Your seat in this group was given to somebody else and removed from you. Ask your group manager why.'
+              : 'Your seat in this group was removed. Ask your group manager or Looker administrator why.',
           );
     default:
       return undefined;
@@ -282,7 +291,7 @@ export async function sendNotices(o: SendNoticesOptions): Promise<void> {
   await o.store.purgeNotices(
     new Date(clock().getTime() - NOTICE_KEEP_DAYS * DAY_MS).toISOString(),
   );
-  const count = { sent: 0, unreached: 0, abandoned: 0 };
+  const missed = { unreached: 0, abandoned: 0, failing: false };
   for (const notice of await o.store.dueNotices(clock().toISOString())) {
     const now = clock();
     const delay = Math.min(
@@ -296,20 +305,52 @@ export async function sendNotices(o: SendNoticesOptions): Promise<void> {
     );
     if (!taken) continue;
     const outcome = await deliver(o, notice, now);
-    if (!outcome) continue;
+    if (!outcome) {
+      missed.failing ||= notice.attempts + 1 >= FAILURES_TOLD;
+      continue;
+    }
     await o.store.finishNotice(notice.id, outcome, clock().toISOString());
-    if (outcome === 'unreached') count.unreached++;
-    if (outcome === 'abandoned') count.abandoned++;
-    if (outcome === 'sent' || outcome === 'sent_not_yet') count.sent++;
+    if (outcome === 'unreached') missed.unreached++;
+    if (outcome === 'abandoned') missed.abandoned++;
   }
-  // A run is recorded only when somebody could not be told: administrators read it.
-  const missed = count.unreached + count.abandoned;
-  if (!missed) return;
-  const run = await o.store.startJobRun(NOTICE_JOB, 'schedule');
-  await o.store.finishJobRun(run, 'failed', {
-    ...count,
-    requestsWithNoApproverTold: await o.store.requestsWaitingUnheard(),
-    error: `${missed} e-mail(s) reached nobody`,
+  if (missed.unreached) {
+    await report(o.store, 'unreached', before => before + missed.unreached);
+  }
+  if (missed.failing || missed.abandoned) {
+    // What keeps failing now, not a sum: the same message fails again and again.
+    const now =
+      (await o.store.countFailingNotices(FAILURES_TOLD)) + missed.abandoned;
+    await report(o.store, 'provider_down', () => now);
+  }
+}
+
+const REPORTS = {
+  unreached: (n: number) => `${n} e-mail(s) reached nobody`,
+  provider_down: (n: number) =>
+    `${n} e-mail(s) cannot be delivered: check the mail provider`,
+};
+
+/**
+ * Says to the administrators (`GET /v1/admin/jobs`) who could not be told: one failed run a day for each reason, kept
+ * up to date.
+ */
+async function report(
+  store: LookerStore,
+  reason: keyof typeof REPORTS,
+  messages: (before: number) => number,
+) {
+  const today = (await store.listJobRuns(20, NOTICE_JOB)).find(
+    run =>
+      run.summary?.reason === reason &&
+      Date.now() - Date.parse(run.startedAt) < DAY_MS,
+  );
+  const id = today?.id ?? (await store.startJobRun(NOTICE_JOB, 'schedule'));
+  const n = messages(Number(today?.summary?.messages ?? 0));
+  await store.finishJobRun(id, 'failed', {
+    reason,
+    messages: n,
+    requestsWithNoApproverTold: await store.requestsWaitingUnheard(),
+    error: REPORTS[reason](n),
   });
 }
 

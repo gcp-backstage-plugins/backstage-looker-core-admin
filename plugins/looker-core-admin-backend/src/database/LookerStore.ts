@@ -431,6 +431,16 @@ export class LookerStore {
   }
 
   /** Records what the group held before an add, whatever became of the request meanwhile. */
+  /** Why a removal was filed (#17); undefined for one filed before this was kept. */
+  async removalCause(id: string): Promise<string | undefined> {
+    const row = await this.db(T.requests).where({ id }).first('removal_cause');
+    return opt(row?.removal_cause) as string | undefined;
+  }
+
+  async setRemovalCause(id: string, cause: string): Promise<void> {
+    await this.db(T.requests).where({ id }).update({ removal_cause: cause });
+  }
+
   async recordMembershipBefore(id: string, wasMember: boolean): Promise<void> {
     await this.db(T.requests).where({ id }).update({ was_member: wasMember });
   }
@@ -569,13 +579,34 @@ export class LookerStore {
     }));
   }
 
-  async listJobRuns(limit = 20): Promise<JobRun[]> {
-    const rows = await this.db(T.jobRuns)
-      .orderBy('started_at', 'desc')
-      .limit(limit);
+  /** The latest runs of `job`, or of each job: none hides another. Newest first. */
+  async listJobRuns(limit = 20, job?: string): Promise<JobRun[]> {
+    const jobs = job
+      ? [job]
+      : (await this.db(T.jobRuns).distinct('job')).map(r => String(r.job));
+    const rows = [];
+    for (const name of jobs) {
+      rows.push(
+        ...(await this.db(T.jobRuns)
+          .where('job', name)
+          .orderBy('started_at', 'desc')
+          .limit(limit)),
+      );
+    }
+    rows.sort((a, b) => Number(b.started_at) - Number(a.started_at));
     return Promise.all(rows.map(r => this.getJobRun(r.id))) as Promise<
       JobRun[]
     >;
+  }
+
+  /** The messages that keep failing: a mail provider that is down. */
+  async countFailingNotices(attempts: number): Promise<number> {
+    const row = await this.db(T.outbox)
+      .whereNull('done_at')
+      .where('attempts', '>=', attempts)
+      .count({ n: '*' })
+      .first();
+    return Number(row?.n ?? 0);
   }
 
   /** Runs still `running` while their lock is free died with their process. */

@@ -262,9 +262,16 @@ const migrations: Migration[] = [
         t.unique(['event', 'request_id', 'recipient']);
         t.index(['done_at', 'next_attempt_at']);
       });
+      // Why a removal was filed: who is told of it depends on this, not on who writes it.
+      await knex.schema.alterTable(T.requests, t => {
+        t.string('removal_cause', 16);
+      });
     },
     async down(knex) {
       await knex.schema.dropTableIfExists(T.outbox);
+      await knex.schema.alterTable(T.requests, t => {
+        t.dropColumn('removal_cause');
+      });
     },
   },
 ];

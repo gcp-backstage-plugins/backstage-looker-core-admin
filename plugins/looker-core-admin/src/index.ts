@@ -1,1 +1,8 @@
-export { lookerCoreAdminPlugin as default } from './plugin';
+export {
+  lookerCoreAdminPlugin as default,
+  lookerCoreAdminLegacyPlugin,
+  LookerCoreAdminPage,
+  LOOKER_CORE_PATH,
+} from './plugin';
+export { LookerApiError, LookerCoreAdminClient, lookerApiRef } from './api';
+export type { LookerApi } from './api';
