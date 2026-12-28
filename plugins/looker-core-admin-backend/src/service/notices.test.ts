@@ -699,6 +699,8 @@ describe.each(databases.eachSupportedId())(
 
     it.each([
       ['system:looker-activity', 'given to somebody else'],
+      // A departed account has nobody to read.
+      ['system:looker-sync', null],
       [approver, 'given to somebody else'],
     ])(
       'says replaced of a pending removal by %s that a replacement takes over',
@@ -736,8 +738,9 @@ describe.each(databases.eachSupportedId())(
         const removed = h.send.mock.calls
           .map(([m]) => m)
           .filter(m => m.topic === 'looker.seatRemoved');
-        expect(removed).toHaveLength(1);
-        expect(removed[0].text).toContain(words);
+        expect(removed.map(m => m.text.includes(words ?? ''))).toEqual(
+          words ? [true] : [],
+        );
       },
     );
 

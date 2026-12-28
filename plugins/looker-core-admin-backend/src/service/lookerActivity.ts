@@ -133,6 +133,14 @@ const cancelWarnings = (o: ActivityDeps, seat: StoredMembership) =>
     status: 'active',
   });
 
+/** No warning stands anymore; what was promised is remembered. */
+const withdrawWarnings = (o: ActivityDeps, seat: StoredMembership) =>
+  o.store.updateSeatIfUnchanged(seat, {
+    warn1SentAt: null,
+    warn2SentAt: null,
+    status: 'active',
+  });
+
 /** The final warning was told, its date has come and its delay has run; a longer setting since then applies too. */
 function mayRemove(p: Candidate, now: number): boolean {
   const told = p.seat.warning!;
@@ -256,9 +264,10 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     held.set(group.env, (held.get(group.env) ?? 0) + 1);
     if (o.config.inactivity.exceptions.includes(read.userEmail)) {
       counts.exceptions += 1;
-      // Nothing will be removed: no date stays on the seat.
-      if (read.warn1SentAt || read.warn2SentAt || read.warning) {
-        if (await cancelWarnings(o, read)) counts.warningsCancelled += 1;
+      // Nothing will be removed: no warning stands. The date told is kept, never to be undercut once the exception
+      // is taken off.
+      if (read.warn1SentAt || read.warn2SentAt) {
+        if (await withdrawWarnings(o, read)) counts.warningsCancelled += 1;
         else counts.changedMeanwhile += 1;
       }
       continue;
@@ -486,7 +495,11 @@ async function warn(
   const about = describe(o, p.group);
   // Never sooner than what an earlier warning of the same idleness told.
   const computed = removalDate(p.seat, p.policy, warning, now.getTime());
-  const before = p.seat.warning?.removalNotBefore;
+  const earlier = p.seat.warning;
+  const before =
+    earlier && Date.parse(earlier.idleSince) >= p.last
+      ? earlier.removalNotBefore
+      : undefined;
   const date = before && before > computed ? before : computed;
   const told = await send(
     o,

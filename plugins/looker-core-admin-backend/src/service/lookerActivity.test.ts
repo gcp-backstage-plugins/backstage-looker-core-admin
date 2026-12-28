@@ -838,11 +838,56 @@ describe.each(databases.eachSupportedId())(
       await h.seat(1, 90, warned());
       await h.run({ exceptions: [who(1)] });
       const [seat] = await h.store.listSeats({});
-      expect([seat.status, seat.warning, seat.warn2SentAt]).toEqual([
+      // No warning stands; what was told is kept, for the day the exception is taken off.
+      expect([seat.status, seat.warn1SentAt, seat.warn2SentAt]).toEqual([
         'active',
         undefined,
         undefined,
       ]);
+      expect(seat.warning?.removalNotBefore).toBe(dayOf(-5));
+    });
+
+    it('keeps the date told through an exception added and taken off', async () => {
+      const LONG = { ...POLICY, reclaimDays: 90 };
+      const h = await setup({ policy: LONG });
+      await h.seat(1, 50);
+      await h.run();
+      const told = h.mails()[0].slice(-10);
+      await h.later(1);
+      await h.run({ exceptions: [who(1)] });
+      // The exception is taken off, and the delay was shortened meanwhile: new warnings, never a sooner removal.
+      h.send.mockClear();
+      let days = 1;
+      while (await h.store.getSeat(ID, who(1))) {
+        await h.run({ policy: POLICY });
+        if (!(await h.store.getSeat(ID, who(1)))) break;
+        await h.later(1);
+        days += 1;
+        expect(days).toBeLessThan(120);
+      }
+      expect(dayOf(days) >= told).toBe(true);
+      const dates = h
+        .mails()
+        .filter(m => m.includes('may be removed'))
+        .map(m => m.slice(-10));
+      expect(dates.length).toBeGreaterThan(0);
+      expect(dates.filter(d => d < told)).toEqual([]);
+    });
+
+    it('lets a new idleness have its own date, whatever an exception had left', async () => {
+      const h = await setup({ policy: { ...POLICY, reclaimDays: 90 } });
+      await h.seat(1, 50);
+      await h.run();
+      const old = h.mails()[0].slice(-10);
+      await h.run({ exceptions: [who(1)] });
+      // Used since: the old date is about another idleness.
+      await knex(LOOKER_TABLES.memberships).update({ last_login_at: ago(31) });
+      h.looker[who(1)] = { login: ago(31) };
+      h.send.mockClear();
+      // The delay was shortened meanwhile: the new date is sooner than the old one, and rightly so.
+      await h.run({ policy: POLICY });
+      const [mail] = h.mails();
+      expect(mail.slice(-10) < old).toBe(true);
     });
 
     it.each([
@@ -1282,6 +1327,141 @@ describe.each(databases.eachSupportedId())(
         expect(await retry()).toBe('approved');
         expect(await added()).toHaveLength(0);
         expect(await h.members()).toEqual([]);
+      });
+
+      /** An administrator removes while the account is being added back. */
+      async function takenOverDuringTheAdd(
+        fails: 'nothing' | 'the take-over' | 'the take-back',
+        lost = false,
+      ) {
+        const w = await waiting(true);
+        w.h.looker[who(1)] = { login: ago(0) };
+        const add = w.h.groups.addMember.bind(w.h.groups);
+        // The plain client again, under new spies.
+        jest.spyOn(w.h.groups, 'removeMember').mockRestore();
+        const remove = w.h.groups.removeMember.bind(w.h.groups);
+        jest
+          .spyOn(w.h.groups, 'addMember')
+          .mockImplementationOnce(async (...args) => {
+            const spy = jest.spyOn(w.h.groups, 'removeMember');
+            if (fails === 'the take-over') {
+              spy.mockRejectedValueOnce(new Error('down'));
+            }
+            if (fails === 'the take-back') {
+              spy
+                .mockImplementationOnce(remove)
+                .mockRejectedValueOnce(new Error('down'));
+            }
+            await w.ask('approver@example.com');
+            const done = await add(...args);
+            if (lost) throw new Error('timeout');
+            return done;
+          });
+        await w.retry();
+        return w;
+      }
+
+      it.each([
+        ['nothing', false],
+        ['the take-over', false],
+        ['the take-back', false],
+        ['nothing', true],
+      ] as const)(
+        'takes the add back when somebody removes meanwhile (%s fails, answer lost: %s)',
+        async (fails, lost) => {
+          const { h, retry } = await takenOverDuringTheAdd(fails, lost);
+          // Written again at once, not left to the next run.
+          expect((await removals(h))[0].status).toBe('revoked');
+          await retry();
+          expect(await h.members()).toEqual([]);
+          expect(await h.store.getSeat(ID, who(1))).toBeUndefined();
+          expect(
+            (await h.store.listRequests({ statuses: ['approved'] })).length,
+          ).toBe(0);
+        },
+      );
+
+      it('takes the add back when the removal comes between the add and the closing', async () => {
+        const { h, retry, ask } = await waiting(true);
+        h.looker[who(1)] = { login: ago(0) };
+        const add = h.groups.addMember.bind(h.groups);
+        const cause = h.store.removalCause.bind(h.store);
+        let landed = false;
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockImplementationOnce(async (...args) => {
+            landed = true;
+            return add(...args);
+          });
+        // The first look after the add says inactivity still; the administrator comes right after it.
+        jest.spyOn(h.store, 'removalCause').mockImplementation(async id => {
+          const seen = await cause(id);
+          if (landed) {
+            landed = false;
+            // Their own write is not taken.
+            jest
+              .spyOn(h.groups, 'removeMember')
+              .mockRejectedValueOnce(new Error('down'));
+            await ask('approver@example.com');
+          }
+          return seen;
+        });
+        expect(await retry()).toBe('revoked');
+        expect(await h.members()).toEqual([]);
+      });
+
+      it('keeps the words and the ticket of who takes a removal over', async () => {
+        const { h } = await waiting();
+        await h.service.createRequest(
+          'approver@example.com',
+          {
+            requestType: 'revoke',
+            groupId: ID,
+            targetEmail: who(1),
+            justification: 'Left the team',
+            ticketRef: 'OPS-42',
+          },
+          { isAdmin: true },
+        );
+        const { items } = await h.audit.list({
+          action: 'looker.request.take_over',
+        });
+        expect(items[0]).toMatchObject({
+          reason: 'Left the team',
+          ticketRef: 'OPS-42',
+        });
+      });
+
+      it('counts the retries of each seat on its own', async () => {
+        const h = await setup({ secondEnv: true });
+        await h.seat(1, 90, warned());
+        await h.seat(1, 90, { ...warned(), groupId: OTHER_ID });
+        h.looker[who(9)] = { login: ago(1) };
+        jest
+          .spyOn(h.groups, 'removeMember')
+          .mockRejectedValueOnce(new Error('down'))
+          .mockRejectedValueOnce(new Error('down'));
+        expect((await h.run()).summary).toMatchObject({ removalPending: 2 });
+        delete h.looker[who(1)];
+        for (let i = 1; i < 8; i++) await h.service.retryApproved();
+        expect((await removals(h)).map(r => r.status)).toEqual([
+          'approved',
+          'approved',
+        ]);
+        await h.service.retryApproved();
+        expect((await removals(h)).map(r => r.status)).toEqual([
+          'rejected',
+          'rejected',
+        ]);
+      });
+
+      it('records as removed an unnamed account that is out of the group already', async () => {
+        const { h, retry } = await waiting(true);
+        delete h.looker[who(1)];
+        h.looker[who(9)] = { login: ago(1) };
+        for (let i = 1; i < 8; i++) await retry();
+        expect(await retry()).toBe('revoked');
+        expect(await added()).toHaveLength(0);
       });
 
       const runs = async (h: H) =>
