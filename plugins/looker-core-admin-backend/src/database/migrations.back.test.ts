@@ -14,9 +14,10 @@ async function runPlaybook(knex: Knex, block: string) {
     resolve(__dirname, '../../../../HOW_TO_INTEGRATE.md'),
     'utf8',
   );
-  const sql = new RegExp(
-    `<!-- ${block} -->\\s*\`\`\`sql\\n([\\s\\S]*?)\`\`\``,
-  ).exec(playbook)![1];
+  // The fenced `sql` block that follows the marker `<!-- block -->`.
+  const marker = playbook.indexOf(`<!-- ${block} -->`);
+  expect(marker).toBeGreaterThan(-1);
+  const sql = playbook.slice(marker).split('```sql\n')[1].split('```')[0];
   for (const statement of sql.split(';').filter(x => x.trim())) {
     await knex.raw(statement);
   }

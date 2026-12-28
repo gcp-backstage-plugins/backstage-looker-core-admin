@@ -192,7 +192,8 @@ policy who is in neither list above gets no e-mail: the plugin has no address li
 
 The words say what is true when the e-mail leaves: approved is not access while the group is not changed or a seat is
 awaited, and an e-mail that leaves late says nothing of an access removed since (or none at all). A request decided
-before its "waits for your decision" e-mail leaves sends none.
+before its "waits for your decision" e-mail leaves sends none. The reason an approver or administrator types when they
+reject or cancel a request goes into the e-mail; the requester's justification and the plugin's codes do not.
 
 **Who could not be told.** When a message cannot be delivered (no address to reach, nobody to ask) or keeps failing
 (three times in a row, about a quarter of an hour: the mail provider is down), it is logged without an address and
