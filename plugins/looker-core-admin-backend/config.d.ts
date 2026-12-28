@@ -196,6 +196,12 @@ export interface Config {
       /** @visibility backend */
       enabled?: boolean;
       /**
+       * The job only says who would be warned and removed, and records nothing. Default true: `enabled` alone removes
+       * nobody.
+       * @visibility backend
+       */
+      shadowMode?: boolean;
+      /**
        * A run removes at most this share of the seats (at least one), the longest idle first; the others are told a
        * later date and the run is recorded as failed. Default 0.1.
        * @visibility backend

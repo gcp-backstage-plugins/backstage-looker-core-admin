@@ -54,6 +54,11 @@ export interface SyncConfig {
 export interface InactivityConfig {
   /** Default false: nobody is warned nor removed. */
   enabled: boolean;
+  /**
+   * Default true: the job only says who would be warned and removed, while access goes on being given for real. Its
+   * own switch, apart from `shadowMode`.
+   */
+  shadowMode: boolean;
   /** A run that would remove more than this share of the seats (at least one) does nothing at all. */
   maxReclaimShare: number;
   /** Accounts never warned nor removed, lowercased. */
@@ -310,6 +315,7 @@ const schema = z.strictObject({
   inactivity: z
     .strictObject({
       enabled: flag.optional(),
+      shadowMode: flag.optional(),
       maxReclaimShare: configNumber(0.1, { min: 0, max: 1 }).optional(),
       exceptions: z.array(z.string()).optional(),
       reclaimNeverSignedIn: flag.optional(),
@@ -693,6 +699,7 @@ export function readLookerCoreAdminConfig(
           c.inactivity?.maxReclaimShare ??
           LOOKER_CORE_ADMIN_DEFAULTS.maxReclaimShare,
         exceptions: (c.inactivity?.exceptions ?? []).map(normalizeEmail),
+        shadowMode: c.inactivity?.shadowMode ?? true,
         reclaimNeverSignedIn: c.inactivity?.reclaimNeverSignedIn ?? false,
       },
       notifications: Object.fromEntries(

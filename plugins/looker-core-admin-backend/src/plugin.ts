@@ -35,6 +35,7 @@ import {
   ACTIVITY_JOB,
   runLookerActivity,
   createRemovalRecheck,
+  withdrawStandingWarnings,
 } from './service/lookerActivity';
 import { createMembershipWriter } from './service/membershipWriter';
 import { createNoticeWriter, sendNotices } from './service/notices';
@@ -162,6 +163,11 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           telemetry,
         });
         const lookerFor = lookerClientsFor(cfg, telemetry);
+        const baseUrl = config.getOptionalString('app.baseUrl');
+        // gcp-core takes HTTPS links only.
+        const pageLink = baseUrl?.startsWith('https://')
+          ? `${baseUrl.replace(/\/+$/, '')}/looker-core`
+          : undefined;
         const service = new AccessService({
           store,
           writer,
@@ -194,6 +200,17 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
               activityOf,
               logger,
               deadline: Date.now() + SYNC_BUDGET_MS,
+              beforeRetries: () =>
+                withdrawStandingWarnings({
+                  store,
+                  config: cfg,
+                  notifications: deps.gcpCore.notifications,
+                  writesRefused:
+                    cfg.providers.cloudIdentity === 'google' &&
+                    deps.gcpCore.settings.shadowMode,
+                  link: pageLink,
+                  logger,
+                }),
             }),
           );
         if (health === 'ok') {
@@ -219,7 +236,6 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
               .join(', ')}`,
           );
         }
-        const baseUrl = config.getOptionalString('app.baseUrl');
         if (health === 'ok') {
           await deps.scheduler.scheduleTask({
             id: `${LOOKER_CORE_ADMIN_PLUGIN_ID}:notifications`,
@@ -232,10 +248,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
                 provider: deps.gcpCore.notifications,
                 config: cfg,
                 logger,
-                // gcp-core takes HTTPS links only.
-                link: baseUrl?.startsWith('https://')
-                  ? `${baseUrl.replace(/\/+$/, '')}/looker-core`
-                  : undefined,
+                link: pageLink,
               }),
           });
         }
@@ -255,10 +268,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
               writesRefused:
                 cfg.providers.cloudIdentity === 'google' &&
                 deps.gcpCore.settings.shadowMode,
-              // gcp-core takes HTTPS links only.
-              link: baseUrl?.startsWith('https://')
-                ? `${baseUrl.replace(/\/+$/, '')}/looker-core`
-                : undefined,
+              link: pageLink,
               logger,
               deadline: Date.now() + SYNC_BUDGET_MS,
             }),

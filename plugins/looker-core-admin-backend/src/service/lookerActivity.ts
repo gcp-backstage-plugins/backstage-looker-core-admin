@@ -74,6 +74,9 @@ interface Candidate {
   last: number;
 }
 
+/** How many of those a shadow run would warn are named in its summary. */
+const WOULD_LISTED = 200;
+
 /** A final warning this long past its date says nothing any more: a new one is needed. Proposed. */
 export const WARNING_EXPIRY_DAYS = 14;
 /** How old the fresh read before a removal may be. */
@@ -117,10 +120,22 @@ export function removalDate(
   );
 }
 
-const isShadow = (o: ActivityDeps, group: ManagedGroup) =>
+/** The plugin's shadow mode, the environment's or gcp-core's: nothing is sent nor written. */
+const platformShadow = (
+  o: Pick<ActivityDeps, 'config' | 'writesRefused'>,
+  group: ManagedGroup,
+) =>
   o.config.shadowMode ||
   !!o.writesRefused ||
   (o.config.environments.find(e => e.id === group.env)?.shadowMode ?? true);
+
+/** No warning is told nor recorded, no removal filed: a shadow mode of the plugin, or the inactivity's own. */
+const isShadow = (o: ActivityDeps, group: ManagedGroup) =>
+  o.config.inactivity.shadowMode || platformShadow(o, group);
+
+/** No removal for inactivity is to come: the job is off, or only says what it would do. */
+const nothingPlanned = (config: LookerCoreAdminConfig) =>
+  !config.inactivity.enabled || config.inactivity.shadowMode;
 
 const expired = (told: WarningPromise, today: string) =>
   today > day(Date.parse(told.removalNotBefore) + WARNING_EXPIRY_DAYS * DAY_MS);
@@ -228,6 +243,10 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
   }
   const late = () => o.deadline !== undefined && Date.now() >= o.deadline;
 
+  const withdrawn = await withdrawStandingWarnings(o);
+  counts.warningsCancelled += withdrawn.warningsCancelled;
+  counts.notDelivered += withdrawn.notDelivered;
+
   const groups = new Map(
     (await o.store.listGroups({ activeOnly: true })).map(g => [g.id, g]),
   );
@@ -264,20 +283,10 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     held.set(group.env, (held.get(group.env) ?? 0) + 1);
     if (o.config.inactivity.exceptions.includes(read.userEmail)) {
       counts.exceptions += 1;
-      // Nothing will be removed: no warning stands. The date told is kept, never to be undercut once the exception
-      // is taken off.
+      // Told and taken back above; in a shadow mode, taken back without a word.
       if (read.warn1SentAt || read.warn2SentAt) {
-        if (await withdrawWarnings(o, read)) {
-          counts.warningsCancelled += 1;
-          // A removal somebody asked for still happens: nothing to take back then.
-          const waiting = filed.get(`${group.id} ${read.userEmail}`);
-          if (
-            !isShadow(o, group) &&
-            (!waiting || (await o.store.removalCause(waiting)) === 'inactivity')
-          ) {
-            await tellNoLongerPlanned(o, group, read, counts);
-          }
-        } else counts.changedMeanwhile += 1;
+        if (await withdrawWarnings(o, read)) counts.warningsCancelled += 1;
+        else counts.changedMeanwhile += 1;
       }
       continue;
     }
@@ -344,10 +353,26 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     }
   }
 
-  for (const p of toWarn) {
+  // In a shadow mode, the run says who and when; nothing of it counts as a warning.
+  const would: Array<Record<string, unknown>> = [];
+  for (const p of toWarn.sort((a, b) => a.last - b.last)) {
     if (late()) break;
-    if (isShadow(o, p.group)) counts.wouldWarn += 1;
-    else await warn(o, p, p.warning, now(), counts);
+    if (isShadow(o, p.group)) {
+      counts.wouldWarn += 1;
+      if (would.length < WOULD_LISTED) {
+        would.push({
+          account: p.seat.userEmail,
+          group: p.group.id,
+          idleDays: Math.floor((now().getTime() - p.last) / DAY_MS),
+          wouldBeRemovedOnOrAfter: removalDate(
+            p.seat,
+            p.policy,
+            p.warning,
+            now().getTime(),
+          ),
+        });
+      }
+    } else await warn(o, p, p.warning, now(), counts);
   }
 
   const ceilingOf = (seats: number) =>
@@ -414,6 +439,8 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
       enabled: true,
       ...counts,
       cut: late(),
+      ...(o.config.inactivity.shadowMode ? { inactivityShadow: true } : {}),
+      ...(would.length ? { would } : {}),
       ...(overCeiling.length ? { overCeiling } : {}),
       ...(unmatchedExceptions.length ? { unmatchedExceptions } : {}),
     },
@@ -451,14 +478,14 @@ function schedule(
   return planned;
 }
 
-const describe = (o: ActivityDeps, group: ManagedGroup) =>
+const describe = (o: Pick<ActivityDeps, 'config'>, group: ManagedGroup) =>
   `${o.config.environments.find(e => e.id === group.env)?.name ?? group.env}, ${
     group.domain
   }, ${o.config.tiers[group.roleTier]?.displayName ?? group.roleTier}`;
 
 /** True only when the message was handed over; no address is logged. */
 async function send(
-  o: ActivityDeps,
+  o: Pick<ActivityDeps, 'notifications' | 'link' | 'logger'>,
   to: string,
   subject: string,
   text: string,
@@ -485,23 +512,66 @@ async function send(
 const SEEN =
   'Looker can take up to 12 hours to report it: do it at least one day before.';
 
-/** To who was told a date and will not be removed on it: an exception now. */
-async function tellNoLongerPlanned(
-  o: ActivityDeps,
-  group: ManagedGroup,
-  seat: StoredMembership,
-  counts: { notDelivered: number },
+/**
+ * Takes back the warnings that must no longer stand, and says it to the person (and to the group manager, told of the
+ * final one): an exception now, or the inactivity switched off or back in its shadow mode. For an exception the date
+ * told is kept, never to be undercut later; otherwise nothing of the old warning counts again. In a shadow mode of the
+ * plugin nothing is sent, so nothing is taken back here.
+ */
+export async function withdrawStandingWarnings(
+  o: Pick<
+    ActivityDeps,
+    'store' | 'config' | 'notifications' | 'writesRefused' | 'link' | 'logger'
+  >,
 ) {
-  const date = seat.warning?.removalNotBefore;
-  const sent = await send(
-    o,
-    seat.userEmail,
-    'Your Looker access is no longer planned for removal',
-    `The removal of your unused Looker access (${describe(o, group)})${
-      date ? `, announced for on or after ${date},` : ''
-    } no longer stands: nothing is removed without a new warning.\n`,
-  );
-  if (!sent) counts.notDelivered += 1;
+  const counts = { warningsCancelled: 0, notDelivered: 0 };
+  const off = nothingPlanned(o.config);
+  for (const seat of await o.store.listSeats({})) {
+    if (!seat.warn1SentAt && !seat.warn2SentAt) continue;
+    const excepted = o.config.inactivity.exceptions.includes(seat.userEmail);
+    if (!off && !excepted) continue;
+    const group = await o.store.getGroup(seat.groupId);
+    if (!group?.active || platformShadow(o, group)) continue;
+    const written = await o.store.updateSeatIfUnchanged(seat, {
+      warn1SentAt: null,
+      warn2SentAt: null,
+      status: 'active',
+      ...(excepted ? {} : { warning: null }),
+    });
+    if (!written) continue;
+    counts.warningsCancelled += 1;
+    // A removal somebody asked for still happens: nothing to take back then.
+    const waiting = (
+      await o.store.listRequests({
+        statuses: ['approved'],
+        groupIds: [group.id],
+        targetEmail: seat.userEmail,
+      })
+    ).find(r => r.requestType === 'revoke');
+    if (waiting && (await o.store.removalCause(waiting.id)) !== 'inactivity') {
+      continue;
+    }
+    const about = describe(o, group);
+    const date = seat.warning?.removalNotBefore;
+    const announced = date ? `, announced for on or after ${date},` : '';
+    const sent = await send(
+      o,
+      seat.userEmail,
+      'Your Looker access is no longer planned for removal',
+      `The removal of your unused Looker access (${about})${announced} no longer stands: nothing is removed without a new warning.\n`,
+    );
+    if (!sent) counts.notDelivered += 1;
+    const manager = group.managerEmail;
+    if (seat.warn2SentAt && manager && manager !== seat.userEmail) {
+      await send(
+        o,
+        manager,
+        'A Looker seat of your team is no longer planned for removal',
+        `The removal of the unused Looker access of ${seat.userEmail} (${about})${announced} no longer stands.\n`,
+      );
+    }
+  }
+  return counts;
 }
 
 async function warn(
@@ -640,7 +710,7 @@ export function createRemovalRecheck(o: {
     if (!group || !seat) return 'unused';
     const policy = o.config.tiers[group.roleTier]?.inactivityPolicy;
     if (
-      !o.config.inactivity.enabled ||
+      nothingPlanned(o.config) ||
       !policy ||
       o.config.inactivity.exceptions.includes(seat.userEmail)
     ) {

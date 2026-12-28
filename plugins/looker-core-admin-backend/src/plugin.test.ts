@@ -331,7 +331,11 @@ describe('lookerCoreAdminPlugin', () => {
           {
             lookerCoreAdmin: {
               ...live.data.lookerCoreAdmin,
-              inactivity: { enabled: true, maxReclaimShare: 1 },
+              inactivity: {
+                enabled: true,
+                shadowMode: false,
+                maxReclaimShare: 1,
+              },
               tiers: {
                 viewer: {
                   inactivityPolicy: {

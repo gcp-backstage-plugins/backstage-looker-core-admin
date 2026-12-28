@@ -90,6 +90,8 @@ export interface SyncDeps {
   now?: () => Date;
   /** Stop reading after this instant: what was not reached is left to the next run. */
   deadline?: number;
+  /** Run before the retries: the inactivity warnings that must no longer stand are taken back. */
+  beforeRetries?: () => Promise<unknown>;
 }
 
 /** Retries the approved requests and serves the waiting list: what "run now" did before the sync read anything. */
@@ -631,6 +633,9 @@ async function lastReached(store: LookerStore) {
 
 /** One run of the job over every environment. */
 export async function runLookerSync(o: SyncDeps): Promise<JobResult> {
+  await o.beforeRetries?.().catch(e => {
+    o.logger.warn(`Warnings not taken back (${errorName(e)})`);
+  });
   const waiting = await retryAndPromote(o.service, o.config);
   const groups = await o.store.listGroups({ activeOnly: true });
   const reached = await lastReached(o.store);

@@ -222,7 +222,8 @@ DELETE FROM looker_knex_migrations WHERE name = '20261226000001_notification_out
 
 ### Inactive seats
 
-`looker-activity` runs on `schedule.activityCron` only with `lookerCoreAdmin.inactivity.enabled: true`, or on demand
+`looker-activity` runs on `schedule.activityCron` only with `lookerCoreAdmin.inactivity.enabled: true`, and warns and
+removes only with `inactivity.shadowMode: false` as well ("Switching it on" below); or on demand
 (`POST /api/looker-core-admin/v1/admin/activity`, `looker.admin.manage`; `409` while it is off). By each tier's
 `inactivityPolicy`, counted from the last sign-in or query (or from the day the seat was given), it sends a first
 warning at `warn1Days`, a final one at `warn2Days` (the group manager is told too), and removes the seat at
@@ -246,8 +247,8 @@ is done.
 
 **The date told is kept.** Each warning gives the first day a removal can happen and is stored with it: nothing is
 removed before that day, whatever the settings become (a shorter delay applies to new warnings only, a longer one at
-once). Making somebody an exception withdraws the warnings, tells them that the date no longer holds, and keeps it:
-taken off again, the new warnings give no sooner one. Using Looker again cancels the warnings, and a new idle period needs new ones. A final warning still not acted
+once). Making somebody an exception withdraws the warnings, tells them (and the group manager told of the final one)
+that the date no longer holds, and keeps it: taken off again, the new warnings give no sooner one. Using Looker again cancels the warnings, and a new idle period needs new ones. A final warning still not acted
 on 14 days after its date expires and is sent again. `GET /v1/me` gives each seat its `warnedAt` and
 `removalNotBefore`; warnings are in the audit log.
 
@@ -267,43 +268,62 @@ address stops the start, one that holds no seat is named by its place in the job
 seats, per environment and in all (at least one), the longest idle first; the others are told their new date, and the
 run is recorded as failed (`removal_ceiling`) so that somebody looks.
 
-In shadow mode, the plugin's or gcp-core's, nothing is sent nor removed: read in the job runs what it would do
+In a shadow mode (the plugin's, gcp-core's or the inactivity's own), nothing is sent nor removed: read in the job runs what it would do
 (`wouldWarn`, `wouldRemove`). `reclaimDays` cannot exceed 90 while the job is on: Looker keeps 90 days of query
 history. Read several shadow runs before switching it on, and check that seat holders are matched to Looker accounts
 (drift findings).
 
 #### Switching it on, step by step
 
-The job has been tried against a simulated Looker, Google and mail only. Go through the four steps in order. **To stop
-at any time:** `inactivity.enabled: false` and restart; nothing more is warned, and an inactivity removal still waiting
-is dropped at its next retry. Routes below are under `/api/looker-core-admin`; "the job runs" are
-`GET /v1/admin/jobs` (`looker.admin.read`), "the export" is `GET /v1/reporting/export.csv` (`looker.reporting.read`).
+Two switches: `inactivity.enabled` starts the job, and `inactivity.shadowMode` (**default `true`**) keeps it from warning
+or removing anybody. It is apart from the plugin's `shadowMode`, under which nothing is written, so **no seat exists**:
+a seat is recorded only once the group write reached Google, and idle days start no earlier than that. The order below
+was followed against the started plugin with a simulated Looker, Google and mail
+(`plugins/looker-core-admin-backend/src/plugin.rollout.test.ts`), never against real ones. Routes are under
+`/api/looker-core-admin`; "the job runs" are `GET /v1/admin/jobs` and `/v1/admin/jobs/{id}` (`looker.admin.read`), "the
+export" is `GET /v1/reporting/export.csv` (`looker.reporting.read`). **A step that shows nothing proves nothing**: do not
+go on.
 
-1. **Right activity fields.** With `shadowMode: true` and the real Looker (`providers.lookerApi.mode: live`), run the
-   sync (`POST /v1/admin/sync`, `looker.admin.manage`). Take about 20 people you know, some of whom only use dashboards,
-   schedules or the API, and compare `lastLoginAt`, `lastQueryAt` and `idleDays` in the export with Looker's Users page
-   and what you know of them. Google does not document all the field names of `activityQuery`. **Stop** if somebody who
-   uses Looker reads as idle: fix the fields, or list the account in `inactivity.exceptions`.
-2. **One to two weeks in shadow mode**, with `inactivity.enabled: true`. Every day: each job run succeeded; in the
-   sync's summary `seats.activityNotRead` and `seats.unconfirmed` are understood; in `GET /v1/drift` no
-   `unconfirmed_account` or `unmanaged_looker_user` is a seat holder under another address. Shadow mode records no
-   warning: it shows who would be warned, not the removals (`wouldRemove` stays 0). The job runs give how many
-   (`wouldWarn`); the names are the rows of the export whose `idleDays` reach their tier's `warn1Days`, less the
-   exceptions and the seats never used. **Stop** if a name surprises you.
-3. **Writes on, for volunteers only.** Give them a group and a tier of their own (for example `pilot`, with
-   `licenceTier: viewer`) with short delays (`graceDays: 0`, `warn1Days: 2`, `warn2Days: 3`, `reclaimDays: 5`), and
-   remove `inactivityPolicy` from every other tier. Turn `shadowMode` and `gcpCore.shadowMode` off with a real
-   `gcpCore.notifications` mode; keep every other environment in `shadowMode`. In the environment left live, access
-   requests are written too. Check, with them: a warning arrives by mail; one who signs in (a day before the date) has it
-   cancelled (`warningsCancelled`, after a sync and a run); one who does not is removed on or after the date told, leaves
-   the Google group and gets the mail; asking again puts them back. **Stop** on any removal that was not announced, any
-   mail that does not arrive, or a run failed for a reason you cannot explain.
-4. **Wider.** Put back each tier's real delays, one environment at a time. Keep `maxReclaimShare` at 0.1, leave
+People who were already in the groups before the plugin have **no seat**: the job never sees them
+([#112](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/112), waiting for the owner). Only
+seats granted through the plugin are warned or removed.
+
+1. **Writes on, inactivity off.** `shadowMode: false` and `gcpCore.shadowMode: false`, `inactivity.enabled: false`;
+   access requests now change Google groups. Let people get seats this way. **Not empty:** the export has one row per
+   person granted, and after a sync (`POST /v1/admin/sync`, `looker.admin.manage`) their `activity` is `read`. **Stop**
+   on an empty export or `not read`.
+2. **Right activity fields.** For about 20 of those rows, some of whom only use dashboards, schedules or the API, compare
+   `lastLoginAt` and `lastQueryAt` with Looker's own Users page and what you know of them. Google does not document all
+   the field names of `activityQuery`. **Not empty:** dates, on the rows of people you know use Looker. **Stop** if one of
+   them reads empty or old: fix the fields, or put the account in `inactivity.exceptions`.
+3. **Inactivity on, in its shadow mode:** `inactivity.enabled: true`, `shadowMode` left `true`, with your real delays.
+   Run it at least as long as the largest `warn1Days` (after `graceDays`), counted from the grants. Access goes on being
+   given and nothing is told. Each run (`POST /v1/admin/activity`, then its job run) says who would be warned, in
+   `would`: account, group, idle days and the earliest removal date (the first 200; `wouldWarn` counts all).
+   **Not empty:** `seats`, with `notRead` at 0, and at the end names in `would` that you can explain one by one. Also:
+   `seats.unconfirmed` in the sync's summary, and no seat holder under another address in `GET /v1/drift`. **Stop** if a
+   name surprises you.
+4. **Volunteers.** Give them a group and a tier of their own (for example `pilot`, with `licenceTier: viewer`) with short
+   delays (`graceDays: 0`, `warn1Days: 2`, `warn2Days: 3`, `reclaimDays: 5`), remove `inactivityPolicy` from every other
+   tier, and set `inactivity.shadowMode: false`. Delays belong to a tier and apply in every environment that has a group
+   of it; an environment in `shadowMode` still warns and removes nobody. **Not empty:** a warning mail for each; one who
+   signs in (a day before the date) has it cancelled (`warningsCancelled`, after a sync and a run); one who does not is
+   removed on or after the date told, leaves the group, gets the mail, and gets the seat back by asking again. A run
+   removes at most `maxReclaimShare` of the seats, at least one: with a few volunteers that is **one a run**, and the
+   others wait in a run recorded as failed (`removal_ceiling`), which is expected here. **Stop** on a removal that was
+   not announced, a mail that does not arrive, or another failure you cannot explain.
+5. **Wider.** Put back each tier's real delays, one tier at a time. Keep `maxReclaimShare` at 0.1, leave
    `reclaimNeverSignedIn` off, list the service accounts in `exceptions`. Read the job runs every day for a whole cycle
    (`reclaimDays`): `removed`, `deferred`, `unconfirmed`, `unreadBeforeRemoval`, `notDelivered`; a failed run says why
    (`removal_ceiling`, `not_read_before_removal`, `removal_not_confirmed`). The pages do not show the removal date yet
    (#106): the mails, the export (`removalNotBefore`) and `GET /v1/me` do. **Stop** on a ceiling reached that you did not
    expect.
+
+**Turning it off** (`inactivity.enabled: false`, or `shadowMode` back to `true`, and restart): at the next sync (five
+minutes after the start) every standing warning is taken back; the person, and the group manager told of a final
+warning, are mailed that the date no longer holds; the date is gone, and an old warning no longer counts if it is turned
+on again. An inactivity removal still waiting is dropped at its next retry. While the plugin's own `shadowMode` is on,
+nothing is sent or taken back.
 
 **To go back** to a version without this job: remove `lookerCoreAdmin.inactivity` from the configuration (the older
 version refuses keys it does not know and does not start). On a database that holds the migration it starts degraded:
