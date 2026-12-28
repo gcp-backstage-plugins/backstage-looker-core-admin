@@ -141,25 +141,6 @@ const withdrawWarnings = (o: ActivityDeps, seat: StoredMembership) =>
     status: 'active',
   });
 
-/** To who was told a date and will not be removed on it: an exception now. */
-async function tellNoLongerPlanned(
-  o: ActivityDeps,
-  group: ManagedGroup,
-  seat: StoredMembership,
-  counts: { notDelivered: number },
-) {
-  const date = seat.warning?.removalNotBefore;
-  const sent = await send(
-    o,
-    seat.userEmail,
-    'Your Looker access is no longer planned for removal',
-    `The removal of your unused Looker access (${describe(o, group)})${
-      date ? `, announced for on or after ${date},` : ''
-    } no longer stands: nothing is removed without a new warning.\n`,
-  );
-  if (!sent) counts.notDelivered += 1;
-}
-
 /** The final warning was told, its date has come and its delay has run; a longer setting since then applies too. */
 function mayRemove(p: Candidate, now: number): boolean {
   const told = p.seat.warning!;
@@ -503,6 +484,25 @@ async function send(
 
 const SEEN =
   'Looker can take up to 12 hours to report it: do it at least one day before.';
+
+/** To who was told a date and will not be removed on it: an exception now. */
+async function tellNoLongerPlanned(
+  o: ActivityDeps,
+  group: ManagedGroup,
+  seat: StoredMembership,
+  counts: { notDelivered: number },
+) {
+  const date = seat.warning?.removalNotBefore;
+  const sent = await send(
+    o,
+    seat.userEmail,
+    'Your Looker access is no longer planned for removal',
+    `The removal of your unused Looker access (${describe(o, group)})${
+      date ? `, announced for on or after ${date},` : ''
+    } no longer stands: nothing is removed without a new warning.\n`,
+  );
+  if (!sent) counts.notDelivered += 1;
+}
 
 async function warn(
   o: ActivityDeps,
