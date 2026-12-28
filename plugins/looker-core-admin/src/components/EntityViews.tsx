@@ -177,7 +177,7 @@ function ReplaceDialog(props: {
               {props.shadow
                 ? `${NOTHING} The new member would take the seat in ${props.label}, and the old one would then be removed.`
                 : `The new member takes the seat in ${props.label}; the old one is then removed. The team keeps its seat.`}{' '}
-              Nobody is notified: tell both people yourself.
+              Make sure both people know about the change.
             </Text>
             <ChoiceField
               label="Member who leaves"

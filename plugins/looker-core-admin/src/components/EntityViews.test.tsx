@@ -239,7 +239,7 @@ describe('the team of a catalog entity', () => {
     expect(second).toHaveTextContent('Not read');
   });
 
-  it('promises nothing in shadow mode, and says that nobody is notified', async () => {
+  it('promises nothing in shadow mode, nor anything about e-mails', async () => {
     const [dev] = context().environments;
     await show(<EntityLookerCoreContent />, {
       getContext: async () =>
@@ -253,7 +253,8 @@ describe('the team of a catalog entity', () => {
     const dialog = await fill();
     expect(dialog).toHaveTextContent('Shadow mode: nothing is applied.');
     expect(dialog).toHaveTextContent('would take the seat');
-    expect(dialog).toHaveTextContent('Nobody is notified');
+    expect(dialog).toHaveTextContent('Make sure both people know');
+    expect(dialog).not.toHaveTextContent(/notified|e-mail is sent/);
     await userEvent.click(
       within(dialog).getByRole('button', { name: 'Replace' }),
     );

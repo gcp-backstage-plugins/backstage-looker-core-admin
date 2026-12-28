@@ -31,7 +31,9 @@ import {
   createSimulatedLookerApiClient,
 } from './looker/simulator';
 import { runLookerSync, SYNC_JOB, type SyncDeps } from './service/lookerSync';
+import { ACTIVITY_JOB, runLookerActivity } from './service/lookerActivity';
 import { createMembershipWriter } from './service/membershipWriter';
+import { createNoticeWriter, sendNotices } from './service/notices';
 import { callOrigin } from './service/callOrigin';
 import { createRouter, type HealthStatus } from './service/router';
 
@@ -161,6 +163,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           config: cfg,
           activityOf: activityFor(cfg, deps.gcpCore, telemetry),
           logger,
+          notify: createNoticeWriter(cfg),
         });
         const lookerFor = lookerClientsFor(cfg, telemetry);
         const activityOf = activityFor(cfg, deps.gcpCore, telemetry);
@@ -198,6 +201,71 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
             },
           });
         }
+        const shadowed = cfg.environments.filter(e => e.shadowMode);
+        if (shadowed.length) {
+          logger.info(
+            `Shadow mode: no e-mail is sent about the requests of ${shadowed
+              .map(e => e.id)
+              .join(', ')}`,
+          );
+        }
+        const baseUrl = config.getOptionalString('app.baseUrl');
+        if (health === 'ok') {
+          await deps.scheduler.scheduleTask({
+            id: `${LOOKER_CORE_ADMIN_PLUGIN_ID}:notifications`,
+            frequency: { minutes: 1 },
+            timeout: { minutes: 10 },
+            scope: 'global',
+            fn: () =>
+              sendNotices({
+                store,
+                provider: deps.gcpCore.notifications,
+                config: cfg,
+                logger,
+                // gcp-core takes HTTPS links only.
+                link: baseUrl?.startsWith('https://')
+                  ? `${baseUrl.replace(/\/+$/, '')}/looker-core`
+                  : undefined,
+              }),
+          });
+        }
+        const startActivity = (
+          trigger: 'schedule' | 'manual',
+          actor?: string,
+        ) =>
+          startJob({ knex, store, logger }, ACTIVITY_JOB, trigger, actor, () =>
+            runLookerActivity({
+              store,
+              service,
+              config: cfg,
+              activityOf,
+              lookerFor,
+              audit,
+              notifications: deps.gcpCore.notifications,
+              writesRefused:
+                cfg.providers.cloudIdentity === 'google' &&
+                deps.gcpCore.settings.shadowMode,
+              // gcp-core takes HTTPS links only.
+              link: baseUrl?.startsWith('https://')
+                ? `${baseUrl.replace(/\/+$/, '')}/looker-core`
+                : undefined,
+              logger,
+              deadline: Date.now() + SYNC_BUDGET_MS,
+            }),
+          );
+        if (health === 'ok' && cfg.inactivity.enabled) {
+          await deps.scheduler.scheduleTask({
+            id: `${LOOKER_CORE_ADMIN_PLUGIN_ID}:${ACTIVITY_JOB}`,
+            frequency: { cron: cfg.schedule.activityCron },
+            timeout: { minutes: 30 },
+            scope: 'global',
+            fn: async () => {
+              await (
+                await startActivity('schedule')
+              ).done;
+            },
+          });
+        }
         const identity = createUserIdentityResolver({
           userInfo: deps.userInfo,
           catalog: deps.catalog,
@@ -223,6 +291,9 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
             health: () => health,
             writesRefused,
             sync: actor => startSync('manual', actor),
+            ...(cfg.inactivity.enabled
+              ? { activity: (actor: string) => startActivity('manual', actor) }
+              : {}),
           }),
         );
       },

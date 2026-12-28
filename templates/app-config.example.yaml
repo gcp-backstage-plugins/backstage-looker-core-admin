@@ -83,6 +83,13 @@ lookerCoreAdmin:
     syncCron: '0 */3 * * *'              # looker-sync
     activityCron: '0 6 * * *'            # looker-activity
 
+  # Notices, then removal, of seats nobody uses, by each tier's inactivityPolicy (looker-activity). Off by default:
+  # inactivity:
+  #   enabled: false
+  #   maxReclaimShare: 0.1               # a run removes at most this share of the seats; the others get a later date
+  #   exceptions: []                     # e-mails never warned nor removed
+  #   reclaimNeverSignedIn: false        # true: also who was never seen signing in nor querying
+
   # What the scheduled sync may do beyond reading:
   # sync:
   #   offboardDeparted: false            # remove seat holders the directory reports as inactive (shadow mode applies)
@@ -92,6 +99,19 @@ lookerCoreAdmin:
 
   # The currency of the unit costs below, said after the amounts on the screens. Nothing is converted.
   # currency: EUR
+
+  # E-mails about one's requests, sent through gcpCore.notifications; none while shadowMode is on. All events are
+  # told unless switched off:
+  # notifications:
+  #   events:
+  #     requestReceived: true
+  #     requestApproved: true
+  #     requestRejected: true
+  #     waitlistPlace: true
+  #     requestWithdrawn: true
+  #     accessFailed: true
+  #     accessInPlace: true
+  #     seatRemoved: true
 
   providers:
     cloudIdentity:
