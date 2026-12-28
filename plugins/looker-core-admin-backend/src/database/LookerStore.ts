@@ -295,7 +295,8 @@ function toMembership(r: any): StoredMembership {
 }
 
 /** Pieces of a list small enough for one query. */
-function chunked<T>(list: readonly T[], size = 5000): T[][] {
+// Small enough that building one query does not keep the process busy: the hand is given back between batches.
+function chunked<T>(list: readonly T[], size = 1000): T[][] {
   return Array.from({ length: Math.ceil(list.length / size) }, (_, i) =>
     list.slice(i * size, (i + 1) * size),
   );

@@ -9,7 +9,11 @@ import { createLookerAuditLog } from '../database/auditLog';
 import { LookerStore } from '../database/LookerStore';
 import { LOOKER_TABLES, migrateLatest } from '../database/migrations';
 import { AccessService, type DirectoryActivity } from './AccessService';
-import { removalDate, runLookerActivity } from './lookerActivity';
+import {
+  createRemovalRecheck,
+  removalDate,
+  runLookerActivity,
+} from './lookerActivity';
 import { createNoticeWriter, sendNotices } from './notices';
 import { createMembershipWriter } from './membershipWriter';
 
@@ -195,6 +199,7 @@ describe.each(databases.eachSupportedId())(
         listGroups: async () => [],
       });
       const logger = mockServices.logger.mock();
+      const live: { opts: Opts } = { opts: {} };
       let clock = NOW;
       const now = () => new Date(clock);
       const accounts: Record<string, DirectoryActivity | 'throw'> = {};
@@ -205,6 +210,14 @@ describe.each(databases.eachSupportedId())(
       };
       const service = new AccessService({
         store,
+        // As the plugin wires it, with the configuration as it is at the retry.
+        stillUnused: r =>
+          createRemovalRecheck({
+            store,
+            config: config({ ...o, ...live.opts }),
+            lookerFor,
+            logger,
+          })(r),
         config: cfg,
         logger,
         now,
@@ -282,6 +295,7 @@ describe.each(databases.eachSupportedId())(
           provider: { id: 'test', send },
         });
       return {
+        live,
         outbox,
         store,
         service,
@@ -884,10 +898,13 @@ describe.each(databases.eachSupportedId())(
         h.hooks.listUsers = async () => {
           reads += 1;
         };
-        h.send.mockImplementation(async () => {
-          h.tick(pause);
-          return { status: 'sent', provider: 'test' };
-        });
+        const remove = h.groups.removeMember.bind(h.groups);
+        jest
+          .spyOn(h.groups, 'removeMember')
+          .mockImplementation(async (...args) => {
+            h.tick(pause);
+            return remove(...args);
+          });
         await h.run();
         return reads;
       };
@@ -910,10 +927,13 @@ describe.each(databases.eachSupportedId())(
       const h = await setup();
       await h.seat(1, 90, warned());
       await h.seat(2, 90, warned());
-      h.send.mockImplementationOnce(async () => {
-        await new Promise(r => setTimeout(r, 3_100));
-        return { status: 'sent', provider: 'test' };
-      });
+      const remove = h.groups.removeMember.bind(h.groups);
+      jest
+        .spyOn(h.groups, 'removeMember')
+        .mockImplementationOnce(async (...args) => {
+          await new Promise(r => setTimeout(r, 3_100));
+          return remove(...args);
+        });
       expect((await h.run({}, Date.now() + 3_000)).summary).toMatchObject({
         removed: 1,
         cut: true,
@@ -960,9 +980,146 @@ describe.each(databases.eachSupportedId())(
       expect(h.mails().filter(m => m.startsWith(who(1)))).toEqual([
         `${who(1)} Looker access removed`,
       ]);
-      expect(h.send.mock.calls[0][0].text).toContain(
-        'removed because it was not used',
+      const to = (who_: string) =>
+        h.send.mock.calls.map(([m]) => m).filter(m => m.to[0] === who_);
+      expect(to(who(1))[0].text).toContain('removed because it was not used');
+      expect(to(MANAGER)).toHaveLength(1);
+      expect(to(MANAGER)[0].subject).toBe(
+        'A Looker seat of your team was removed',
       );
+      expect(to(MANAGER)[0].text).toContain(who(1));
+    });
+
+    /** A removal the job filed whose write was refused once. */
+    async function refused(o: Opts = {}) {
+      const h = await setup(o);
+      await h.seat(1, 90, warned());
+      const remove = jest
+        .spyOn(h.groups, 'removeMember')
+        .mockRejectedValueOnce(new Error('down'));
+      expect((await h.run()).summary).toMatchObject({ removalPending: 1 });
+      const retry = async () => {
+        await h.service.retryApproved('system:retry');
+        const [r] = (await h.store.listRequests({})).filter(
+          x => x.requestType === 'revoke',
+        );
+        return [r.status, await h.store.getSeat(ID, who(1))] as const;
+      };
+      return { h, remove, retry };
+    }
+
+    it.each([
+      ['signed in', { login: ago(0) }],
+      ['run a query', { login: ago(90), query: ago(0) }],
+    ])(
+      'keeps the access of who %s while a refused removal waited',
+      async (_n, seen) => {
+        const { h, retry } = await refused();
+        h.looker[who(1)] = seen;
+        const [status, seat] = await retry();
+        expect(status).toBe('rejected');
+        expect(seat).toMatchObject({ status: 'active' });
+        expect(seat!.warning).toBeUndefined();
+        expect(await h.members()).toContain(who(1));
+        await h.outbox();
+        expect(h.mails()).toEqual([]);
+      },
+    );
+
+    it('keeps the access of who became an exception meanwhile', async () => {
+      const { h, retry } = await refused();
+      h.live.opts = { exceptions: [who(1)] };
+      expect((await retry())[0]).toBe('rejected');
+    });
+
+    it('removes nothing on a retry that cannot read Looker, and does once it can', async () => {
+      const { h, retry } = await refused();
+      h.hooks.down = true;
+      expect((await retry())[0]).toBe('approved');
+      h.hooks.down = false;
+      expect((await retry())[0]).toBe('revoked');
+    });
+
+    it('writes on a retry the removal of who is still idle', async () => {
+      const { retry } = await refused();
+      expect((await retry())[0]).toBe('revoked');
+    });
+
+    it('writes the removal a replacement needs, whatever the activity', async () => {
+      const h = await setup();
+      await h.seat(1, 90, warned());
+      // The replacement is filed first, and its add waits.
+      jest
+        .spyOn(h.groups, 'addMember')
+        .mockRejectedValueOnce(new Error('down'));
+      await h.service.replace(
+        'approver@example.com',
+        {
+          groupId: ID,
+          incomingUserEmail: who(2),
+          outgoingUserEmail: who(1),
+          reason: 'team change',
+        },
+        { isAdmin: true },
+      );
+      // The job files its removal meanwhile, then the replacement takes it over; both writes are refused.
+      const remove = jest
+        .spyOn(h.groups, 'removeMember')
+        .mockRejectedValueOnce(new Error('down'))
+        .mockRejectedValueOnce(new Error('down'))
+        .mockRejectedValueOnce(new Error('down'));
+      expect((await h.run()).summary).toMatchObject({ removalPending: 1 });
+      await h.service.retryApproved('system:retry');
+      remove.mockRestore();
+      h.looker[who(1)] = { login: ago(0) };
+      await h.service.retryApproved('system:retry');
+      expect(await h.store.getSeat(ID, who(1))).toBeUndefined();
+      expect(await h.members()).toEqual([who(2)]);
+    });
+
+    it('gives each of two unequal environments under one ceiling one new date', async () => {
+      const h = await setup({ secondEnv: true, maxReclaimShare: 0.25 });
+      const first = [1, 2, 3, 4, 5, 6];
+      for (const n of first) await h.seat(n, 100 - n, warned(100 - n));
+      for (const n of [11, 12]) await h.seat(n, 2);
+      for (const n of [7, 8]) {
+        await h.seat(n, 80 - n, { ...warned(80 - n), groupId: OTHER_ID });
+      }
+      for (const n of [13, 14, 15, 16, 17, 18, 19, 20, 21, 22]) {
+        await h.seat(n, 2, { groupId: OTHER_ID });
+      }
+      for (let i = 0; i < 10; i++) {
+        await h.run();
+        await h.later(1);
+      }
+      expect(
+        (await h.store.listRequests({})).filter(r => r.status === 'revoked'),
+      ).toHaveLength(8);
+      const planned = h.send.mock.calls
+        .filter(([m]) => m.text.includes('is now planned'))
+        .map(([m]) => m.to.join());
+      expect(planned).toEqual([...new Set(planned)]);
+    });
+
+    it('says both that the ceiling was reached and that Looker was not read', async () => {
+      const h = await setup({ secondEnv: true, maxReclaimShare: 0.2 });
+      for (const n of [1, 2]) await h.seat(n, 100 - n, warned(100 - n));
+      for (const n of [3, 4, 5, 6]) await h.seat(n, 2);
+      await h.seat(7, 80, { ...warned(80), groupId: OTHER_ID });
+      for (const n of [8, 9, 10]) await h.seat(n, 2, { groupId: OTHER_ID });
+      // The first environment is read, the second one is not.
+      let reads = 0;
+      h.hooks.listUsers = async () => {
+        reads += 1;
+        if (reads > 1) throw new Error('down');
+      };
+      const result = await h.run();
+      expect(result.summary).toMatchObject({
+        removed: 1,
+        deferred: 1,
+        unreadBeforeRemoval: 1,
+      });
+      expect(result.error).toBe('removal_ceiling, not_read_before_removal');
     });
   },
 );

@@ -138,7 +138,7 @@ async function readActivity(
   | {
       byEmail: Map<string, Activity | null>;
       /** Queries of the last 30 days; `undefined`: not read. */
-      counts?: Map<string, number>;
+      counts?: Map<string, number | null>;
     }
   | undefined
 > {
@@ -213,7 +213,8 @@ async function readActivity(
     new Map(
       counted.flatMap(([email, row]) => {
         const n = row[fields.queries30d];
-        return typeof n === 'number' ? [[email, n] as [string, number]] : [];
+        // Anything but a number: not read for this account, never zero.
+        return [[email, typeof n === 'number' ? n : null] as const];
       }),
     );
   return { byEmail, counts };
@@ -394,9 +395,11 @@ async function syncEnvironment(
     await o.store.updateMembership(seat.id, {
       lastLoginAt: lastLoginAt ?? null,
       lastQueryAt: lastQueryAt ?? null,
-      queries30d: activity.counts
-        ? activity.counts.get(seat.userEmail) ?? 0
-        : null,
+      // No row: no query. A row that could not be understood: not read.
+      queries30d:
+        activity.counts && activity.counts.get(seat.userEmail) !== null
+          ? activity.counts.get(seat.userEmail) ?? 0
+          : null,
       idleDays: Math.max(
         0,
         Math.floor((now.getTime() - Date.parse(last)) / DAY_MS),

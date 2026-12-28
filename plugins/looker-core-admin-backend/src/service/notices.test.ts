@@ -654,6 +654,21 @@ describe.each(databases.eachSupportedId())(
       });
     });
 
+    it('reads several failing messages to one address as that address', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1)));
+      await h.service.createRequest(who(2), ask(who(2)));
+      h.send.mockResolvedValue({ status: 'failed', provider: 'test' });
+      for (const minutes of [0, 6, 11, 21]) {
+        h.advance(minutes * 60_000);
+        await h.pass();
+      }
+      expect((await jobs(h))[0].summary).toMatchObject({
+        reason: 'address_failing',
+        messages: 2,
+      });
+    });
+
     it('reports a message given up at its first failure', async () => {
       const h = await setup();
       await h.service.createRequest(who(1), ask(who(1)));

@@ -69,6 +69,13 @@ export interface AccessServiceOptions {
   activityOf: (email: string) => Promise<DirectoryActivity>;
   logger: LoggerService;
   now?: () => Date;
+  /**
+   * Looks again, before a retry writes an inactivity removal, whether the seat is still unused: `used` drops the
+   * removal, `unknown` leaves it for a later retry.
+   */
+  stillUnused?: (
+    removal: StoredRequest,
+  ) => Promise<'unused' | 'used' | 'unknown'>;
   /** Tells people of a change, inside its transaction. */
   notify?: (
     tx: LookerStore,
@@ -443,7 +450,7 @@ export class AccessService {
       statuses: ['approved'],
     })) {
       try {
-        const after = await this.complete(r, actor);
+        const after = await this.complete(r, actor, true);
         if (after.status !== 'approved') done.push(r.id);
       } catch (e) {
         this.o.logger.warn(
@@ -605,8 +612,14 @@ export class AccessService {
   }
 
   /** Finishes an approved request: re-validates it under the locks, writes to Cloud Identity, records the result. */
-  private complete(r: StoredRequest, actor: string): Promise<StoredRequest> {
-    if (r.requestType === 'revoke') return this.completeRevoke(r, actor);
+  private complete(
+    r: StoredRequest,
+    actor: string,
+    retry = false,
+  ): Promise<StoredRequest> {
+    if (r.requestType === 'revoke') {
+      return retry ? this.retryRevoke(r, actor) : this.completeRevoke(r, actor);
+    }
     if (r.requestType === 'replace') return this.completeReplacement(r, actor);
     return this.completeGrant(r, actor);
   }
@@ -684,6 +697,57 @@ export class AccessService {
     );
     await this.completeUndo(done, undo, actor);
     return done;
+  }
+
+  /** A removal for inactivity written late: who used their access meanwhile keeps it. */
+  private async retryRevoke(
+    request: StoredRequest,
+    actor: string,
+  ): Promise<StoredRequest> {
+    const { stillUnused, store } = this.o;
+    if (
+      !stillUnused ||
+      (await store.removalCause(request.id)) !== 'inactivity' ||
+      (await this.replacementNeeds(store, request))
+    ) {
+      return this.completeRevoke(request, actor);
+    }
+    const seen = await stillUnused(request);
+    if (seen === 'unused') return this.completeRevoke(request, actor);
+    if (seen === 'unknown') return request;
+    const { done } = await this.locked(request.groupId, async ({ tx }) => {
+      const r = await tx.getRequest(request.id);
+      if (r?.status !== 'approved') return { done: r ?? request };
+      // A replacement may have come to need the removal meanwhile.
+      if (await this.replacementNeeds(tx, r)) return { done: r };
+      const seat = await tx.getSeat(r.groupId, r.targetEmail);
+      if (seat) {
+        await tx.updateMembership(seat.id, {
+          warn1SentAt: null,
+          warn2SentAt: null,
+          warning: null,
+          status: 'active',
+        });
+      }
+      return this.rejectBySystem(tx, r, 'USED_SINCE', actor);
+    });
+    return done;
+  }
+
+  /** Whether a replacement done since the removal was filed counts on it: the seat was given to somebody else. */
+  private async replacementNeeds(
+    store: LookerStore,
+    removal: StoredRequest,
+  ): Promise<boolean> {
+    const done = await store.listRequests({
+      statuses: ['provisioned'],
+      groupIds: [removal.groupId],
+    });
+    return done.some(
+      r =>
+        r.replacedEmail === removal.targetEmail &&
+        Date.parse(r.provisionedAt!) >= Date.parse(removal.createdAt),
+    );
   }
 
   private async completeRevoke(

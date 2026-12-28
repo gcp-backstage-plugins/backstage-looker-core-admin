@@ -161,7 +161,8 @@ at their tier's unit cost.
 
 Read what each run did at `GET /api/looker-core-admin/v1/admin/jobs` (`looker.admin.read`): the last 20 runs of each job.
 
-**To go back** to a version without the sync reads: it does not start on a database that holds their migration. Stop
+**To go back** to a version without the sync reads: on a database that holds their migration it starts degraded (health
+answers `503` and every write route refuses). Stop
 every backend instance, run this on the plugin's database, and start the older version. The dates of the last reads and
 of the first sightings are lost; upgrading again reads them anew. A database that also holds the e-mails migration needs
 the statements of "E-mails" below first.
@@ -208,7 +209,7 @@ environment, or gcp-core's), and nothing is kept to be sent later. A message is 
 within a minute, tried again for seven days, and deleted after 30 days (kept while its request is open). An instance that stops between the mail server
 and the database can send one twice.
 
-**To go back** to a version without the e-mails: it does not start on a database that holds their migration. Stop every
+**To go back** to a version without the e-mails: on a database that holds their migration it starts degraded. Stop every
 backend instance, run this on the plugin's database, and start the older version. What was still to be sent is lost.
 A version that old has no inactivity job either: run the statements of "Inactive seats" below too.
 
@@ -226,8 +227,13 @@ DELETE FROM looker_knex_migrations WHERE name = '20261226000001_notification_out
 `inactivityPolicy`, counted from the last sign-in or query (or from the day the seat was given), it sends a first
 warning at `warn1Days`, a final one at `warn2Days` (the group manager is told too), and removes the seat at
 `reclaimDays`, never sooner than `reclaimDays - warn2Days` after the final warning. The freed seat goes to the waiting
-list. The person removed gets one e-mail, the `seatRemoved` event of "E-mails" (none if it is switched off), also when
-the removal is written by a retry.
+list. The person removed and the group manager get one e-mail each, the `seatRemoved` event of "E-mails" (none if it is
+switched off), also when the removal is written by a retry.
+
+**A removal Google did not take is tried again**, by the sync. For inactivity, Looker is read again before that: whoever
+signed in or ran a query meanwhile (or became an exception, or if the job was switched off) keeps the seat, the removal
+is closed (`looker.request.reject`, reason `USED_SINCE`) and the warnings are cancelled. Unreadable Looker: nothing is
+written, the next retry looks again. A removal a replacement counts on is written whatever the activity.
 
 **The date told is kept.** Each warning gives the first day a removal can happen and is stored with it: nothing is
 removed before that day, whatever the settings become (a shorter delay applies to new warnings only, a longer one at
@@ -243,7 +249,7 @@ warning is recorded only once `gcpCore.notifications` answers that it was sent (
 removed). An account the directory does not confirm as active, or that Looker no longer names, is left alone: it was
 warned once, each run counts it (`unconfirmed`, `unreadBeforeRemoval`), the audit log names it
 (`looker.inactivity.blocked`), and it is warned anew only once it is settled. A run that could not read Looker before a
-removal is recorded as failed (`not_read_before_removal`).
+removal is recorded as failed (`not_read_before_removal`; with the ceiling reached too, both are said).
 
 **Exceptions and ceiling.** `inactivity.exceptions` are accounts never warned nor removed: a value that is not an
 address stops the start, one that holds no seat is named by its place in the job run (`unmatchedExceptions`). Unless
@@ -257,8 +263,8 @@ history. Read several shadow runs before switching it on, and check that seat ho
 (drift findings).
 
 **To go back** to a version without this job: remove `lookerCoreAdmin.inactivity` from the configuration (the older
-version refuses keys it does not know and does not start). It does not start on a database that holds the migration
-either: stop every backend instance, run this on the plugin's database, and start the older version. The warnings told
+version refuses keys it does not know and does not start). On a database that holds the migration it starts degraded:
+stop every backend instance, run this on the plugin's database, and start the older version. The warnings told
 are lost; upgrading again warns anew.
 
 <!-- go-back-inactivity -->

@@ -31,7 +31,11 @@ import {
   createSimulatedLookerApiClient,
 } from './looker/simulator';
 import { runLookerSync, SYNC_JOB, type SyncDeps } from './service/lookerSync';
-import { ACTIVITY_JOB, runLookerActivity } from './service/lookerActivity';
+import {
+  ACTIVITY_JOB,
+  runLookerActivity,
+  createRemovalRecheck,
+} from './service/lookerActivity';
 import { createMembershipWriter } from './service/membershipWriter';
 import { createNoticeWriter, sendNotices } from './service/notices';
 import { callOrigin } from './service/callOrigin';
@@ -157,6 +161,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           // A write is only ever sent to a real client: live writes on a simulated one stop the start.
           telemetry,
         });
+        const lookerFor = lookerClientsFor(cfg, telemetry);
         const service = new AccessService({
           store,
           writer,
@@ -164,8 +169,13 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           activityOf: activityFor(cfg, deps.gcpCore, telemetry),
           logger,
           notify: createNoticeWriter(cfg),
+          stillUnused: createRemovalRecheck({
+            store,
+            config: cfg,
+            lookerFor,
+            logger,
+          }),
         });
-        const lookerFor = lookerClientsFor(cfg, telemetry);
         const activityOf = activityFor(cfg, deps.gcpCore, telemetry);
         const startSync = (trigger: 'schedule' | 'manual', actor?: string) =>
           startJob({ knex, store, logger }, SYNC_JOB, trigger, actor, () =>
