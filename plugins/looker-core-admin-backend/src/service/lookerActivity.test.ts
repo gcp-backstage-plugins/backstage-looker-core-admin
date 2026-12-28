@@ -995,6 +995,17 @@ describe.each(databases.eachSupportedId())(
       });
     });
 
+    it('tells no manager of a first warning taken back: they were told nothing', async () => {
+      const h = await setup();
+      await h.seat(1, 35);
+      await h.run();
+      h.send.mockClear();
+      await h.withdraw({ enabled: false });
+      expect(h.mails()).toEqual([
+        `${who(1)} Your Looker access is no longer planned for removal`,
+      ]);
+    });
+
     it('takes nothing back while the inactivity is on', async () => {
       const h = await setup();
       await h.seat(1, 90, warned());
