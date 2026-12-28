@@ -300,4 +300,72 @@ describe('the team of a catalog entity', () => {
     );
     await waitFor(() => expect(document.activeElement?.tagName).toBe('H2'));
   });
+
+  const thenLost = () => {
+    const read = jest.fn(async () => {
+      if (read.mock.calls.length > 1) {
+        throw new LookerApiError('NETWORK', 'Could not be reached');
+      }
+      return team();
+    });
+    return read;
+  };
+  const replace = async () => {
+    await userEvent.click(
+      screen.getByRole('button', { name: /^Replace a member:/ }),
+    );
+    const dialog = screen.getByRole('dialog');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: /Member who leaves/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole('option', { name: 'user-002@example.com' }),
+    );
+    await userEvent.type(
+      within(dialog).getByRole('textbox', { name: /new member/ }),
+      'user-005@example.com',
+    );
+    await userEvent.type(
+      within(dialog).getByRole('textbox', { name: /Reason/ }),
+      'Team change',
+    );
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Replace' }),
+    );
+    return dialog;
+  };
+
+  it('says that a replacement was made when the team cannot be read after it', async () => {
+    await show(<EntityLookerCoreContent />, {
+      getTeamSeats: thenLost(),
+      replaceMember: async () => accessRequest({ status: 'provisioned' }),
+    });
+    await replace();
+    expect(await screen.findByRole('alert')).toHaveTextContent('read earlier');
+    expect(screen.getByRole('rowheader')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(document.activeElement).toHaveTextContent('Replaced.'),
+    );
+  });
+
+  it('keeps the dialog and what was typed when the connection is lost', async () => {
+    const getTeamSeats = thenLost();
+    await show(<EntityLookerCoreContent />, {
+      getTeamSeats,
+      replaceMember: async () => {
+        throw new LookerApiError('NETWORK', 'Could not be reached');
+      },
+    });
+    const dialog = await replace();
+    await waitFor(() => expect(getTeamSeats).toHaveBeenCalledTimes(2));
+    await within(dialog).findByRole('alert');
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(
+      within(dialog).getByRole('textbox', { name: /new member/ }),
+    ).toHaveValue('user-005@example.com');
+    expect(within(dialog).getByRole('textbox', { name: /Reason/ })).toHaveValue(
+      'Team change',
+    );
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+  });
 });
