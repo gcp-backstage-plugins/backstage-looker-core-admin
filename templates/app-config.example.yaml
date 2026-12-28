@@ -11,13 +11,13 @@ lookerCoreAdmin:
   shadowMode: true
 
   environments:
-    - id: <env-id>                       # opaque id, lowercase, e.g. the name of your stage
+    - id: <env-id> # opaque id, lowercase, e.g. the name of your stage
       name: <environment display name>
-      gcpProjectId: <gcp-project-id>     # project of the Looker (Google Cloud core) instance (IAM drift check)
-      lookerBaseUrl: https://<looker-instance-host>   # HTTPS origin only (no path, query or credentials); placeholder domains are refused in production
-      authentication: google-oauth       # required; the only sign-in method supported in v1 (Google Groups mirroring)
+      gcpProjectId: <gcp-project-id> # project of the Looker (Google Cloud core) instance (IAM drift check)
+      lookerBaseUrl: https://<looker-instance-host> # HTTPS origin only (no path, query or credentials); placeholder domains are refused in production
+      authentication: google-oauth # required; the only sign-in method supported in v1 (Google Groups mirroring)
       # shadowMode: true                 # per-environment override (can only add safety)
-      lookerApi:                         # read-only API user (docs/iam-permissions.md), secrets from env vars
+      lookerApi: # read-only API user (docs/iam-permissions.md), secrets from env vars
         clientId: ${LOOKER_API_CLIENT_ID}
         clientSecret: ${LOOKER_API_CLIENT_SECRET}
 
@@ -31,8 +31,8 @@ lookerCoreAdmin:
       displayName: Looker Developer
       monthlyUnitCost: 0
       # globalSeatCap: <number>
-      requireApproval: true              # default true for the Developer licence tier
-      managerCanApprove: false           # default false for Developer: only the default approvers decide
+      requireApproval: true # default true for the Developer licence tier
+      managerCanApprove: false # default false for Developer: only the default approvers decide
       inactivityPolicy:
         graceDays: 14
         warn1Days: 30
@@ -60,8 +60,8 @@ lookerCoreAdmin:
   governance:
     defaultApprovers:
       - <approver-email>
-    preApprovedDomains: []               # domain ids whose requests skip approval for tiers that allow it
-    allowedUserEmailDomains:             # e-mail domains that may receive a seat; [] = any (directory check applies)
+    preApprovedDomains: [] # domain ids whose requests skip approval for tiers that allow it
+    allowedUserEmailDomains: # e-mail domains that may receive a seat; [] = any (directory check applies)
       - <user-email-domain>
     # minJustificationLength: 1          # a justification is mandatory; raise the minimum length if you want
     # approvedGrantMaxAge: 7             # days an approved grant may wait for the directory to confirm it; 0 = no limit
@@ -74,21 +74,24 @@ lookerCoreAdmin:
         groupEmail: <looker-domain-viewers-group-email>
         managerEmail: <group-manager-email>
         preApproved: false
-        seatCap: 0                       # 0 or absent: no cap
+        seatCap: 0 # 0 or absent: no cap
 
   # roleTierFallback:                   # only if the read-only API user cannot read role permission sets
   #   <looker-role-name>: standard       # role name -> developer | standard | viewer; raises, never lowers, a tier
 
   schedule:
-    syncCron: '0 */3 * * *'              # looker-sync
-    activityCron: '0 6 * * *'            # looker-activity
+    syncCron: '0 */3 * * *' # looker-sync
+    activityCron: '0 6 * * *' # looker-activity
 
   # Notices, then removal, of seats nobody uses, by each tier's inactivityPolicy (looker-activity). Off by default:
   # inactivity:
   #   enabled: false
+  #   shadowMode: true                   # true: only says who would be warned and removed; false: warns and removes
   #   maxReclaimShare: 0.1               # a run removes at most this share of the seats; the others get a later date
   #   exceptions: []                     # e-mails never warned nor removed
   #   reclaimNeverSignedIn: false        # true: also who was never seen signing in nor querying
+
+  # jobRunRetentionDays: 90              # job runs older than this are deleted: their summaries may name people
 
   # What the scheduled sync may do beyond reading:
   # sync:
@@ -112,12 +115,12 @@ lookerCoreAdmin:
 
   providers:
     cloudIdentity:
-      mode: simulated                    # 'google' (through gcp-core) once IAM is granted; shadowMode false requires it
+      mode: simulated # 'google' (through gcp-core) once IAM is granted; shadowMode false requires it
     lookerApi:
-      mode: simulated                    # 'live' once the API user exists
+      mode: simulated # 'live' once the API user exists
       # activityQuery:                   # required with mode live: System Activity names of your instance
       #   view: <system-activity-view>
       #   fields: { email: <field>, lastLoginAt: <field>, lastQueryAt: <field>, queries30d: <field> }
       #   # queryDate: history.created_date   # filtered on the last 30 days for queries30d
     directory:
-      mode: simulated                    # 'catalog' or 'gcp-core' (gcpCore.directory.mode must match); shadowMode false requires it
+      mode: simulated # 'catalog' or 'gcp-core' (gcpCore.directory.mode must match); shadowMode false requires it

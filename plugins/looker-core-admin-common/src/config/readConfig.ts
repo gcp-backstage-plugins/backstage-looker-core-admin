@@ -54,6 +54,11 @@ export interface SyncConfig {
 export interface InactivityConfig {
   /** Default false: nobody is warned nor removed. */
   enabled: boolean;
+  /**
+   * Default true: the job only says who would be warned and removed, while access goes on being given for real. Its
+   * own switch, apart from `shadowMode`.
+   */
+  shadowMode: boolean;
   /** A run that would remove more than this share of the seats (at least one) does nothing at all. */
   maxReclaimShare: number;
   /** Accounts never warned nor removed, lowercased. */
@@ -104,6 +109,8 @@ export interface LookerCoreAdminConfig {
   schedule: { syncCron: string; activityCron: string };
   sync: SyncConfig;
   inactivity: InactivityConfig;
+  /** Days the runs of the jobs are kept: their summaries may name people. */
+  jobRunRetentionDays: number;
   /** Which events are told; all of them by default. */
   notifications: Record<NotificationEvent, boolean>;
   /**
@@ -307,9 +314,11 @@ const schema = z.strictObject({
       activityCron: z.string().optional(),
     })
     .optional(),
+  jobRunRetentionDays: configNumber(90, { min: 1 }).optional(),
   inactivity: z
     .strictObject({
       enabled: flag.optional(),
+      shadowMode: flag.optional(),
       maxReclaimShare: configNumber(0.1, { min: 0, max: 1 }).optional(),
       exceptions: z.array(z.string()).optional(),
       reclaimNeverSignedIn: flag.optional(),
@@ -693,8 +702,10 @@ export function readLookerCoreAdminConfig(
           c.inactivity?.maxReclaimShare ??
           LOOKER_CORE_ADMIN_DEFAULTS.maxReclaimShare,
         exceptions: (c.inactivity?.exceptions ?? []).map(normalizeEmail),
+        shadowMode: c.inactivity?.shadowMode ?? true,
         reclaimNeverSignedIn: c.inactivity?.reclaimNeverSignedIn ?? false,
       },
+      jobRunRetentionDays: c.jobRunRetentionDays ?? 90,
       notifications: Object.fromEntries(
         NOTIFICATION_EVENTS.map(event => [
           event,

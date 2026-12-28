@@ -73,8 +73,8 @@ All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it changes, concretely
 
-This table is the goal. Not built yet: the Scaffolder templates' actions, the dashboard and inactivity reclamation, its
-reminders included. A scheduled job reads the groups, Looker and the directory, and access requests are told by e-mail.
+This table is the goal. Not built yet: the Scaffolder templates' actions and the dashboard. Inactivity reclamation is off,
+and in a shadow mode of its own, until you switch it on ([playbook](HOW_TO_INTEGRATE.md#inactive-seats)). A scheduled job reads the groups, Looker and the directory, and access requests are told by e-mail.
 
 | Without it | With it |
 |---|---|

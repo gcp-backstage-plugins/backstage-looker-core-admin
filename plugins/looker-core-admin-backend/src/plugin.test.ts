@@ -331,7 +331,11 @@ describe('lookerCoreAdminPlugin', () => {
           {
             lookerCoreAdmin: {
               ...live.data.lookerCoreAdmin,
-              inactivity: { enabled: true, maxReclaimShare: 1 },
+              inactivity: {
+                enabled: true,
+                shadowMode: false,
+                maxReclaimShare: 1,
+              },
               tiers: {
                 viewer: {
                   inactivityPolicy: {
@@ -372,6 +376,33 @@ describe('lookerCoreAdminPlugin', () => {
           run = await store.getJobRun(started.body.jobRunId);
         }
         expect(run?.summary).toMatchObject({ wouldRemove: 1, removed: 0 });
+      });
+
+      it('purges the job runs past their retention, which may name people (#110)', async () => {
+        const passes: Array<() => unknown> = [];
+        const scheduler = mockServices.scheduler.mock();
+        scheduler.scheduleTask.mockImplementation(async task => {
+          if (task.id === 'looker-core-admin:telemetry-purge') {
+            passes.push(() => task.fn(new AbortController().signal));
+          }
+        });
+        const { knex } = await start(
+          undefined,
+          [userEntity],
+          {
+            lookerCoreAdmin: { ...validSection, jobRunRetentionDays: 30 },
+          },
+          [scheduler.factory],
+        );
+        await knex(LOOKER_TABLES.jobRuns).del();
+        const store = new LookerStore(knex);
+        const old = await store.startJobRun('looker-activity', 'schedule');
+        const recent = await store.startJobRun('looker-activity', 'schedule');
+        await knex(LOOKER_TABLES.jobRuns)
+          .where({ id: old })
+          .update({ started_at: new Date(Date.now() - 31 * 86_400_000) });
+        for (const pass of passes) await pass();
+        expect((await store.listJobRuns()).map(r => r.id)).toEqual([recent]);
       });
 
       it('purges telemetry older than 10 days, and records nothing for simulated providers (#14)', async () => {

@@ -272,6 +272,25 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
     });
   });
 
+  it('takes back what must no longer stand before it retries anything', async () => {
+    const h = await setup();
+    const order: string[] = [];
+    const retry = h.deps.service.retryApproved.bind(h.deps.service);
+    jest
+      .spyOn(h.deps.service, 'retryApproved')
+      .mockImplementation(async (...args) => {
+        order.push('retry');
+        return retry(...args);
+      });
+    await runLookerSync({
+      ...h.deps,
+      beforeRetries: async () => {
+        order.push('withdraw');
+      },
+    });
+    expect(order).toEqual(['withdraw', 'retry']);
+  });
+
   it('gives the retries of removals a time limit of their own', async () => {
     const h = await setup();
     const retried = jest.spyOn(h.deps.service, 'retryApproved');

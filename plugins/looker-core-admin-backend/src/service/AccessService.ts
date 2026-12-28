@@ -834,6 +834,8 @@ export class AccessService {
   ): Promise<StoredRequest> {
     const now = await this.reload(request.id);
     if (now.status === 'approved') return this.completeRevoke(now, actor);
+    // Closed by another retry, which kept the seat: the add it made stands.
+    if (now.status === 'rejected') return now;
     const removed = await this.write(
       'remove',
       request,

@@ -73,6 +73,12 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   Open: whether seats never seen are reclaimed (proposed: no, `reclaimNeverSignedIn`), whether exceptions are more
   than a list of accounts (no end date, no group), and `reclaimDays` above 90 (refused: Looker keeps 90 days of
   queries).
+- `looker.inactivity.shadow` (#110, proposed 2026-12-28): the job has a shadow mode of its own,
+  `inactivity.shadowMode`, `true` by default, because the plugin's shadow mode creates no seat to try it on: `enabled`
+  alone removes nobody. It says who would be warned and when, records no warning, and leaving it starts the delays anew.
+  Switched off or back in it, the standing warnings are taken back and said (the date forgotten; an exception keeps it),
+  through the outbox, each manager getting one summary that counts the seats of their groups, without names. Job runs
+  are kept 90 days (`jobRunRetentionDays`), since a shadow run names accounts.
 - `looker.cancel.scope` (#39, proposed 2026-12-25): `POST /v1/requests/{id}/cancel` closes approved grants and
   replacements only; an approved revoke answers `409 NOT_CANCELLABLE` and is retried until written, because its removal
   may already have landed. Open: how an administrator ends a removal that can never be written.

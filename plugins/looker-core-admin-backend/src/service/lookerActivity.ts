@@ -37,6 +37,7 @@ import type {
   WarningPromise,
 } from '../database/LookerStore';
 import { AccessError, type AccessService, type SeatUse } from './AccessService';
+import { WARNING_WITHDRAWN, WARNING_WITHDRAWN_TEAM } from './notices';
 import type { DirectoryActivity } from './AccessService';
 import type { JobResult } from './jobs';
 import { freshActivity, type SyncDeps } from './lookerSync';
@@ -73,6 +74,9 @@ interface Candidate {
   /** The last activity, or the day the seat was given. */
   last: number;
 }
+
+/** How many of those a shadow run would warn are named in its summary. */
+const WOULD_LISTED = 200;
 
 /** A final warning this long past its date says nothing any more: a new one is needed. Proposed. */
 export const WARNING_EXPIRY_DAYS = 14;
@@ -117,10 +121,22 @@ export function removalDate(
   );
 }
 
-const isShadow = (o: ActivityDeps, group: ManagedGroup) =>
+/** The plugin's shadow mode, the environment's or gcp-core's: nothing is sent nor written. */
+const platformShadow = (
+  o: Pick<ActivityDeps, 'config' | 'writesRefused'>,
+  group: ManagedGroup,
+) =>
   o.config.shadowMode ||
   !!o.writesRefused ||
   (o.config.environments.find(e => e.id === group.env)?.shadowMode ?? true);
+
+/** No warning is told nor recorded, no removal filed: a shadow mode of the plugin, or the inactivity's own. */
+const isShadow = (o: ActivityDeps, group: ManagedGroup) =>
+  o.config.inactivity.shadowMode || platformShadow(o, group);
+
+/** No removal for inactivity is to come: the job is off, or only says what it would do. */
+const nothingPlanned = (config: LookerCoreAdminConfig) =>
+  !config.inactivity.enabled || config.inactivity.shadowMode;
 
 const expired = (told: WarningPromise, today: string) =>
   today > day(Date.parse(told.removalNotBefore) + WARNING_EXPIRY_DAYS * DAY_MS);
@@ -228,6 +244,9 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
   }
   const late = () => o.deadline !== undefined && Date.now() >= o.deadline;
 
+  const withdrawn = await withdrawStandingWarnings(o);
+  counts.warningsCancelled += withdrawn.warningsCancelled;
+
   const groups = new Map(
     (await o.store.listGroups({ activeOnly: true })).map(g => [g.id, g]),
   );
@@ -252,10 +271,10 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
   const due: Candidate[] = [];
   const today = day(now().getTime());
   // A removal already filed is the retries' work: until it ends, its seat is warned of nothing new.
-  const filed = new Set(
+  const filed = new Map(
     (await o.store.listRequests({ statuses: ['approved'] }))
       .filter(r => r.requestType === 'revoke')
-      .map(r => `${r.groupId} ${r.targetEmail}`),
+      .map(r => [`${r.groupId} ${r.targetEmail}`, r.id]),
   );
   for (const read of all) {
     const group = groups.get(read.groupId);
@@ -264,8 +283,7 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     held.set(group.env, (held.get(group.env) ?? 0) + 1);
     if (o.config.inactivity.exceptions.includes(read.userEmail)) {
       counts.exceptions += 1;
-      // Nothing will be removed: no warning stands. The date told is kept, never to be undercut once the exception
-      // is taken off.
+      // Told and taken back above; in a shadow mode, taken back without a word.
       if (read.warn1SentAt || read.warn2SentAt) {
         if (await withdrawWarnings(o, read)) counts.warningsCancelled += 1;
         else counts.changedMeanwhile += 1;
@@ -335,10 +353,26 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     }
   }
 
-  for (const p of toWarn) {
+  // In a shadow mode, the run says who and when; nothing of it counts as a warning.
+  const would: Array<Record<string, unknown>> = [];
+  for (const p of toWarn.sort((a, b) => a.last - b.last)) {
     if (late()) break;
-    if (isShadow(o, p.group)) counts.wouldWarn += 1;
-    else await warn(o, p, p.warning, now(), counts);
+    if (isShadow(o, p.group)) {
+      counts.wouldWarn += 1;
+      if (would.length < WOULD_LISTED) {
+        would.push({
+          account: p.seat.userEmail,
+          group: p.group.id,
+          idleDays: Math.floor((now().getTime() - p.last) / DAY_MS),
+          wouldBeRemovedOnOrAfter: removalDate(
+            p.seat,
+            p.policy,
+            p.warning,
+            now().getTime(),
+          ),
+        });
+      }
+    } else await warn(o, p, p.warning, now(), counts);
   }
 
   const ceilingOf = (seats: number) =>
@@ -405,6 +439,8 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
       enabled: true,
       ...counts,
       cut: late(),
+      ...(o.config.inactivity.shadowMode ? { inactivityShadow: true } : {}),
+      ...(would.length ? { would } : {}),
       ...(overCeiling.length ? { overCeiling } : {}),
       ...(unmatchedExceptions.length ? { unmatchedExceptions } : {}),
     },
@@ -442,14 +478,14 @@ function schedule(
   return planned;
 }
 
-const describe = (o: ActivityDeps, group: ManagedGroup) =>
+const describe = (o: Pick<ActivityDeps, 'config'>, group: ManagedGroup) =>
   `${o.config.environments.find(e => e.id === group.env)?.name ?? group.env}, ${
     group.domain
   }, ${o.config.tiers[group.roleTier]?.displayName ?? group.roleTier}`;
 
 /** True only when the message was handed over; no address is logged. */
 async function send(
-  o: ActivityDeps,
+  o: Pick<ActivityDeps, 'notifications' | 'link' | 'logger'>,
   to: string,
   subject: string,
   text: string,
@@ -475,6 +511,95 @@ async function send(
 
 const SEEN =
   'Looker can take up to 12 hours to report it: do it at least one day before.';
+
+/** How long the summaries of the managers wait for the last seat, should the job stop on the way. */
+const SUMMARY_HOLD_MS = 15 * 60_000;
+
+/**
+ * Takes back the warnings that must no longer stand, and queues what says it to the person (and to the group manager,
+ * told of the final one), in the same transaction as each change: an exception now, or the inactivity switched off or
+ * back in its shadow mode. Nothing is sent here: the outbox does, and each manager gets one summary. For an exception
+ * the date told is kept, never to be undercut later; otherwise nothing of the old warning counts again. In a shadow
+ * mode of the plugin nothing is sent, so nothing is taken back here.
+ */
+export async function withdrawStandingWarnings(
+  o: Pick<ActivityDeps, 'store' | 'config' | 'writesRefused' | 'now'>,
+) {
+  const counts = { warningsCancelled: 0 };
+  const now = o.now ?? (() => new Date());
+  const off = nothingPlanned(o.config);
+  const standing = (await o.store.listSeats({})).filter(
+    s =>
+      (s.warn1SentAt || s.warn2SentAt) &&
+      (off || o.config.inactivity.exceptions.includes(s.userEmail)),
+  );
+  if (!standing.length) return counts;
+  const groups = new Map(
+    (await o.store.listGroups({ activeOnly: true })).map(g => [g.id, g]),
+  );
+  // A removal somebody asked for still happens: nothing to take back then.
+  const asked = await removalsAsked(o.store);
+  for (const seat of standing) {
+    const group = groups.get(seat.groupId);
+    if (!group || platformShadow(o, group)) continue;
+    const excepted = o.config.inactivity.exceptions.includes(seat.userEmail);
+    const at = now().toISOString();
+    const vars = {
+      env: group.env,
+      about: describe(o, group),
+      group: group.id,
+      account: seat.userEmail,
+      seatId: seat.id,
+      ...(seat.warning ? { date: seat.warning.removalNotBefore } : {}),
+    };
+    const written = await o.store.transaction(async tx => {
+      const changed = await tx.updateSeatIfUnchanged(seat, {
+        warn1SentAt: null,
+        warn2SentAt: null,
+        status: 'active',
+        ...(excepted ? {} : { warning: null }),
+      });
+      if (!changed) return false;
+      if (asked.has(`${group.id} ${seat.userEmail}`)) return true;
+      await tx.enqueueAgain({
+        event: WARNING_WITHDRAWN,
+        requestId: seat.id,
+        recipient: seat.userEmail,
+        vars,
+        at,
+      });
+      const manager = group.managerEmail;
+      if (seat.warn2SentAt && manager && manager !== seat.userEmail) {
+        await tx.enqueueAgain({
+          event: WARNING_WITHDRAWN_TEAM,
+          requestId: seat.id,
+          recipient: manager,
+          vars,
+          at,
+          notBefore: new Date(now().getTime() + SUMMARY_HOLD_MS).toISOString(),
+        });
+      }
+      return true;
+    });
+    if (written) counts.warningsCancelled += 1;
+  }
+  await o.store.releaseNotices(WARNING_WITHDRAWN_TEAM, now().toISOString());
+  return counts;
+}
+
+/** The seats whose removal somebody asked for, and is still to be written. */
+async function removalsAsked(store: LookerStore) {
+  const asked = new Set<string>();
+  for (const r of await store.listRequests({ statuses: ['approved'] })) {
+    if (
+      r.requestType === 'revoke' &&
+      (await store.removalCause(r.id)) !== 'inactivity'
+    ) {
+      asked.add(`${r.groupId} ${r.targetEmail}`);
+    }
+  }
+  return asked;
+}
 
 async function warn(
   o: ActivityDeps,
@@ -612,7 +737,7 @@ export function createRemovalRecheck(o: {
     if (!group || !seat) return 'unused';
     const policy = o.config.tiers[group.roleTier]?.inactivityPolicy;
     if (
-      !o.config.inactivity.enabled ||
+      nothingPlanned(o.config) ||
       !policy ||
       o.config.inactivity.exceptions.includes(seat.userEmail)
     ) {
