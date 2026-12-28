@@ -462,4 +462,82 @@ describe('Administration', () => {
       screen.getByRole('region', { name: 'Members without a seat' }),
     ).toHaveTextContent('None recorded');
   });
+
+  const thenLost = <T,>(value: T) => {
+    const read = jest.fn(async () => {
+      if (read.mock.calls.length > 1) {
+        throw new LookerApiError('NETWORK', 'Could not be reached');
+      }
+      return value;
+    });
+    return read;
+  };
+  const unapplied = [accessRequest({ id: 'a', status: 'approved' })];
+
+  it('says that a request was cancelled when the list cannot be read after it', async () => {
+    await open('requests', {
+      listAllRequests: thenLost(unapplied),
+      cancelRequest: async () => accessRequest({ status: 'rejected' }),
+    });
+    await userEvent.click(
+      screen.getByRole('button', { name: /^Cancel the request:/ }),
+    );
+    const dialog = screen.getByRole('dialog');
+    await userEvent.type(within(dialog).getByRole('textbox'), 'Left');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Cancel the request' }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('read earlier');
+    expect(screen.getByRole('listitem')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(document.activeElement).toHaveTextContent('Request cancelled.'),
+    );
+  });
+
+  it('keeps what a run did when the list cannot be read after it', async () => {
+    await open('requests', {
+      listAllRequests: thenLost(unapplied),
+      runSync: async () => ({ jobRunId: 'j' }),
+      getJob: async () => run(),
+    });
+    screen.getByRole('button', { name: 'Run now' }).focus();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByRole('alert')).toHaveTextContent('read earlier');
+    expect(screen.getByText('Run finished: succeeded.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Run now' })).toHaveFocus();
+  });
+
+  it.each(['Older', 'Newer'])(
+    'keeps the focus on the entries when another page is asked: %s',
+    async name => {
+      let lost = false;
+      const searchAudit = jest.fn(async () => {
+        if (lost) throw new LookerApiError('NETWORK', 'Could not be reached');
+        return {
+          total: 120,
+          items: [
+            {
+              id: 1,
+              occurredAt: '2026-12-01T10:00:00.000Z',
+              actor: 'user-001@example.com',
+              action: 'looker.request.approve',
+              target: 'user-002@example.com',
+              dryRun: false,
+            },
+          ],
+        };
+      });
+      await open('audit', { searchAudit });
+      if (name === 'Newer') {
+        await userEvent.click(screen.getByRole('button', { name: 'Older' }));
+      }
+      lost = true;
+      screen.getByRole('button', { name }).focus();
+      await userEvent.keyboard('{Enter}');
+      await screen.findByRole('alert');
+      // The element itself: `body` holds every text of the page.
+      await waitFor(() => expect(document.activeElement?.tagName).toBe('H2'));
+      expect(document.activeElement).toHaveTextContent('Entries');
+    },
+  );
 });
