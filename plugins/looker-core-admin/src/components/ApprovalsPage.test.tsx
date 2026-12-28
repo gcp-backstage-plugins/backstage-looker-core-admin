@@ -149,7 +149,9 @@ describe('Approvals', () => {
   ])('says what an approval ending %s did', async (status, words) => {
     await open({ approveRequest: async () => accessRequest({ status }) });
     await decide('Approve');
-    expect(await screen.findByText(new RegExp(words))).toBeInTheDocument();
+    expect(
+      await screen.findByText(words, { exact: false }),
+    ).toBeInTheDocument();
     // The element itself: `body` holds every text of the page.
     await waitFor(() =>
       expect(document.activeElement).toHaveAttribute('role', 'status'),
