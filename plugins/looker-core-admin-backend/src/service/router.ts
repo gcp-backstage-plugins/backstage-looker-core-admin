@@ -81,6 +81,8 @@ export interface RouterOptions {
   service: AccessService;
   knex: Knex;
   health: () => HealthStatus;
+  /** gcp-core refuses every write to Cloud Identity (`gcpCore.shadowMode`). */
+  writesRefused?: boolean;
   /** Starts the sync job; absent (tests): only what waits is retried. */
   sync?: (actor: string) => Promise<{ jobRunId: string }>;
   /** Starts the inactivity job; absent when it is off. */
@@ -249,6 +251,44 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
     const status = o.health();
     res.status(status === 'ok' ? 200 : 503).json({ status });
   });
+
+  router.get(
+    '/v1/context',
+    route(async (req, res) => {
+      const { credentials, email } = await guard(req);
+      const permissions = {
+        request: await allowed(credentials, lookerRequestCreatePermission),
+        readRequests: await allowed(credentials, lookerRequestReadPermission),
+        approve: await allowed(credentials, lookerRequestApprovePermission),
+        replace: await allowed(credentials, lookerUserReplacePermission),
+        report: await allowed(credentials, lookerReportingReadPermission),
+        readAdmin: await allowed(credentials, lookerAdminReadPermission),
+        manage: await isAdmin(credentials),
+      };
+      const groups = await o.store.listGroups({ activeOnly: true });
+      res.json({
+        // Either switch leaves Cloud Identity as it is: the screens must say so.
+        shadowMode: o.config.shadowMode || !!o.writesRefused,
+        minJustificationLength: o.config.governance.minJustificationLength,
+        environments: o.config.environments.map(e => ({
+          id: e.id,
+          name: e.name,
+          url: e.lookerBaseUrl,
+          shadowMode: e.shadowMode || !!o.writesRefused,
+        })),
+        tiers: Object.values(o.config.tiers).map(t => ({
+          id: t.id,
+          displayName: t.displayName,
+          licenceTier: t.licenceTier,
+          requiresApproval: t.requireApproval,
+        })),
+        permissions,
+        decides:
+          o.config.governance.defaultApprovers.includes(email) ||
+          groups.some(g => g.managerEmail === email),
+      });
+    }),
+  );
 
   router.get(
     '/v1/me',

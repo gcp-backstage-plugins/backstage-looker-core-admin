@@ -74,6 +74,138 @@
         }
       }
     },
+    "/v1/context": {
+      "get": {
+        "summary": "What the screens need to draw themselves",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "shadowMode": {
+                      "type": "boolean"
+                    },
+                    "minJustificationLength": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "environments": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "url": {
+                            "type": "string"
+                          },
+                          "shadowMode": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "url",
+                          "shadowMode"
+                        ],
+                        "additionalProperties": {}
+                      }
+                    },
+                    "tiers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "displayName": {
+                            "type": "string"
+                          },
+                          "licenceTier": {
+                            "type": "string"
+                          },
+                          "requiresApproval": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "displayName",
+                          "licenceTier",
+                          "requiresApproval"
+                        ],
+                        "additionalProperties": {}
+                      }
+                    },
+                    "permissions": {
+                      "type": "object",
+                      "properties": {
+                        "request": {
+                          "type": "boolean"
+                        },
+                        "readRequests": {
+                          "type": "boolean"
+                        },
+                        "approve": {
+                          "type": "boolean"
+                        },
+                        "replace": {
+                          "type": "boolean"
+                        },
+                        "report": {
+                          "type": "boolean"
+                        },
+                        "readAdmin": {
+                          "type": "boolean"
+                        },
+                        "manage": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "request",
+                        "readRequests",
+                        "approve",
+                        "replace",
+                        "report",
+                        "readAdmin",
+                        "manage"
+                      ],
+                      "additionalProperties": {}
+                    },
+                    "decides": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "shadowMode",
+                    "minJustificationLength",
+                    "environments",
+                    "tiers",
+                    "permissions",
+                    "decides"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/v1/me": {
       "get": {
         "summary": "The caller's seats and requests",

@@ -621,13 +621,8 @@ async function reclaim(
     return 'filed';
   }
   counts.removed += 1;
+  // The person is told by the request's own e-mail (`seatRemoved`), written now or by a retry: one, never two.
   const about = describe(o, p.group);
-  await send(
-    o,
-    p.seat.userEmail,
-    'Your Looker access was removed',
-    `Your Looker access (${about}) was removed because it was not used. You can ask for it again.\n`,
-  );
   const manager = p.group.managerEmail;
   if (manager && manager !== p.seat.userEmail) {
     await send(

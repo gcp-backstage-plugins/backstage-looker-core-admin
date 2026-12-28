@@ -608,8 +608,7 @@ async function offboard(o: SyncDeps, environments: Departures[], cut: boolean) {
 /** When each environment was last reached by a run: the one waiting longest goes first. */
 async function lastReached(store: LookerStore) {
   const reached = new Map<string, string>();
-  for (const run of await store.listJobRuns(50)) {
-    if (run.job !== SYNC_JOB) continue;
+  for (const run of await store.listJobRuns(50, SYNC_JOB)) {
     const environments = run.summary?.environments as
       | Array<{ env: string }>
       | undefined;

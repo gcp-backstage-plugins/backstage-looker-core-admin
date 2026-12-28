@@ -33,6 +33,7 @@ import {
 import { runLookerSync, SYNC_JOB, type SyncDeps } from './service/lookerSync';
 import { ACTIVITY_JOB, runLookerActivity } from './service/lookerActivity';
 import { createMembershipWriter } from './service/membershipWriter';
+import { createNoticeWriter, sendNotices } from './service/notices';
 import { callOrigin } from './service/callOrigin';
 import { createRouter, type HealthStatus } from './service/router';
 
@@ -141,6 +142,9 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
             await telemetry.purge();
           },
         });
+        const writesRefused =
+          cfg.providers.cloudIdentity === 'google' &&
+          deps.gcpCore.settings.shadowMode;
         const groupsClient = groupsClientFor(cfg, deps.gcpCore);
         const writer = createMembershipWriter({
           groupsClient,
@@ -149,9 +153,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           shadowModeFor: envId =>
             cfg.environments.find(e => e.id === envId)?.shadowMode ?? true,
           getGroup: id => store.getGroup(id),
-          writesRefused:
-            cfg.providers.cloudIdentity === 'google' &&
-            deps.gcpCore.settings.shadowMode,
+          writesRefused,
           // A write is only ever sent to a real client: live writes on a simulated one stop the start.
           telemetry,
         });
@@ -161,6 +163,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           config: cfg,
           activityOf: activityFor(cfg, deps.gcpCore, telemetry),
           logger,
+          notify: createNoticeWriter(cfg),
         });
         const lookerFor = lookerClientsFor(cfg, telemetry);
         const activityOf = activityFor(cfg, deps.gcpCore, telemetry);
@@ -198,7 +201,34 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
             },
           });
         }
+        const shadowed = cfg.environments.filter(e => e.shadowMode);
+        if (shadowed.length) {
+          logger.info(
+            `Shadow mode: no e-mail is sent about the requests of ${shadowed
+              .map(e => e.id)
+              .join(', ')}`,
+          );
+        }
         const baseUrl = config.getOptionalString('app.baseUrl');
+        if (health === 'ok') {
+          await deps.scheduler.scheduleTask({
+            id: `${LOOKER_CORE_ADMIN_PLUGIN_ID}:notifications`,
+            frequency: { minutes: 1 },
+            timeout: { minutes: 10 },
+            scope: 'global',
+            fn: () =>
+              sendNotices({
+                store,
+                provider: deps.gcpCore.notifications,
+                config: cfg,
+                logger,
+                // gcp-core takes HTTPS links only.
+                link: baseUrl?.startsWith('https://')
+                  ? `${baseUrl.replace(/\/+$/, '')}/looker-core`
+                  : undefined,
+              }),
+          });
+        }
         const startActivity = (
           trigger: 'schedule' | 'manual',
           actor?: string,
@@ -259,6 +289,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
             service,
             knex,
             health: () => health,
+            writesRefused,
             sync: actor => startSync('manual', actor),
             ...(cfg.inactivity.enabled
               ? { activity: (actor: string) => startActivity('manual', actor) }

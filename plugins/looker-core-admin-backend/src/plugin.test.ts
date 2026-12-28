@@ -560,6 +560,132 @@ describe('lookerCoreAdminPlugin', () => {
         );
       });
 
+      it.each([
+        ['http://backstage.example.com/', undefined],
+        [undefined, undefined],
+      ])(
+        'gives no link unless the app is on HTTPS (%s)',
+        async (baseUrl, link) => {
+          const live = liveProviders();
+          const send = jest.fn(async () => ({ status: 'sent', provider: 'x' }));
+          const passes: Array<() => unknown> = [];
+          const scheduler = mockServices.scheduler.mock();
+          scheduler.scheduleTask.mockImplementation(async task => {
+            if (task.id === 'looker-core-admin:notifications') {
+              passes.push(() => task.fn(new AbortController().signal));
+            }
+          });
+          const gcpCore = createServiceFactory({
+            service: gcpCoreServiceRef,
+            deps: {},
+            factory: () =>
+              ({
+                settings: { clientsMode: 'google', directoryMode: 'http' },
+                clients: { cloudIdentityGroups: live.groups },
+                directory: {
+                  getAccount: async (email: string) => ({
+                    email,
+                    activity: 'active',
+                    attributes: {},
+                  }),
+                },
+                notifications: { id: 'x', send },
+              } as any),
+          });
+          const { server } = await start(
+            undefined,
+            [userEntity],
+            { ...live.data, ...(baseUrl ? { app: { baseUrl } } : {}) },
+            [gcpCore, scheduler.factory],
+          );
+          await request(server)
+            .post('/api/looker-core-admin/v1/requests')
+            .set(asUser)
+            .send({
+              requestType: 'grant',
+              groupId: 'dev:looker-alpha-viewers@example.com',
+              justification: 'Dashboards',
+            });
+          for (const pass of passes) await pass();
+          expect(send).toHaveBeenCalledWith(expect.objectContaining({ link }));
+        },
+      );
+
+      it.each([
+        [true, 1],
+        [false, 0],
+      ])(
+        'says at start that nothing is sent in shadow mode (%s)',
+        async (shadowMode, times) => {
+          const live = liveProviders();
+          const { logger } = await start(
+            undefined,
+            [userEntity],
+            {
+              ...live.data,
+              lookerCoreAdmin: { ...live.data.lookerCoreAdmin, shadowMode },
+            },
+            live.features,
+          );
+          expect(
+            logger.info.mock.calls.filter(([m]) =>
+              String(m).startsWith('Shadow mode: no e-mail is sent'),
+            ),
+          ).toHaveLength(times);
+        },
+      );
+
+      it('mails the requester through gcp-core at the next pass, with a link to the page (#17)', async () => {
+        const live = liveProviders();
+        const send = jest.fn(async () => ({ status: 'sent', provider: 'x' }));
+        const passes: Array<() => unknown> = [];
+        const scheduler = mockServices.scheduler.mock();
+        scheduler.scheduleTask.mockImplementation(async task => {
+          if (task.id === 'looker-core-admin:notifications') {
+            passes.push(() => task.fn(new AbortController().signal));
+          }
+        });
+        const gcpCore = createServiceFactory({
+          service: gcpCoreServiceRef,
+          deps: {},
+          factory: () =>
+            ({
+              settings: { clientsMode: 'google', directoryMode: 'http' },
+              clients: { cloudIdentityGroups: live.groups },
+              directory: {
+                getAccount: async (email: string) => ({
+                  email,
+                  activity: 'active',
+                  attributes: {},
+                }),
+              },
+              notifications: { id: 'x', send },
+            } as any),
+        });
+        const { server } = await start(
+          undefined,
+          [userEntity],
+          { ...live.data, app: { baseUrl: 'https://backstage.example.com/' } },
+          [gcpCore, scheduler.factory],
+        );
+        await request(server)
+          .post('/api/looker-core-admin/v1/requests')
+          .set(asUser)
+          .send({
+            requestType: 'grant',
+            groupId: 'dev:looker-alpha-viewers@example.com',
+            justification: 'Dashboards',
+          });
+        for (const pass of passes) await pass();
+        expect(send).toHaveBeenCalledWith(
+          expect.objectContaining({
+            to: ['user-001@example.com'],
+            topic: 'looker.requestApproved',
+            link: 'https://backstage.example.com/looker-core',
+          }),
+        );
+      });
+
       it('refuses a catalog e-mail outside the suite format and logs the address once, from the identity resolver', async () => {
         const { server, logger } = await start(undefined, [
           {
@@ -626,6 +752,9 @@ describe('lookerCoreAdminPlugin', () => {
         expect(
           scheduler.scheduleTask.mock.calls.map(c => c[0].id),
         ).not.toContain('looker-core-admin:looker-sync');
+        expect(
+          scheduler.scheduleTask.mock.calls.map(c => c[0].id),
+        ).not.toContain('looker-core-admin:notifications');
         expect(logger.error).toHaveBeenCalledWith(
           expect.stringContaining('migrations failed'),
         );

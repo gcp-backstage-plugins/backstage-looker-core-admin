@@ -144,6 +144,17 @@ export interface StoredFinding {
   lastSeenAt: string;
 }
 
+/** A message waiting in the outbox. @public */
+export interface StoredNotice {
+  id: number;
+  event: string;
+  requestId: string;
+  recipient: string;
+  vars: Record<string, any>;
+  createdAt: string;
+  attempts: number;
+}
+
 /** @public */
 export interface JobRun {
   id: string;
@@ -459,6 +470,16 @@ export class LookerStore {
   }
 
   /** Records what the group held before an add, whatever became of the request meanwhile. */
+  /** Why a removal was filed (#17); undefined for one filed before this was kept. */
+  async removalCause(id: string): Promise<string | undefined> {
+    const row = await this.db(T.requests).where({ id }).first('removal_cause');
+    return opt(row?.removal_cause) as string | undefined;
+  }
+
+  async setRemovalCause(id: string, cause: string): Promise<void> {
+    await this.db(T.requests).where({ id }).update({ removal_cause: cause });
+  }
+
   async recordMembershipBefore(id: string, wasMember: boolean): Promise<void> {
     await this.db(T.requests).where({ id }).update({ was_member: wasMember });
   }
@@ -616,13 +637,33 @@ export class LookerStore {
     }));
   }
 
-  async listJobRuns(limit = 20): Promise<JobRun[]> {
-    const rows = await this.db(T.jobRuns)
-      .orderBy('started_at', 'desc')
-      .limit(limit);
+  /** The latest runs of `job`, or of each job: none hides another. Newest first. */
+  async listJobRuns(limit = 20, job?: string): Promise<JobRun[]> {
+    const jobs = job
+      ? [job]
+      : (await this.db(T.jobRuns).distinct('job')).map(r => String(r.job));
+    const rows = [];
+    for (const name of jobs) {
+      rows.push(
+        ...(await this.db(T.jobRuns)
+          .where('job', name)
+          .orderBy('started_at', 'desc')
+          .limit(limit)),
+      );
+    }
+    rows.sort((a, b) => Number(b.started_at) - Number(a.started_at));
     return Promise.all(rows.map(r => this.getJobRun(r.id))) as Promise<
       JobRun[]
     >;
+  }
+
+  /** The messages that keep failing: a mail provider that is down. */
+  async failingNoticeRecipients(attempts: number): Promise<string[]> {
+    const rows = await this.db(T.outbox)
+      .whereNull('done_at')
+      .where('attempts', '>=', attempts)
+      .select('recipient');
+    return rows.map(r => r.recipient as string);
   }
 
   /** Runs still `running` while their lock is free died with their process. */
@@ -635,6 +676,113 @@ export class LookerStore {
         finished_at: new Date().toISOString(),
         summary_json: JSON.stringify({ error: 'interrupted' }),
       });
+  }
+
+  // --- Notification outbox ---
+
+  /** Queues one message; the same event, request and recipient is queued once. */
+  async enqueueNotice(notice: {
+    event: string;
+    requestId: string;
+    recipient: string;
+    vars: Record<string, unknown>;
+    at: string;
+  }): Promise<void> {
+    await this.db(T.outbox)
+      .insert({
+        event: notice.event,
+        request_id: notice.requestId,
+        recipient: normalizeEmail(notice.recipient),
+        vars_json: JSON.stringify(notice.vars),
+        created_at: notice.at,
+        next_attempt_at: notice.at,
+      })
+      .onConflict(['event', 'request_id', 'recipient'])
+      .ignore();
+  }
+
+  async dueNotices(now: string, limit = 100): Promise<StoredNotice[]> {
+    const rows = await this.db(T.outbox)
+      .whereNull('done_at')
+      .where('next_attempt_at', '<=', now)
+      .orderBy('id')
+      .limit(limit);
+    return rows.map(r => ({
+      id: Number(r.id),
+      event: r.event,
+      requestId: r.request_id,
+      recipient: r.recipient,
+      vars: json(r.vars_json),
+      createdAt: iso(r.created_at)!,
+      attempts: Number(r.attempts),
+    }));
+  }
+
+  /** Takes a message for one attempt and dates the next; false when another instance has it. */
+  async claimNotice(
+    id: number,
+    now: string,
+    nextAttemptAt: string,
+  ): Promise<boolean> {
+    const taken = await this.db(T.outbox)
+      .where({ id })
+      .whereNull('done_at')
+      .where('next_attempt_at', '<=', now)
+      .update({
+        attempts: this.db.raw('attempts + 1'),
+        next_attempt_at: nextAttemptAt,
+      });
+    return taken === 1;
+  }
+
+  /**
+   * Forgets the messages queued before `before`, sent or not: they hold an address. Those of a request still open are
+   * kept: they say who was told what.
+   */
+  async purgeNotices(before: string): Promise<void> {
+    await this.db(T.outbox)
+      .where('created_at', '<', before)
+      .whereNotIn(
+        'request_id',
+        this.db(T.requests)
+          .whereIn('status', ['pending_approval', 'queued', 'approved'])
+          .select('id'),
+      )
+      .delete();
+  }
+
+  /** The messages of one request, oldest first. */
+  async noticesOf(
+    requestId: string,
+  ): Promise<Array<{ event: string; recipient: string; outcome?: string }>> {
+    const rows = await this.db(T.outbox)
+      .where('request_id', requestId)
+      .orderBy('id');
+    return rows.map(r => ({
+      event: r.event,
+      recipient: r.recipient,
+      outcome: opt(r.outcome),
+    }));
+  }
+
+  /** The requests that wait for a decision and of which no approver was told, nor is about to be. */
+  async requestsWaitingUnheard(): Promise<string[]> {
+    const asked = () =>
+      this.db(T.outbox).where('event', 'requestReceived').select('request_id');
+    const rows = await this.db(T.requests)
+      .where('status', 'pending_approval')
+      .whereIn('id', asked())
+      .whereNotIn(
+        'id',
+        asked().where(q => q.whereNull('done_at').orWhere('outcome', 'sent')),
+      )
+      .orderBy('created_at')
+      .select('id');
+    return rows.map(r => String(r.id));
+  }
+
+  async finishNotice(id: number, outcome: string, at: string): Promise<void> {
+    await this.db(T.outbox).where({ id }).update({ outcome, done_at: at });
   }
 
   // --- Drift findings ---

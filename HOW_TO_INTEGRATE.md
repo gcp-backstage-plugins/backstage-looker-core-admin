@@ -159,17 +159,64 @@ directory cannot confirm is never removed; gcp-core's `catalog` directory never 
 The reporting summary gives, beside the seats, the members of the managed groups who have none and what they would cost
 at their tier's unit cost.
 
-Read what each run did at `GET /api/looker-core-admin/v1/admin/jobs` (`looker.admin.read`).
+Read what each run did at `GET /api/looker-core-admin/v1/admin/jobs` (`looker.admin.read`): the last 20 runs of each job.
 
 **To go back** to a version without the sync reads: it does not start on a database that holds their migration. Stop
 every backend instance, run this on the plugin's database, and start the older version. The dates of the last reads and
-of the first sightings are lost; upgrading again reads them anew.
+of the first sightings are lost; upgrading again reads them anew. A database that also holds the e-mails migration needs
+the statements of "E-mails" below first.
 
 <!-- go-back-sync-reads -->
 ```sql
 DROP TABLE looker_group_sightings;
 ALTER TABLE looker_memberships DROP COLUMN activity_read_at;
 DELETE FROM looker_knex_migrations WHERE name = '20261226000000_sync_reads';
+```
+
+### E-mails
+
+| Event (`lookerCoreAdmin.notifications.events`) | When | Who gets it |
+| --- | --- | --- |
+| `requestReceived` | a request waits for a decision | those who may decide it: `governance.defaultApprovers`, and the group manager where the tier allows manager approval; never the requester nor the account asked for |
+| `requestApproved` | approved, by a person or by the rules (a replacement too) | the requester and the account asked for |
+| `requestRejected` | rejected, cancelled by an administrator, or closed by the plugin | the requester and the account asked for |
+| `waitlistPlace` | a request leaves the waiting list | the requester and the account asked for |
+| `requestWithdrawn` | its requester withdraws it (needs the withdraw action, not on the page yet) | the requester and the account asked for |
+| `accessFailed` | Google refuses the change for good | the requester and the account asked for |
+| `accessInPlace` | the access is there, for somebody last told "no access yet" | whoever was told so |
+| `seatRemoved` | the person is replaced, their seat is removed by somebody else, or for inactivity (whoever writes the removal, a retry included) | the person removed |
+
+Every event is on by default. A removal of one's own seat, the take-back of an access never given and the offboarding of
+a departed account send nothing. The warnings of `looker-activity` are its own e-mails, not events of this table. A holder of `looker.request.approve` through your permission
+policy who is in neither list above gets no e-mail: the plugin has no address list of them.
+
+The words say what is true when the e-mail leaves: approved is not access while the group is not changed or a seat is
+awaited, and an e-mail that leaves late says nothing of an access removed since (or none at all). A request decided
+before its "waits for your decision" e-mail leaves sends none. The reason an approver or administrator types when they
+reject or cancel a request goes into the e-mail; the requester's justification and the plugin's codes do not.
+
+**Who could not be told.** When a message cannot be delivered (no address to reach, nobody to ask) or keeps failing
+(three times in a row, about a quarter of an hour: the mail provider is down), it is logged without an address and
+`GET /api/looker-core-admin/v1/admin/jobs` (`looker.admin.read`) shows a failed run `looker-notifications`, one a day
+for each reason (`unreached`, `address_failing` when a single address keeps failing, `provider_down`), with the number of messages and, in `requestsWithNoApproverTold`, the
+requests that wait and of which no approver was told. **Stop and ask** to fix the addresses or the provider, or decide
+those requests.
+
+E-mails go through gcp-core's provider: configure `gcpCore.notifications` (`smtp`, `backstage-notifications`, `log`);
+the link is `app.baseUrl` when it is HTTPS. **In shadow mode nothing is sent** (the plugin's `shadowMode`, per
+environment, or gcp-core's), and nothing is kept to be sent later. A message is queued with the change it tells, sent
+within a minute, tried again for seven days, and deleted after 30 days (kept while its request is open). An instance that stops between the mail server
+and the database can send one twice.
+
+**To go back** to a version without the e-mails: it does not start on a database that holds their migration. Stop every
+backend instance, run this on the plugin's database, and start the older version. What was still to be sent is lost.
+A version that old has no inactivity job either: run the statements of "Inactive seats" below too.
+
+<!-- go-back-notification-outbox -->
+```sql
+DROP TABLE looker_notification_outbox;
+ALTER TABLE looker_access_requests DROP COLUMN removal_cause;
+DELETE FROM looker_knex_migrations WHERE name = '20261226000001_notification_outbox';
 ```
 
 ### Inactive seats
@@ -179,7 +226,8 @@ DELETE FROM looker_knex_migrations WHERE name = '20261226000000_sync_reads';
 `inactivityPolicy`, counted from the last sign-in or query (or from the day the seat was given), it sends a first
 warning at `warn1Days`, a final one at `warn2Days` (the group manager is told too), and removes the seat at
 `reclaimDays`, never sooner than `reclaimDays - warn2Days` after the final warning. The freed seat goes to the waiting
-list.
+list. The person removed gets one e-mail, the `seatRemoved` event of "E-mails" (none if it is switched off), also when
+the removal is written by a retry.
 
 **The date told is kept.** Each warning gives the first day a removal can happen and is stored with it: nothing is
 removed before that day, whatever the settings become (a shorter delay applies to new warnings only, a longer one at
@@ -282,6 +330,7 @@ install: the one of [README › Install](README.md#install), or the one of the p
   "resolutions": {
     "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=dd90eec3991badb85523fe5c75ecb231d6316e5f",
     "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=dd90eec3991badb85523fe5c75ecb231d6316e5f",
+    "@gcp-backstage/backstage-plugin-gcp-core-react": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-react&commit=dd90eec3991badb85523fe5c75ecb231d6316e5f",
     "@gcp-backstage/backstage-plugin-looker-core-admin": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin&commit=<sha>",
     "@gcp-backstage/backstage-plugin-looker-core-admin-backend": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin-backend&commit=<sha>",
     "@gcp-backstage/backstage-plugin-looker-core-admin-common": "git+https://github.com/gcp-backstage-plugins/backstage-looker-core-admin.git#workspace=@gcp-backstage/backstage-plugin-looker-core-admin-common&commit=<sha>",
@@ -310,7 +359,8 @@ install: the one of [README › Install](README.md#install), or the one of the p
    ```
 
    The frontend needs no code when `app.packages` is `all`, else see
-   [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx).
+   [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx). Its screens use `@backstage/ui`: check that your
+   app imports `@backstage/ui/css/styles.css` once. The page is served at `/looker-core`.
 5. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit the `package.json` files
    and `yarn.lock`; a CI that runs `yarn install --immutable` then installs the same commit.
 
@@ -327,8 +377,8 @@ _To do when you upgrade_ in [CHANGELOG.md](CHANGELOG.md) for every date you pass
 **To try it without cloud access**: configure PostgreSQL (above) and leave the `lookerCoreAdmin`
 section out: the backend warns that the plugin is not configured and `GET /api/looker-core-admin/v1/health` answers
 `200`. Do not paste `templates/app-config.example.yaml` with its `<…>` placeholders still in it: an invalid section
-stops the whole backend. There is no page and no Scaffolder action yet (they arrive with later lots, `docs/LOTS.md`):
-the two packages load and serve nothing more.
+stops the whole backend. The page at `/looker-core` then says it could not be loaded (`HTTP_404`). There is no Scaffolder action
+yet (it arrives with a later lot, `docs/LOTS.md`).
 
 **Outputs**: `yarn.lock` pins the commit. **Stop and ask the operator if**: the build machines cannot reach
 `github.com`, or company policy forbids dependencies built at install time.

@@ -53,6 +53,14 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   who was there before the plugin would become reclaimable.
 - `looker.sync.read-age` (#20, proposed 2026-12-26): a seat's figures not read for more than 2 days
   (`sync.maxReadAgeDays`) are said old, with the date of the last good read, and are not counted as current.
+- `looker.notifications` (#17, proposed 2026-12-27): e-mails on eight events, all on by default, none in shadow mode.
+  A request waiting for a decision goes to the default approvers and, where the tier allows it, the group manager, not
+  to holders of the permission alone (no address list) nor to the requester; the others go to the requester and the
+  account asked for. A rule's approval and a replacement count as approved; a seat removed by a replacement or by somebody else
+  is told to the person (decided on the cause of the removal, kept with it, whoever writes it; a removal for
+  inactivity too, its only e-mail then), one's own removal, a take-back, the offboarding of a departed account and a failed removal to nobody;
+  whoever was told "no access yet" is told when it is there; no justification and no system code in an e-mail; a
+  message and its address are deleted after 30 days, once its request is closed.
 - `looker.inactivity` (#21, proposed 2026-12-27): off by default; a warning counts only once delivered and its date is
   a promise; no removal without a fresh read of Looker; a final warning expires 14 days after its date; a run removes
   at most 10 % of the seats of an environment and of all (at least one), the longest idle first, tells the others their

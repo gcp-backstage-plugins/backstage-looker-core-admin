@@ -10,6 +10,7 @@ import { LookerStore } from '../database/LookerStore';
 import { LOOKER_TABLES, migrateLatest } from '../database/migrations';
 import { AccessService, type DirectoryActivity } from './AccessService';
 import { removalDate, runLookerActivity } from './lookerActivity';
+import { createNoticeWriter, sendNotices } from './notices';
 import { createMembershipWriter } from './membershipWriter';
 
 jest.setTimeout(60_000);
@@ -136,6 +137,7 @@ describe.each(databases.eachSupportedId())(
 
     async function setup(o: Opts = {}) {
       for (const t of [
+        LOOKER_TABLES.outbox,
         LOOKER_TABLES.memberships,
         LOOKER_TABLES.requests,
         LOOKER_TABLES.groups,
@@ -207,6 +209,7 @@ describe.each(databases.eachSupportedId())(
         logger,
         now,
         activityOf,
+        notify: createNoticeWriter(cfg, now),
         writer: createMembershipWriter({
           groupsClient: groups,
           audit,
@@ -269,7 +272,17 @@ describe.each(databases.eachSupportedId())(
       const tick = (ms: number) => {
         clock += ms;
       };
+      /** The pass of the requests' own e-mails. */
+      const outbox = () =>
+        sendNotices({
+          store,
+          config: cfg,
+          logger,
+          now,
+          provider: { id: 'test', send },
+        });
       return {
+        outbox,
         store,
         service,
         seat,
@@ -316,8 +329,13 @@ describe.each(databases.eachSupportedId())(
       h.send.mockClear();
       expect((await h.run()).summary).toMatchObject({ removed: 1 });
       expect(await h.members()).toEqual([who(2)]);
-      expect(h.mails()).toEqual([
-        `${who(1)} Your Looker access was removed`,
+      await h.outbox();
+      await h.outbox();
+      // One e-mail to the person removed; the waiting one is told of the seat by their own.
+      expect(h.mails().filter(m => m.startsWith(who(1)))).toEqual([
+        `${who(1)} Looker access removed`,
+      ]);
+      expect(h.mails().filter(m => m.startsWith(MANAGER))).toEqual([
         `${MANAGER} A Looker seat of your team was removed`,
       ]);
     });
@@ -924,6 +942,27 @@ describe.each(databases.eachSupportedId())(
         removed: 0,
         changedMeanwhile: 1,
       });
+    });
+
+    it('sends one e-mail of a removal that a retry writes', async () => {
+      const h = await setup();
+      await h.seat(1, 90, warned());
+      const remove = jest
+        .spyOn(h.groups, 'removeMember')
+        .mockRejectedValueOnce(new Error('down'));
+      expect((await h.run()).summary).toMatchObject({ removalPending: 1 });
+      await h.outbox();
+      expect(h.mails()).toEqual([]);
+      remove.mockRestore();
+      await h.service.retryApproved('system:retry');
+      await h.run();
+      await h.outbox();
+      expect(h.mails().filter(m => m.startsWith(who(1)))).toEqual([
+        `${who(1)} Looker access removed`,
+      ]);
+      expect(h.send.mock.calls[0][0].text).toContain(
+        'removed because it was not used',
+      );
     });
   },
 );

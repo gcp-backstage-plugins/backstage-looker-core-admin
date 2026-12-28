@@ -24,16 +24,23 @@
 </p>
 
 > [!IMPORTANT]
-> Pre-alpha: the backend REST API works, and a scheduled job reads the groups, Looker and the directory. Inactive seats can be
-> warned and reclaimed (off by default). **Not built yet**: no other notification is sent ([#17](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/17)), and
-> there is no page or Scaffolder action. See [Progress](#progress).
+> Pre-alpha: the backend REST API works, a scheduled job reads the groups, Looker and the directory, access requests
+> are told by e-mail through gcp-core ([playbook](HOW_TO_INTEGRATE.md#e-mails)), inactive seats can be warned and
+> reclaimed (off by default), and there is a page at `/looker-core`, its screens still being added. **Not built yet**:
+> no Scaffolder action. See [Progress](#progress).
 
 **TL;DR**: Looker (Google Cloud core) seats are expensive and handed out through tickets; nobody knows who holds
 which tier, idle seats stay paid for, and direct grants bypass governance. This plugin turns access into a
 Backstage self-service: request, approve, swap a seat, see your team's seats and their cost, and, once its jobs are
 built, reclaim idle seats and flag drift, all through managed Google Groups and a **read-only** Looker API user. Writes
-start in **shadow mode**. Status: **pre-alpha, backend only** (see [Progress](#progress)). Part of the
+start in **shadow mode**. Status: **pre-alpha** (see [Progress](#progress)). Part of the
 [GCP plugin suite for Backstage](https://github.com/gcp-backstage-plugins).
+
+## Screens
+
+The plugin page is `/looker-core`. Screenshots with sample data.
+
+<img src="docs/images/overview.png" width="100%" alt="The Looker access page: a banner saying that shadow mode is on, then one card per environment with a link to open Looker">
 
 ## Install
 
@@ -66,8 +73,8 @@ All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it changes, concretely
 
-This table is the goal. Not built yet: the Scaffolder templates' actions, the dashboard, anything that reads your Looker
-instances (drift, reclamation) and the notices.
+This table is the goal. Not built yet: the Scaffolder templates' actions, the dashboard and inactivity reclamation, its
+reminders included. A scheduled job reads the groups, Looker and the directory, and access requests are told by e-mail.
 
 | Without it | With it |
 |---|---|
@@ -85,7 +92,7 @@ instances (drift, reclamation) and the notices.
   <img src="docs/diagrams/functional.svg" width="100%" alt="How a seat request reaches Looker: the REST API, the account and group checks, then the approval policy; an approver when one is needed; seat caps with a waitlist when full; a write boundary that writes nothing in shadow mode and otherwise adds the member to the managed Google Group, which gives access to Looker">
 </picture>
 
-The path of a request for a seat (grant). Pre-alpha: it goes through the REST API, there is no page yet.
+The path of a request for a seat (grant). Pre-alpha: it goes through the REST API.
 
 1. **REST API**: `POST /api/looker-core-admin/v1/requests` checks the Backstage sign-in, the permission and the payload.
 2. **Account and group checks**: allowed e-mail domain and active managed group; then, for yourself, or when the
@@ -111,7 +118,7 @@ The path of a request for a seat (grant). Pre-alpha: it goes through the REST AP
 |---|---|
 | `looker-core-admin-backend` | `src/service/`: REST API, access service, membership writer. `src/database/`: migrations, store and audit log on PostgreSQL. `src/looker/`: read-only Looker API client and simulator, **not connected yet** |
 | `looker-core-admin-common` | Configuration reader, API contracts, permissions and pure engines, imported by the backend and the frontend |
-| `looker-core-admin` | Frontend plugin: registered, **no page yet** |
+| `looker-core-admin` | Frontend plugin: the page at `/looker-core`, for both frontend systems |
 | `scaffolder-backend-module-looker-core-admin` | Scaffolder module: registered, **no action yet** |
 | `templates/` | Adopter kit, copied and adapted in the adopter's repositories: configuration, wiring, Terraform IAM, CI jobs, Scaffolder templates |
 | `.github/workflows/` | `ci.yml` checks the docs, types, lint, tests and build; `harness.yml` calls the Belayline workflows |
