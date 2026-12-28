@@ -521,9 +521,19 @@ export class AccessService {
           throw new AccessError('DUPLICATE_REQUEST');
         }
         await tx.setRemovalCause(waiting.id, cause);
-        await this.auditRequest(tx, 'take_over', actor, waiting, undefined, {
-          cause,
-        });
+        // What the one who takes it over wrote is kept with the fact.
+        await this.auditRequest(
+          tx,
+          'take_over',
+          actor,
+          {
+            ...waiting,
+            justification: body.justification,
+            ticketRef: body.ticketRef,
+          },
+          undefined,
+          { cause },
+        );
         return waiting;
       }
       const r = await this.insertRevoke(tx, {
@@ -733,9 +743,11 @@ export class AccessService {
     deadline?: number,
   ): Promise<StoredRequest> {
     const { store } = this.o;
-    const forInactivity = async () =>
-      (await store.removalCause(request.id)) === 'inactivity';
-    if (!(await forInactivity())) return this.completeRevoke(request, actor);
+    const forInactivity = async (id: string) =>
+      (await store.removalCause(id)) === 'inactivity';
+    if (!(await forInactivity(request.id))) {
+      return this.completeRevoke(request, actor);
+    }
     const seen = await this.o.stillUnused(request, deadline);
     if (seen === 'unused') return this.completeRevoke(request, actor);
     if (seen === 'unknown') return request;
@@ -743,7 +755,7 @@ export class AccessService {
       return request;
     }
     // Taken over while Looker was read: the next retry writes it.
-    if (!(await forInactivity())) return request;
+    if (!(await forInactivity(request.id))) return request;
     // The removal not taken may have landed (`looker.cancel.scope`): the plugin says what Google says.
     const member = await this.o.writer.isMember({
       groupId: request.groupId,
@@ -753,6 +765,15 @@ export class AccessService {
     if (!member) {
       // Nobody to name the account to: it is out of the group, so the removal is done.
       if (seen === 'unnamed') return this.completeRevoke(request, actor);
+      // As a grant does: recorded before the add is sent, so that it can be taken back.
+      const marked = await this.locked(request.groupId, async ({ tx }) => {
+        const r = await tx.getRequest(request.id);
+        if (r?.status !== 'approved') return false;
+        await tx.recordMembershipBefore(r.id, false);
+        await this.markAddAttempt(tx, r);
+        return true;
+      });
+      if (!marked) return request;
       const added = await this.write(
         'add',
         request,
@@ -760,6 +781,10 @@ export class AccessService {
         actor,
       );
       if (added === 'refused') return this.completeRevoke(request, actor);
+      // Somebody may have taken the removal over while the account was being added back.
+      if (added !== 'skipped' && !(await forInactivity(request.id))) {
+        return this.takeAddBack(request, actor);
+      }
       if (added !== 'executed') return request;
     }
     const { done, closed } = await this.locked(
@@ -794,7 +819,33 @@ export class AccessService {
       },
     );
     if (closed && seen === 'unnamed') await this.sayNotConfirmed(request);
+    // Taken over between the add and the closing.
+    if (!closed && !member) return this.takeAddBack(request, actor);
     return done;
+  }
+
+  /**
+   * The account was added back while somebody removed it: the removal is written again. Still waiting, it is that
+   * removal; already recorded as done, it is an `add` to undo, retried until written.
+   */
+  private async takeAddBack(
+    request: StoredRequest,
+    actor: string,
+  ): Promise<StoredRequest> {
+    const now = await this.reload(request.id);
+    if (now.status === 'approved') return this.completeRevoke(now, actor);
+    const removed = await this.write(
+      'remove',
+      request,
+      request.targetEmail,
+      actor,
+    );
+    if (removed === 'executed') return now;
+    const undo = await this.locked(request.groupId, async ({ tx }) => ({
+      request: await this.takeBack(tx, now, actor),
+    }));
+    await this.completeUndo(now, undo.request, actor);
+    return now;
   }
 
   /** One more retry that found the account unnamed; true at the last one. */
@@ -804,6 +855,7 @@ export class AccessService {
       action,
       removal.targetEmail,
       removal.createdAt,
+      removal.groupId,
     );
     await this.o.store.appendAudit({
       actor: 'system:retry',

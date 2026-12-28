@@ -239,11 +239,15 @@ again, and an account Google refuses to take back is recorded as removed. An acc
 after eight retries (about a day): closed (`ACCOUNT_NOT_NAMED`) and shown as a failed `looker-activity` run,
 `removal_not_confirmed`, at `GET /v1/admin/jobs`: check it and remove the seat if needed. **Another reason takes a
 waiting inactivity removal over**: a departure, the person's or an administrator's own removal (audited
-`looker.request.take_over`), or a replacement; it is then written whatever the activity, with that reason's e-mail.
+`looker.request.take_over`, with the justification and ticket given); it is then written whatever the activity, with that
+reason's e-mail. A removal asked while the account is being added back takes the add back. A replacement filed before
+the removal takes it over too; one asked while the removal waits is refused (`409 DUPLICATE_REQUEST`): ask again once it
+is done.
 
 **The date told is kept.** Each warning gives the first day a removal can happen and is stored with it: nothing is
 removed before that day, whatever the settings become (a shorter delay applies to new warnings only, a longer one at
-once). Using Looker again cancels the warnings, and a new idle period needs new ones. A final warning still not acted
+once). Making somebody an exception withdraws the warnings but keeps the date told: taken off again, the new warnings
+give no sooner one. Using Looker again cancels the warnings, and a new idle period needs new ones. A final warning still not acted
 on 14 days after its date expires and is sent again. `GET /v1/me` gives each seat its `warnedAt` and
 `removalNotBefore`; warnings are in the audit log.
 

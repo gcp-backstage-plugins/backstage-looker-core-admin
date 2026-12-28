@@ -232,7 +232,8 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       s;
     return {
       ...seat,
-      ...(warning
+      // A date remembered from a warning that was taken back is not one the person holds.
+      ...(warning && (warn1SentAt || warn2SentAt)
         ? {
             warnedAt: warn2SentAt ?? warn1SentAt,
             removalNotBefore: warning.removalNotBefore,

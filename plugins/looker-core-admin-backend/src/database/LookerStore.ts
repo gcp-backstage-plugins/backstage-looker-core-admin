@@ -386,14 +386,15 @@ export class LookerStore {
    * Appends an audit row through this store's connection: inside `transaction()`, the row commits or rolls back with
    * the state change it records (spec §7.1, no state change without its audit row).
    */
-  /** How many audit rows of `action` name `target` since `since`. */
+  /** How many audit rows of `action` name `target` in the group since `since`. */
   async countAudit(
     action: string,
     target: string,
     since: string,
+    groupId: string,
   ): Promise<number> {
     const row = await this.db(T.audit)
-      .where({ action, target })
+      .where({ action, target, group_id: groupId })
       .where('occurred_at', '>=', since)
       .count({ n: '*' })
       .first();
