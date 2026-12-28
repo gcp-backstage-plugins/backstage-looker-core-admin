@@ -466,4 +466,177 @@ describe('My access', () => {
     );
     expect(screen.getByRole('listitem')).toHaveTextContent(words);
   });
+
+  const send = async (status: string, extra: object = {}) => {
+    await renderPage(
+      fakeApi({
+        previewRequest: async () => ({ outcome: 'provision' }),
+        createRequest: async () =>
+          accessRequest({ status: status as any, ...extra }),
+      }),
+    );
+    await choose(/Environment/, 'Development');
+    await choose(/Team and tier/, 'domain-alpha · Viewer');
+    await userEvent.type(
+      screen.getByRole('textbox', { name: /Why you need/ }),
+      'Dashboards',
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Send the request' }),
+    );
+  };
+
+  it.each([
+    ['provisioned', {}, 'Sent: access given. See "My seats".'],
+    [
+      'failed',
+      { reason: 'TARGET_REFUSED' },
+      'Sent, but the access could not be given: the request failed. Google Groups refused this account. See "Recently closed requests".',
+    ],
+    [
+      'rejected',
+      { reason: 'TARGET_INACTIVE' },
+      'Sent, but the request was refused. The directory reports this account as inactive. See "Recently closed requests".',
+    ],
+    ['approved', {}, 'Sent. See "My open requests" for where it stands.'],
+    [
+      'pending_approval',
+      {},
+      'Sent. See "My open requests" for where it stands.',
+    ],
+    ['something_new', {}, 'Sent.'],
+  ])(
+    'says where a request that is %s at once is to be found',
+    async (status, extra, text) => {
+      await send(status, extra);
+      const said = await screen.findByText(/^Sent/);
+      expect(said.textContent).toBe(text);
+    },
+  );
+
+  it('says nothing is applied for an environment in shadow mode, and only it', async () => {
+    const [dev] = context().environments;
+    await renderPage(
+      fakeApi({
+        getContext: async () =>
+          context({}, { environments: [{ ...dev, shadowMode: true }] }),
+        getMe: async () => me({ seats: [seat] }),
+        previewRequest: async () => ({ outcome: 'provision' }),
+        createRequest: async () => accessRequest({ status: 'approved' }),
+      }),
+    );
+    await choose(/Environment/, 'Development');
+    await choose(/Team and tier/, 'domain-alpha · Viewer');
+    expect(
+      await screen.findByText(/you would get access right away/i),
+    ).toHaveTextContent('nothing is applied');
+    await userEvent.click(
+      screen.getByRole('button', { name: `Give up this seat: ${LABEL}` }),
+    );
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('Shadow mode: nothing is applied');
+    await userEvent.type(within(dialog).getByRole('textbox'), 'Moved team');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Give up the seat' }),
+    );
+    expect(
+      await screen.findByText(
+        'Recorded. Shadow mode: nothing is applied, the seat stays.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says where a removal waits, and lets no other account's removal hide a seat", async () => {
+    await renderPage(
+      fakeApi({
+        getMe: async () =>
+          me({
+            seats: [seat],
+            requests: [
+              accessRequest({
+                requestType: 'revoke',
+                status: 'approved',
+                targetEmail: 'user-002@example.com',
+              }),
+            ],
+          }),
+        createRequest: async () => accessRequest(),
+      }),
+    );
+    expect(
+      screen.queryByText('Its removal is waiting to be applied.'),
+    ).not.toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole('button', { name: `Give up this seat: ${LABEL}` }),
+    );
+    const dialog = screen.getByRole('dialog');
+    await userEvent.type(within(dialog).getByRole('textbox'), 'Moved team');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Give up the seat' }),
+    );
+    expect(
+      await screen.findByText(
+        'Recorded. See "My open requests" until it is applied.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('says that the removal of a seat is waiting', async () => {
+    await renderPage(
+      fakeApi({
+        getMe: async () =>
+          me({
+            seats: [seat],
+            requests: [
+              accessRequest({ requestType: 'revoke', status: 'approved' }),
+            ],
+          }),
+      }),
+    );
+    expect(
+      screen.getByText('Its removal is waiting to be applied.'),
+    ).toBeInTheDocument();
+  });
+
+  it('cannot be left while the action is on its way', async () => {
+    await renderPage(
+      fakeApi({
+        getMe: async () => me({ requests: [accessRequest()] }),
+        withdrawRequest: () => new Promise(() => {}),
+      }),
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: `Withdraw the request for ${LABEL}` }),
+    );
+    const dialog = screen.getByRole('dialog');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Withdraw' }),
+    );
+    expect(
+      within(dialog).getByRole('button', { name: 'Cancel' }),
+    ).toBeDisabled();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('takes the later of the sign-in and the query, whichever it is', async () => {
+    await renderPage(
+      fakeApi({
+        getMe: async () =>
+          me({
+            seats: [
+              {
+                ...seat,
+                activity: 'read',
+                lastLoginAt: '2026-12-21T08:00:00.000Z',
+                lastQueryAt: '2026-12-01T08:00:00.000Z',
+              } as any,
+            ],
+          }),
+      }),
+    );
+    expect(screen.getByRole('listitem')).toHaveTextContent(
+      'Last activity:2026-12-21',
+    );
+  });
 });

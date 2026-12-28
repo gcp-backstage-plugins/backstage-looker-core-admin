@@ -315,6 +315,26 @@ describe('lookerCoreAdminPlugin', () => {
         expect(list).not.toHaveBeenCalled();
       });
 
+      it.each([
+        [true, true],
+        [false, false],
+      ])(
+        'tells the screens what gcpCore.shadowMode %s does to the writes',
+        async (core, expected) => {
+          const live = liveProviders(core);
+          const { server } = await start(
+            undefined,
+            [userEntity],
+            live.data,
+            live.features,
+          );
+          const res = await request(server)
+            .get('/api/looker-core-admin/v1/context')
+            .set(asUser);
+          expect(res.body.shadowMode).toBe(expected);
+        },
+      );
+
       it('purges telemetry older than 10 days, and records nothing for simulated providers (#14)', async () => {
         const event = (daysAgo: number, operation: string) => ({
           occurred_at: new Date(Date.now() - daysAgo * 86_400_000),

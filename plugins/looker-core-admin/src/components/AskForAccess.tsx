@@ -2,6 +2,7 @@
 import { useApi } from '@backstage/core-plugin-api';
 import { Alert, Button, Flex, TextAreaField, TextField } from '@backstage/ui';
 import type {
+  AccessRequestDto,
   LookerContext,
   ManagedGroup,
   PreviewResponse,
@@ -13,6 +14,41 @@ import { errorText, type ErrorText, fieldErrors, plural } from './format';
 import { words } from './text';
 
 const NOTHING = 'Shadow mode: nothing is applied.';
+
+const OPEN = 'See "My open requests" for where it stands.';
+const CLOSED = 'See "Recently closed requests".';
+
+/** What became of a request just sent, and where the page shows it; it may have ended at once. */
+export function sentText(
+  request: AccessRequestDto,
+  shadow: boolean,
+): { text: string; tone: 'success' | 'warning' } {
+  const why = request.reason ? words(request.reason) : undefined;
+  const place = request.queuePosition
+    ? `, number ${request.queuePosition}`
+    : '';
+  const [first, ...rest]: Array<string | undefined> = {
+    queued: [`Sent: you are in the waiting list${place}.`, OPEN],
+    pending_approval: ['Sent.', OPEN],
+    approved: ['Sent.', OPEN],
+    provisioned: ['Sent: access given.', 'See "My seats".'],
+    failed: [
+      'Sent, but the access could not be given: the request failed.',
+      why,
+      CLOSED,
+    ],
+    rejected: ['Sent, but the request was refused.', why, CLOSED],
+  }[request.status as string] ?? ['Sent.'];
+  return {
+    text: [first, shadow ? NOTHING : undefined, ...rest]
+      .filter(Boolean)
+      .join(' '),
+    tone:
+      request.status === 'failed' || request.status === 'rejected'
+        ? 'warning'
+        : 'success',
+  };
+}
 
 /** The answer of the rules in words; in shadow mode it says first that nothing will change in Looker. */
 export function outcomeText(preview: PreviewResponse, shadow: boolean): string {
@@ -50,7 +86,7 @@ export function AskForAccess(props: {
     error?: ErrorText;
   }>();
   const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState<string>();
+  const [sent, setSent] = useState<ReturnType<typeof sentText>>();
   const [failed, setFailed] = useState<ErrorText>();
   const least = context.minJustificationLength;
 
@@ -86,19 +122,7 @@ export function AskForAccess(props: {
         justification: justification.trim(),
         ...(ticket.trim() ? { ticketRef: ticket.trim() } : {}),
       });
-      const queued = request.status === 'queued';
-      const place = request.queuePosition
-        ? `, number ${request.queuePosition}`
-        : '';
-      setSent(
-        [
-          queued ? `Sent: you are in the waiting list${place}.` : 'Sent.',
-          shadowed ? NOTHING : undefined,
-          'See "My open requests" for where it stands.',
-        ]
-          .filter(Boolean)
-          .join(' '),
-      );
+      setSent(sentText(request, shadowed));
       setGroupId('');
       setJustification('');
       setTicket('');
@@ -179,7 +203,7 @@ export function AskForAccess(props: {
           </Button>
         </Flex>
         <div role="status">
-          {sent && <Alert status="success" icon title={sent} />}
+          {sent && <Alert status={sent.tone} icon title={sent.text} />}
         </div>
         {failed && (
           <Alert

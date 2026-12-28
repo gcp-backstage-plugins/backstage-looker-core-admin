@@ -194,6 +194,10 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       identityError?: Error;
       secondEnv?: boolean;
       inactive?: string[];
+      /** The viewer tier is not the group manager's to approve. */
+      notTheManagers?: boolean;
+      /** The first environment is in shadow mode by its own setting. */
+      shadowedEnv?: boolean;
     } = {},
   ) {
     for (const t of [
@@ -208,6 +212,8 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       await knex(t).del();
     }
     const cfg = config(opts.secondEnv);
+    if (opts.notTheManagers) cfg.tiers.viewer.managerCanApprove = false;
+    if (opts.shadowedEnv) cfg.environments[0].shadowMode = true;
     const store = new LookerStore(knex);
     await store.syncManagedGroups(cfg.governance.managedGroups);
     const groups = createSimulatedCloudIdentityGroupsClient({
@@ -952,6 +958,29 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     };
     expect(await context(false)).toEqual([false, false]);
     expect(await context(true)).toEqual([true, true]);
+  });
+
+  it('says which environment is in shadow mode by its own setting', async () => {
+    const { app } = await setup({ shadowedEnv: true });
+    const { body } = await request(app)
+      .get('/api/looker-core-admin/v1/context')
+      .set(as('user-001'));
+    expect([body.shadowMode, body.environments[0].shadowMode]).toEqual([
+      false,
+      true,
+    ]);
+  });
+
+  it('says for each tier whether a group manager decides', async () => {
+    const managers = async (notTheManagers: boolean) => {
+      const { app } = await setup({ notTheManagers });
+      const { body } = await request(app)
+        .get('/api/looker-core-admin/v1/context')
+        .set(as('user-001'));
+      return body.tiers.find((t: any) => t.id === 'viewer').managerApproves;
+    };
+    expect(await managers(false)).toBe(true);
+    expect(await managers(true)).toBe(false);
   });
 
   it('knows who decides: a default approver or the manager of an active group', async () => {
