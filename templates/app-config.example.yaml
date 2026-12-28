@@ -91,7 +91,7 @@ lookerCoreAdmin:
   #   exceptions: []                     # e-mails never warned nor removed
   #   reclaimNeverSignedIn: false        # true: also who was never seen signing in nor querying
 
-  # jobRunRetentionDays: 90              # job runs older than this are deleted: their summaries may name people
+  # jobRunRetentionDays: 90              # job runs older than this are deleted (the last of each job stays, without names)
 
   # What the scheduled sync may do beyond reading:
   # sync:

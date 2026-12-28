@@ -217,7 +217,8 @@ export interface Config {
     };
 
     /**
-     * Days the runs of the jobs are kept: their summaries may name people. Default 90.
+     * Days the runs of the jobs are kept: their summaries may name people. The last run of each job stays, without
+     * the names. Default 90.
      * @visibility backend
      */
     jobRunRetentionDays?: number;

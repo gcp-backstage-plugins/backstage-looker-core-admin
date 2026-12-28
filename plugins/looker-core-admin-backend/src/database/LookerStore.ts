@@ -294,6 +294,15 @@ function toMembership(r: any): StoredMembership {
   );
 }
 
+/** What a job summary holds, besides counts, that names nobody: codes, environment names and their counts. */
+const NAMELESS = [
+  'error',
+  'reason',
+  'environments',
+  'notReached',
+  'offboarding',
+];
+
 /** Pieces of a list small enough for one query. */
 const toNotice = (r: any): StoredNotice => ({
   id: Number(r.id),
@@ -692,9 +701,37 @@ export class LookerStore {
     return rows.map(r => r.recipient as string);
   }
 
-  /** Deletes the runs started before `before`: their summaries may name people. */
+  /**
+   * Deletes the runs started before `before`: their summaries may name people. The last run of each job is kept,
+   * however old, without what names somebody.
+   */
   async purgeJobRuns(before: Date): Promise<void> {
-    await this.db(T.jobRuns).where('started_at', '<', before).delete();
+    const latest = (
+      await this.db(T.jobRuns)
+        .distinctOn('job')
+        .select('id')
+        .orderBy([{ column: 'job' }, { column: 'started_at', order: 'desc' }])
+    ).map(r => r.id);
+    await this.db(T.jobRuns)
+      .where('started_at', '<', before)
+      .whereNotIn('id', latest)
+      .delete();
+    // The kept ones older than the retention keep their counts and codes only.
+    const old = await this.db(T.jobRuns).where('started_at', '<', before);
+    for (const run of old) {
+      const kept = Object.entries(json(run.summary_json) ?? {}).filter(
+        ([key, value]) =>
+          typeof value === 'number' ||
+          typeof value === 'boolean' ||
+          NAMELESS.includes(key),
+      );
+      await this.db(T.jobRuns)
+        .where({ id: run.id })
+        .update({
+          actor: null,
+          summary_json: JSON.stringify(Object.fromEntries(kept)),
+        });
+    }
   }
 
   /** Runs still `running` while their lock is free died with their process. */
@@ -783,12 +820,28 @@ export class LookerStore {
     return rows.map(toNotice);
   }
 
-  async dueNotices(now: string, limit = 100): Promise<StoredNotice[]> {
-    const rows = await this.db(T.outbox)
-      .whereNull('done_at')
-      .where('next_attempt_at', '<=', now)
-      .orderBy('id')
+  /** What is due, oldest first, but for the `last` events: those go after everything else. */
+  async dueNotices(
+    now: string,
+    last: readonly string[] = [],
+    limit = 100,
+  ): Promise<StoredNotice[]> {
+    const due = () =>
+      this.db(T.outbox)
+        .whereNull('done_at')
+        .where('next_attempt_at', '<=', now)
+        .orderBy('id');
+    const first = await due()
+      .whereNotIn('event', [...last])
       .limit(limit);
+    const rows =
+      first.length < limit
+        ? first.concat(
+            await due()
+              .whereIn('event', [...last])
+              .limit(limit - first.length),
+          )
+        : first;
     return rows.map(toNotice);
   }
 

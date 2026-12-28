@@ -35,6 +35,19 @@ const NOBODY = '';
  */
 export const WARNING_WITHDRAWN = 'warningWithdrawn';
 export const WARNING_WITHDRAWN_TEAM = 'warningWithdrawnTeam';
+/** The final warnings of a run, in one e-mail to each group manager. */
+export const WARNING_FINAL_TEAM = 'warningFinalTeam';
+
+/** What leaves by the hundred: after the e-mails about requests. */
+const MASS_EVENTS = [
+  WARNING_WITHDRAWN,
+  WARNING_WITHDRAWN_TEAM,
+  WARNING_FINAL_TEAM,
+];
+/** One e-mail for all that waits for the same manager. */
+const SUMMARIES = [WARNING_WITHDRAWN_TEAM, WARNING_FINAL_TEAM];
+/** How many people a summary names. */
+const NAMED = 200;
 
 /** The job of the runs that say who could not be told, read at `GET /v1/admin/jobs`. */
 export const NOTICE_JOB = 'looker-notifications';
@@ -333,7 +346,10 @@ export async function sendNotices(o: SendNoticesOptions): Promise<void> {
     abandoned: [] as string[],
     failing: false,
   };
-  for (const notice of await o.store.dueNotices(clock().toISOString())) {
+  for (const notice of await o.store.dueNotices(
+    clock().toISOString(),
+    MASS_EVENTS,
+  )) {
     const now = clock();
     const delay = Math.min(
       FIRST_RETRY_MS * 2 ** notice.attempts,
@@ -347,7 +363,7 @@ export async function sendNotices(o: SendNoticesOptions): Promise<void> {
     if (!taken) continue;
     // One summary for a manager: every row waiting for them goes with this one.
     const together = [notice];
-    if (notice.event === WARNING_WITHDRAWN_TEAM) {
+    if (SUMMARIES.includes(notice.event)) {
       for (const other of await o.store.noticesWaiting(
         notice.event,
         notice.recipient,
@@ -428,12 +444,11 @@ async function deliver(
   const notice = together[0];
   const event = notice.event as NotificationEvent;
   const vars = notice.vars as NoticeVars;
-  const withdrawal =
-    notice.event === WARNING_WITHDRAWN ||
-    notice.event === WARNING_WITHDRAWN_TEAM;
+  // The warnings of inactivity, and their withdrawal: not events an adopter switches off.
+  const inactivity = MASS_EVENTS.includes(notice.event);
   // Switched off since it was queued, or nothing is really done (shadow mode).
   if (
-    (!withdrawal && !o.config.notifications[event]) ||
+    (!inactivity && !o.config.notifications[event]) ||
     shadowed(o.config, vars.env)
   ) {
     return 'skipped';
@@ -448,8 +463,11 @@ async function deliver(
     now.getTime() - Date.parse(notice.createdAt) > NOTICE_DAYS * DAY_MS;
   let failure = 'not delivered';
   try {
-    if (withdrawal) {
-      const words = await renderWithdrawal(o.store, together);
+    if (inactivity) {
+      const words =
+        notice.event === WARNING_FINAL_TEAM
+          ? await renderFinalWarnings(o.store, together)
+          : await renderWithdrawal(o.store, together);
       if (!words) return 'skipped';
       const result = await o.provider.send({
         to: [notice.recipient],
@@ -554,4 +572,42 @@ interface WithdrawalVars {
   account: string;
   seatId: string;
   date?: string;
+}
+
+/**
+ * The final warnings a manager is told of, those that still stand when the message leaves, with the date they have then.
+ */
+async function renderFinalWarnings(
+  store: LookerStore,
+  rows: StoredNotice[],
+): Promise<NoticeText | undefined> {
+  const still: Array<WithdrawalVars & { date: string }> = [];
+  for (const row of rows) {
+    const v = row.vars as WithdrawalVars;
+    const seat = await store.getSeat(v.group, v.account);
+    if (seat?.id === v.seatId && seat.warn2SentAt && seat.warning) {
+      still.push({ ...v, date: seat.warning.removalNotBefore });
+    }
+  }
+  if (!still.length) return undefined;
+  still.sort((a, b) => a.date.localeCompare(b.date));
+  const [soonest] = still;
+  if (still.length === 1) {
+    return {
+      subject: `A Looker seat of your team may be removed on or after ${soonest.date}`,
+      text: `${soonest.account} has no recent use of Looker recorded (${soonest.about}). The seat is removed on or after ${soonest.date} unless they use it.\n`,
+    };
+  }
+  const lines = still
+    .slice(0, NAMED)
+    .map(v => `- ${v.account} (${v.about}): on or after ${v.date}`);
+  const others = still.length - lines.length;
+  return {
+    subject: `${still.length} Looker seats of your team may be removed, the first on or after ${soonest.date}`,
+    text: `No recent use of Looker is recorded for these seats. Each is removed on or after its date unless its holder uses it.\n${lines.join(
+      '\n',
+    )}\n${
+      others ? `and ${others} more (the CSV export names them all).\n` : ''
+    }`,
+  };
 }
