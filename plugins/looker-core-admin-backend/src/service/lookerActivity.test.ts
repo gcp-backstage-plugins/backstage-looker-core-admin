@@ -1248,6 +1248,13 @@ describe.each(databases.eachSupportedId())(
         });
       });
 
+      it('refuses the job a second removal of its own', async () => {
+        const { ask } = await waiting();
+        await expect(ask('system:looker-activity')).rejects.toMatchObject({
+          code: 'DUPLICATE_REQUEST',
+        });
+      });
+
       it('keeps what took it over while the activity was being read', async () => {
         const { h, retry, ask } = await waiting();
         jest
@@ -1260,6 +1267,21 @@ describe.each(databases.eachSupportedId())(
         };
         expect(await retry()).toBe('approved');
         expect(await retry()).toBe('revoked');
+      });
+
+      it('adds nobody back once somebody asked for the removal', async () => {
+        const { h, retry, ask } = await waiting(true);
+        h.looker[who(1)] = { login: ago(0) };
+        h.hooks.listUsers = async () => {
+          h.hooks.listUsers = undefined;
+          jest
+            .spyOn(h.groups, 'removeMember')
+            .mockRejectedValueOnce(new Error('down'));
+          await ask('approver@example.com');
+        };
+        expect(await retry()).toBe('approved');
+        expect(await added()).toHaveLength(0);
+        expect(await h.members()).toEqual([]);
       });
 
       const runs = async (h: H) =>
@@ -1278,9 +1300,14 @@ describe.each(databases.eachSupportedId())(
         expect(await retry()).toBe('rejected');
         expect(await runs(h)).toHaveLength(1);
         expect(JSON.stringify(await runs(h))).not.toContain('@');
+        // Held back, not warned again, even when no run came before its date was long gone.
+        await h.later(30);
         expect((await h.run()).summary).toMatchObject({
           removed: 0,
           removalPending: 0,
+          warned1: 0,
+          warned2: 0,
+          warningsCancelled: 0,
         });
       });
 
@@ -1333,6 +1360,8 @@ describe.each(databases.eachSupportedId())(
           );
         expect([await ask(1), await ask(2)]).toEqual(['unused', 'unused']);
         expect(reads).toBe(1);
+        // Out of time, even with a reading at hand.
+        expect(await ask(1, Date.now() - 1)).toBe('unknown');
         clock += 61_000;
         await ask(1);
         expect(reads).toBe(2);
