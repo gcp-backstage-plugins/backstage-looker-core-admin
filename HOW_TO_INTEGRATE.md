@@ -226,7 +226,8 @@ DELETE FROM looker_knex_migrations WHERE name = '20261226000001_notification_out
 removes only with `inactivity.shadowMode: false` as well ("Switching it on" below); or on demand
 (`POST /api/looker-core-admin/v1/admin/activity`, `looker.admin.manage`; `409` while it is off). By each tier's
 `inactivityPolicy`, counted from the last sign-in or query (or from the day the seat was given), it sends a first
-warning at `warn1Days`, a final one at `warn2Days` (the group manager is told too), and removes the seat at
+warning at `warn1Days`, a final one at `warn2Days` (the group manager is told too, in one e-mail for all the seats a
+run warns, sent after it), and removes the seat at
 `reclaimDays`, never sooner than `reclaimDays - warn2Days` after the final warning. The freed seat goes to the waiting
 list. The person removed and the group manager get one e-mail each, the `seatRemoved` event of "E-mails" (none if it is
 switched off), also when the removal is written by a retry.
@@ -300,7 +301,8 @@ seats granted through the plugin are warned or removed.
    Run it at least as long as the largest `warn1Days` (after `graceDays`), counted from the grants. Access goes on being
    given and nothing is told. Each run (`POST /v1/admin/activity`, then its job run) says who would be warned, in
    `would`: account, group, idle days and the earliest removal date (the first 200; `wouldWarn` counts all). The runs
-   name people: they are deleted after `jobRunRetentionDays` (default 90).
+   name people: they are deleted after `jobRunRetentionDays` (default 90), except the last run of each job, which
+   keeps its counts and codes and loses the names.
    **Not empty:** `seats`, with `notRead` at 0, and at the end names in `would` that you can explain one by one. Also:
    `seats.unconfirmed` in the sync's summary, and no seat holder under another address in `GET /v1/drift`. **Stop** if a
    name surprises you.
@@ -323,7 +325,7 @@ seats granted through the plugin are warned or removed.
 **Turning it off** (`inactivity.enabled: false`, or `shadowMode` back to `true`, and restart): at the next sync (five
 minutes after the start) every standing warning is taken back; the date is gone, and an old warning no longer counts if
 it is turned on again. An inactivity removal still waiting is dropped at its next retry. The mails saying so leave through
-the outbox, a hundred a minute: one to each person, and **one summary to each group manager** told of final warnings,
+the outbox, a hundred a minute, after the e-mails about requests: one to each person, and **one summary to each group manager** told of final warnings,
 counting the seats of their groups. Each is checked as it leaves (dropped if warned anew meanwhile) and tried again for
 seven days like the others. While the plugin's own `shadowMode` is on, nothing is sent or taken back.
 

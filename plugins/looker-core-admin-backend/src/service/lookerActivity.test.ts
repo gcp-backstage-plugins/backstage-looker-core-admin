@@ -348,7 +348,14 @@ describe.each(databases.eachSupportedId())(
       expect((await h.run()).summary).toMatchObject({ warned1: 0, warned2: 0 });
       await h.later(9);
       expect((await h.run()).summary).toMatchObject({ warned2: 1, removed: 0 });
-      expect(h.mails().slice(1)).toEqual([
+      await h.outbox();
+      // The one waiting for a seat has their own e-mail.
+      expect(
+        h
+          .mails()
+          .slice(1)
+          .filter(m => !m.startsWith(who(2))),
+      ).toEqual([
         `${who(1)} Your Looker access may be removed on or after 2026-06-26`,
         `${MANAGER} A Looker seat of your team may be removed on or after 2026-06-26`,
       ]);
@@ -1020,6 +1027,103 @@ describe.each(databases.eachSupportedId())(
       ]);
     });
 
+    describe('the manager, on a run that warns several people', () => {
+      const toManager = (h: Awaited<ReturnType<typeof setup>>) =>
+        h.send.mock.calls.map(([m]) => m).filter(m => m.to[0] === MANAGER);
+
+      it('gets one summary of the final warnings, once the run is over', async () => {
+        const h = await setup();
+        for (const n of [1, 2, 3]) await h.seat(n, 50);
+        const inside = h.store.transaction.bind(h.store);
+        let early = 0;
+        jest.spyOn(h.store, 'transaction').mockImplementation(async work => {
+          const done = await inside(work);
+          // The sending pass runs in the middle of the run.
+          await h.outbox();
+          early += toManager(h).length;
+          return done;
+        });
+        await h.run();
+        expect(early).toBe(0);
+        await h.outbox();
+        const mails = toManager(h);
+        expect(mails.map(m => m.subject)).toEqual([
+          expect.stringMatching(
+            /^3 Looker seats of your team may be removed, the first on or after \d{4}-\d{2}-\d{2}$/,
+          ),
+        ]);
+        for (const n of [1, 2, 3]) expect(mails[0].text).toContain(who(n));
+      });
+
+      it('is told only of those still warned when it leaves, with the date they have then', async () => {
+        const h = await setup();
+        for (const n of [1, 2, 3]) await h.seat(n, 50);
+        await h.run();
+        const [first, second] = await h.store.listSeats({});
+        await h.store.updateMembership(first.id, {
+          warn2SentAt: null,
+        });
+        await h.store.updateMembership(second.id, {
+          warning: { ...second.warning!, removalNotBefore: '2099-01-01' },
+        });
+        await h.outbox();
+        const [mail] = toManager(h);
+        expect(mail.text).not.toContain(first.userEmail);
+        expect(mail.text).toContain(`${second.userEmail}`);
+        expect(mail.text).toContain('2099-01-01');
+      });
+
+      it('names the first 200 and counts the others', async () => {
+        const h = await setup();
+        for (let n = 1; n <= 201; n += 1) await h.seat(n, 50);
+        await h.run();
+        await h.outbox();
+        const [mail] = toManager(h);
+        expect(mail.subject.startsWith('201 Looker seats')).toBe(true);
+        expect(
+          mail.text.split('\n').filter(l => l.startsWith('- ')),
+        ).toHaveLength(200);
+        expect(mail.text).toContain('and 1 more');
+      });
+    });
+
+    it('sends the mails about requests before the mass mails', async () => {
+      const h = await setup();
+      for (let n = 1; n <= 120; n += 1) await h.seat(n, 90, warned());
+      await h.withdraw({ enabled: false });
+      await h.service.createRequest(who(999), {
+        requestType: 'grant',
+        groupId: ID,
+        justification: 'Dashboards',
+      });
+      await h.outbox();
+      expect(h.send.mock.calls[0][0].topic).toBe('looker.requestApproved');
+    });
+
+    it('keeps the last run of each job, without the names, however old', async () => {
+      const h = await setup();
+      await knex(LOOKER_TABLES.jobRuns).del();
+      const start = async (job: string, days: number) => {
+        const run = await h.store.startJobRun(job, 'manual', who(9));
+        await h.store.finishJobRun(run, 'succeeded', {
+          seats: 1,
+          would: [{ account: who(1) }],
+        });
+        await knex(LOOKER_TABLES.jobRuns)
+          .where({ id: run })
+          .update({ started_at: new Date(Date.now() - days * DAY) });
+        return run;
+      };
+      await start('looker-activity', 200);
+      const last = await start('looker-activity', 100);
+      const other = await start('looker-sync', 300);
+      await h.store.purgeJobRuns(new Date(Date.now() - 90 * DAY));
+      const kept = await h.store.listJobRuns();
+      expect(kept.map(r => r.id).sort()).toEqual([last, other].sort());
+      expect(JSON.stringify(kept)).not.toContain('@');
+      expect(kept[0].summary).toEqual({ seats: 1 });
+    });
+
     it('takes nothing back while the inactivity is on', async () => {
       const h = await setup();
       await h.seat(1, 90, warned());
@@ -1043,6 +1147,27 @@ describe.each(databases.eachSupportedId())(
 
     const lifted = (h: Awaited<ReturnType<typeof setup>>) =>
       h.mails().filter(m => m.includes('no longer planned'));
+
+    it('sends the summary of a manager once, however many seats it counts', async () => {
+      const h = await setup();
+      for (const n of [1, 2]) await h.seat(n, 90, warned());
+      await h.withdraw({ enabled: false });
+      await h.outbox();
+      await h.later(2);
+      await h.outbox();
+      expect(lifted(h).filter(m => m.startsWith(MANAGER))).toHaveLength(1);
+    });
+
+    it('says nothing of a seat given up and granted anew since', async () => {
+      const h = await setup();
+      await h.seat(1, 90, warned());
+      await h.withdraw({ enabled: false });
+      const [old] = await h.store.listSeats({});
+      await h.store.updateMembership(old.id, { status: 'reclaimed' });
+      await h.seat(1, 1);
+      await h.outbox();
+      expect(lifted(h)).toEqual([]);
+    });
 
     it('tells who becomes an exception that the date no longer holds, once', async () => {
       const h = await setup();

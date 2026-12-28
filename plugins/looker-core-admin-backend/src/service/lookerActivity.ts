@@ -37,7 +37,11 @@ import type {
   WarningPromise,
 } from '../database/LookerStore';
 import { AccessError, type AccessService, type SeatUse } from './AccessService';
-import { WARNING_WITHDRAWN, WARNING_WITHDRAWN_TEAM } from './notices';
+import {
+  WARNING_FINAL_TEAM,
+  WARNING_WITHDRAWN,
+  WARNING_WITHDRAWN_TEAM,
+} from './notices';
 import type { DirectoryActivity } from './AccessService';
 import type { JobResult } from './jobs';
 import { freshActivity, type SyncDeps } from './lookerSync';
@@ -374,6 +378,8 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
       }
     } else await warn(o, p, p.warning, now(), counts);
   }
+  // Every warning of the run is recorded: the summaries of the managers can leave.
+  await o.store.releaseNotices(WARNING_FINAL_TEAM, now().toISOString());
 
   const ceilingOf = (seats: number) =>
     Math.max(1, Math.floor(seats * o.config.inactivity.maxReclaimShare));
@@ -512,8 +518,8 @@ async function send(
 const SEEN =
   'Looker can take up to 12 hours to report it: do it at least one day before.';
 
-/** How long the summaries of the managers wait for the last seat, should the job stop on the way. */
-const SUMMARY_HOLD_MS = 15 * 60_000;
+/** How long the summaries of the managers wait for the last seat, should a job stop on the way: more than a run. */
+const SUMMARY_HOLD_MS = 30 * 60_000;
 
 /**
  * Takes back the warnings that must no longer stand, and queues what says it to the person (and to the group manager,
@@ -637,17 +643,43 @@ async function warn(
     counts.notDelivered += 1;
     return;
   }
-  const written = await o.store.updateSeatIfUnchanged(p.seat, {
-    ...(warning === 'warn1'
-      ? { warn1SentAt: now.toISOString() }
-      : { warn2SentAt: now.toISOString() }),
-    warning: {
-      idleSince: new Date(p.last).toISOString(),
-      removalNotBefore: date,
-      warn2Days: p.policy.warn2Days,
-      reclaimDays: p.policy.reclaimDays,
-    },
-    status: 'idle_warned',
+  const manager = p.group.managerEmail;
+  // The manager's word of a final warning is queued with it: one summary a run, sent by the outbox.
+  const written = await o.store.transaction(async tx => {
+    const changed = await tx.updateSeatIfUnchanged(p.seat, {
+      ...(warning === 'warn1'
+        ? { warn1SentAt: now.toISOString() }
+        : { warn2SentAt: now.toISOString() }),
+      warning: {
+        idleSince: new Date(p.last).toISOString(),
+        removalNotBefore: date,
+        warn2Days: p.policy.warn2Days,
+        reclaimDays: p.policy.reclaimDays,
+      },
+      status: 'idle_warned',
+    });
+    if (
+      changed &&
+      warning === 'warn2' &&
+      manager &&
+      manager !== p.seat.userEmail
+    ) {
+      await tx.enqueueAgain({
+        event: WARNING_FINAL_TEAM,
+        requestId: p.seat.id,
+        recipient: manager,
+        vars: {
+          env: p.group.env,
+          about,
+          group: p.group.id,
+          account: p.seat.userEmail,
+          seatId: p.seat.id,
+        },
+        at: now.toISOString(),
+        notBefore: new Date(now.getTime() + SUMMARY_HOLD_MS).toISOString(),
+      });
+    }
+    return changed;
   });
   if (!written) {
     counts.changedMeanwhile += 1;
@@ -655,15 +687,6 @@ async function warn(
   }
   counts[warning === 'warn1' ? 'warned1' : 'warned2'] += 1;
   await audited(o, p, warning, date);
-  const manager = p.group.managerEmail;
-  if (warning === 'warn2' && manager && manager !== p.seat.userEmail) {
-    await send(
-      o,
-      manager,
-      `A Looker seat of your team may be removed on or after ${date}`,
-      `${p.seat.userEmail} has no recent use of Looker recorded (${about}). The seat is removed on or after ${date} unless they use it.\n`,
-    );
-  }
 }
 
 /** Who waits for the ceiling gets a later date: recorded first, so that it holds whatever happens to the mail. */
