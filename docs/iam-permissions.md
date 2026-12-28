@@ -11,7 +11,7 @@ plugin never needs a Looker admin, a Google Workspace super admin or a domain-wi
 | Backend service account | The runtime identity of the Backstage backend (`<service-account>@<gcp-project-id>.iam.gserviceaccount.com`) | ADC or Workload Identity Federation; no key file |
 | Looker API user | A read-only service account **inside** the Looker instance, with API credentials | `clientId` / `clientSecret` from environment variables, `@visibility secret` |
 | Managed Google Groups | One group per domain, environment and tier; members get the Looker access | none (they are principals) |
-| Deployer | The CI identity that applies `templates/terraform/` | WIF bound to one protected branch |
+| Deployer | The CI identity that applies `templates/terraform/` | WIF bound to the workflow or push pipeline that applies, on one protected branch |
 
 ## Google Cloud
 
