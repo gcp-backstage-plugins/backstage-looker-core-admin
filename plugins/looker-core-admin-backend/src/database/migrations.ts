@@ -17,6 +17,7 @@ export const LOOKER_TABLES = {
   audit: 'looker_audit_log',
   jobRuns: 'looker_job_runs',
   sightings: 'looker_group_sightings',
+  outbox: 'looker_notification_outbox',
   telemetry: 'looker_call_telemetry',
 } as const;
 
@@ -239,6 +240,51 @@ const migrations: Migration[] = [
       await knex.schema.dropTableIfExists(T.sightings);
       await knex.schema.alterTable(T.memberships, t => {
         t.dropColumn('activity_read_at');
+      });
+    },
+  },
+  {
+    // Messages to send (#17), written in the transaction of the change they tell. Additive.
+    name: '20261226000001_notification_outbox',
+    async up(knex) {
+      await knex.schema.createTable(T.outbox, t => {
+        t.bigIncrements('id').primary();
+        t.string('event', 32).notNullable();
+        t.uuid('request_id').notNullable();
+        t.string('recipient', 320).notNullable();
+        t.jsonb('vars_json').notNullable();
+        t.timestamp('created_at', { useTz: true }).notNullable();
+        t.timestamp('next_attempt_at', { useTz: true }).notNullable();
+        t.integer('attempts').notNullable().defaultTo(0);
+        t.timestamp('done_at', { useTz: true });
+        t.string('outcome', 16);
+        // One message per event, request and person.
+        t.unique(['event', 'request_id', 'recipient']);
+        t.index(['done_at', 'next_attempt_at']);
+      });
+      // Why a removal was filed: who is told of it depends on this, not on who writes it.
+      await knex.schema.alterTable(T.requests, t => {
+        t.string('removal_cause', 16);
+      });
+    },
+    async down(knex) {
+      await knex.schema.dropTableIfExists(T.outbox);
+      await knex.schema.alterTable(T.requests, t => {
+        t.dropColumn('removal_cause');
+      });
+    },
+  },
+  {
+    // What an inactivity warning promised (#21): the date told, the idleness it is about, the delays. Additive.
+    name: '20261226000002_inactivity_promise',
+    async up(knex) {
+      await knex.schema.alterTable(T.memberships, t => {
+        t.jsonb('warning_json');
+      });
+    },
+    async down(knex) {
+      await knex.schema.alterTable(T.memberships, t => {
+        t.dropColumn('warning_json');
       });
     },
   },

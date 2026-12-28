@@ -38,7 +38,8 @@ describe('My access', () => {
     expect(
       within(item).getByRole('link', { name: `Open Looker for ${LABEL}` }),
     ).toHaveAttribute('href', 'https://looker-dev.example.com');
-    expect(screen.getByText(/No message is sent yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Come back here/)).toBeInTheDocument();
+    expect(screen.queryByText(/No message/)).not.toBeInTheDocument();
     expect(screen.queryByText(/not read from Looker/)).not.toBeInTheDocument();
     expect(await violations()).toEqual([]);
   });
@@ -173,6 +174,11 @@ describe('My access', () => {
     await waitFor(() =>
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
     );
+    expect(
+      await screen.findByText(
+        'Recorded. See "My open requests" until it is applied.',
+      ),
+    ).toBeInTheDocument();
   });
 
   it('offers no action without the permission to ask', async () => {
@@ -511,6 +517,10 @@ describe('My access', () => {
       await send(status, extra);
       const said = await screen.findByText(/^Sent/);
       expect(said.textContent).toBe(text);
+      expect(said.closest('[data-status]')).toHaveAttribute(
+        'data-status',
+        status === 'failed' || status === 'rejected' ? 'warning' : 'success',
+      );
     },
   );
 

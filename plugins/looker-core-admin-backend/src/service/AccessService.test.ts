@@ -1334,6 +1334,13 @@ describe.each(databases.eachSupportedId())(
         return h;
       }
 
+      it('says before sending that the removal is still pending', async () => {
+        const h = await pendingUndo();
+        await expect(
+          h.service.preview('user-001@example.com', VIEW),
+        ).resolves.toEqual({ outcome: 'refused', reason: 'REMOVAL_PENDING' });
+      });
+
       it('refuses a new grant until the removal is written, so no grant is undone', async () => {
         const h = await pendingUndo();
         const again = () =>
