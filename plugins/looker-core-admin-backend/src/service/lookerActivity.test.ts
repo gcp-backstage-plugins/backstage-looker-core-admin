@@ -1386,18 +1386,22 @@ describe.each(databases.eachSupportedId())(
         h.looker[who(1)] = { login: ago(0) };
         const add = h.groups.addMember.bind(h.groups);
         const cause = h.store.removalCause.bind(h.store);
-        let added = false;
+        let landed = false;
         jest
           .spyOn(h.groups, 'addMember')
           .mockImplementationOnce(async (...args) => {
-            added = true;
+            landed = true;
             return add(...args);
           });
         // The first look after the add says inactivity still; the administrator comes right after it.
         jest.spyOn(h.store, 'removalCause').mockImplementation(async id => {
           const seen = await cause(id);
-          if (added) {
-            added = false;
+          if (landed) {
+            landed = false;
+            // Their own write is not taken.
+            jest
+              .spyOn(h.groups, 'removeMember')
+              .mockRejectedValueOnce(new Error('down'));
             await ask('approver@example.com');
           }
           return seen;
