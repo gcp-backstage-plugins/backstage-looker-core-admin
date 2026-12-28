@@ -290,7 +290,7 @@ describe.each(databases.eachSupportedId())(
       await plugin.run('sync');
 
       // Step 2: the export says what Looker's Users page says.
-      let rows = await plugin.rows();
+      const rows = await plugin.rows();
       expect(rows).toHaveLength(5);
       for (const row of rows) {
         expect(row.activity).toBe('read');
