@@ -127,7 +127,7 @@ function Content(props: {
       <Alert
         status="info"
         icon
-        title="No message is sent yet: come back here to see where a request stands."
+        title="Come back here to see where a request stands."
       />
       {notice}
       <Section title="My seats" headingId="looker-my-seats">

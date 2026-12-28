@@ -86,6 +86,8 @@ export interface RouterOptions {
   writesRefused?: boolean;
   /** Starts the sync job; absent (tests): only what waits is retried. */
   sync?: (actor: string) => Promise<{ jobRunId: string }>;
+  /** Starts the inactivity job; absent when it is off. */
+  activity?: (actor: string) => Promise<{ jobRunId: string }>;
 }
 
 /** A refusal with a suite error code (SUITE.md §5 envelope). */
@@ -227,9 +229,16 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       Date.now(),
       o.config.sync.maxReadAgeDays,
     );
-    const { idleDays, queries30d, ...seat } = s;
+    const { idleDays, queries30d, warning, warn1SentAt, warn2SentAt, ...seat } =
+      s;
     return {
       ...seat,
+      ...(warning
+        ? {
+            warnedAt: warn2SentAt ?? warn1SentAt,
+            removalNotBefore: warning.removalNotBefore,
+          }
+        : {}),
       ...(activity === 'read' ? { idleDays, queries30d } : {}),
       activity,
       activityLabel: activityLabel(activity, s.activityReadAt),
@@ -543,6 +552,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
           idleDays: s.idleDays,
           monthlyUnitCost: g ? unitCostOf(g.roleTier, o.config.tiers) : null,
           activityReadAt: s.activityReadAt,
+          removalNotBefore: s.removalNotBefore,
           activity: s.activityLabel,
           lastQueryAt: s.lastQueryOlderThanHistory
             ? 'older than the history'
@@ -595,6 +605,23 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       writable();
       // Runs in the background ("Run now"); its outcome is read at `GET /v1/admin/jobs/{id}`.
       const { jobRunId } = await start(email);
+      res.status(202).json({ jobRunId });
+    }),
+  );
+
+  router.post(
+    '/v1/admin/activity',
+    route(async (req, res) => {
+      const { email } = await guard(req, lookerAdminManagePermission);
+      writable();
+      if (!o.activity) {
+        throw new HttpError(
+          409,
+          'INACTIVITY_OFF',
+          'lookerCoreAdmin.inactivity.enabled is off',
+        );
+      }
+      const { jobRunId } = await o.activity(email);
       res.status(202).json({ jobRunId });
     }),
   );
