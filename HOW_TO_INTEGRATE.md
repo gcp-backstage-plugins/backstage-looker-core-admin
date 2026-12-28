@@ -159,17 +159,63 @@ directory cannot confirm is never removed; gcp-core's `catalog` directory never 
 The reporting summary gives, beside the seats, the members of the managed groups who have none and what they would cost
 at their tier's unit cost.
 
-Read what each run did at `GET /api/looker-core-admin/v1/admin/jobs` (`looker.admin.read`).
+Read what each run did at `GET /api/looker-core-admin/v1/admin/jobs` (`looker.admin.read`): the last 20 runs of each job.
 
 **To go back** to a version without the sync reads: it does not start on a database that holds their migration. Stop
 every backend instance, run this on the plugin's database, and start the older version. The dates of the last reads and
-of the first sightings are lost; upgrading again reads them anew.
+of the first sightings are lost; upgrading again reads them anew. A database that also holds the e-mails migration needs
+the statements of "E-mails" below first.
 
 <!-- go-back-sync-reads -->
 ```sql
 DROP TABLE looker_group_sightings;
 ALTER TABLE looker_memberships DROP COLUMN activity_read_at;
 DELETE FROM looker_knex_migrations WHERE name = '20261226000000_sync_reads';
+```
+
+### E-mails
+
+| Event (`lookerCoreAdmin.notifications.events`) | When | Who gets it |
+| --- | --- | --- |
+| `requestReceived` | a request waits for a decision | those who may decide it: `governance.defaultApprovers`, and the group manager where the tier allows manager approval; never the requester nor the account asked for |
+| `requestApproved` | approved, by a person or by the rules (a replacement too) | the requester and the account asked for |
+| `requestRejected` | rejected, cancelled by an administrator, or closed by the plugin | the requester and the account asked for |
+| `waitlistPlace` | a request leaves the waiting list | the requester and the account asked for |
+| `requestWithdrawn` | its requester withdraws it (needs the withdraw action, not on the page yet) | the requester and the account asked for |
+| `accessFailed` | Google refuses the change for good | the requester and the account asked for |
+| `accessInPlace` | the access is there, for somebody last told "no access yet" | whoever was told so |
+| `seatRemoved` | the person is replaced, or their seat is removed by somebody else (whoever writes the removal, a retry included) | the person removed |
+
+Every event is on by default. A removal of one's own seat, the take-back of an access never given and the offboarding of
+a departed account send nothing. A holder of `looker.request.approve` through your permission
+policy who is in neither list above gets no e-mail: the plugin has no address list of them.
+
+The words say what is true when the e-mail leaves: approved is not access while the group is not changed or a seat is
+awaited, and an e-mail that leaves late says nothing of an access removed since (or none at all). A request decided
+before its "waits for your decision" e-mail leaves sends none. The reason an approver or administrator types when they
+reject or cancel a request goes into the e-mail; the requester's justification and the plugin's codes do not.
+
+**Who could not be told.** When a message cannot be delivered (no address to reach, nobody to ask) or keeps failing
+(three times in a row, about a quarter of an hour: the mail provider is down), it is logged without an address and
+`GET /api/looker-core-admin/v1/admin/jobs` (`looker.admin.read`) shows a failed run `looker-notifications`, one a day
+for each reason (`unreached`, `provider_down`), with the number of messages and, in `requestsWithNoApproverTold`, the
+requests that wait and of which no approver was told. **Stop and ask** to fix the addresses or the provider, or decide
+those requests.
+
+E-mails go through gcp-core's provider: configure `gcpCore.notifications` (`smtp`, `backstage-notifications`, `log`);
+the link is `app.baseUrl` when it is HTTPS. **In shadow mode nothing is sent** (the plugin's `shadowMode`, per
+environment, or gcp-core's), and nothing is kept to be sent later. A message is queued with the change it tells, sent
+within a minute, tried again for seven days, and deleted after 30 days (kept while its request is open). An instance that stops between the mail server
+and the database can send one twice.
+
+**To go back** to a version without the e-mails: it does not start on a database that holds their migration. Stop every
+backend instance, run this on the plugin's database, and start the older version. What was still to be sent is lost.
+
+<!-- go-back-notification-outbox -->
+```sql
+DROP TABLE looker_notification_outbox;
+ALTER TABLE looker_access_requests DROP COLUMN removal_cause;
+DELETE FROM looker_knex_migrations WHERE name = '20261226000001_notification_outbox';
 ```
 
 ## Phase 3. IAM and Looker API access

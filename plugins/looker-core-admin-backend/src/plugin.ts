@@ -32,6 +32,7 @@ import {
 } from './looker/simulator';
 import { runLookerSync, SYNC_JOB, type SyncDeps } from './service/lookerSync';
 import { createMembershipWriter } from './service/membershipWriter';
+import { createNoticeWriter, sendNotices } from './service/notices';
 import { callOrigin } from './service/callOrigin';
 import { createRouter, type HealthStatus } from './service/router';
 
@@ -161,6 +162,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           config: cfg,
           activityOf: activityFor(cfg, deps.gcpCore, telemetry),
           logger,
+          notify: createNoticeWriter(cfg),
         });
         const lookerFor = lookerClientsFor(cfg, telemetry);
         const activityOf = activityFor(cfg, deps.gcpCore, telemetry);
@@ -196,6 +198,34 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
                 await startSync('schedule')
               ).done;
             },
+          });
+        }
+        const shadowed = cfg.environments.filter(e => e.shadowMode);
+        if (shadowed.length) {
+          logger.info(
+            `Shadow mode: no e-mail is sent about the requests of ${shadowed
+              .map(e => e.id)
+              .join(', ')}`,
+          );
+        }
+        const baseUrl = config.getOptionalString('app.baseUrl');
+        if (health === 'ok') {
+          await deps.scheduler.scheduleTask({
+            id: `${LOOKER_CORE_ADMIN_PLUGIN_ID}:notifications`,
+            frequency: { minutes: 1 },
+            timeout: { minutes: 10 },
+            scope: 'global',
+            fn: () =>
+              sendNotices({
+                store,
+                provider: deps.gcpCore.notifications,
+                config: cfg,
+                logger,
+                // gcp-core takes HTTPS links only.
+                link: baseUrl?.startsWith('https://')
+                  ? `${baseUrl.replace(/\/+$/, '')}/looker-core`
+                  : undefined,
+              }),
           });
         }
         const identity = createUserIdentityResolver({

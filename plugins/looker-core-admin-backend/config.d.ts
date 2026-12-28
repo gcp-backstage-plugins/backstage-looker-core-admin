@@ -166,6 +166,28 @@ export interface Config {
       orphanGraceDays?: number;
     };
 
+    /** Which events are told by e-mail, through `gcpCore.notifications`; all by default. */
+    notifications?: {
+      events?: {
+        /** @visibility backend */
+        requestReceived?: boolean;
+        /** @visibility backend */
+        requestApproved?: boolean;
+        /** @visibility backend */
+        requestRejected?: boolean;
+        /** @visibility backend */
+        waitlistPlace?: boolean;
+        /** @visibility backend */
+        requestWithdrawn?: boolean;
+        /** @visibility backend */
+        accessFailed?: boolean;
+        /** @visibility backend */
+        accessInPlace?: boolean;
+        /** @visibility backend */
+        seatRemoved?: boolean;
+      };
+    };
+
     /** Schedules of the lifecycle jobs (cron, UTC). */
     schedule?: {
       /** @default "0 *\/3 * * *" */
