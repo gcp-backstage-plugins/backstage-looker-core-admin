@@ -37,6 +37,8 @@ import type { JobResult } from './jobs';
 
 export const SYNC_JOB = 'looker-sync';
 const ACTOR = `system:${SYNC_JOB}`;
+/** The time the retries of one run have to look again at Looker. */
+const RETRY_BUDGET_MS = 5 * 60_000;
 const DAY_MS = 86_400_000;
 /** Rows asked of System Activity; a full answer may be cut, so it counts as not read. */
 export const ACTIVITY_ROW_LIMIT = 50_000;
@@ -95,7 +97,11 @@ export async function retryAndPromote(
   service: AccessService,
   config: LookerCoreAdminConfig,
 ) {
-  const retried = await service.retryApproved(ACTOR);
+  // The retries read Looker again before an inactivity removal: a time of their own.
+  const retried = await service.retryApproved(
+    ACTOR,
+    Date.now() + RETRY_BUDGET_MS,
+  );
   let promoted = 0;
   for (const tierId of Object.keys(config.tiers)) {
     promoted += (await service.promoteQueued(tierId, ACTOR)).length;
@@ -138,7 +144,7 @@ async function readActivity(
   | {
       byEmail: Map<string, Activity | null>;
       /** Queries of the last 30 days; `undefined`: not read. */
-      counts?: Map<string, number>;
+      counts?: Map<string, number | null>;
     }
   | undefined
 > {
@@ -213,7 +219,8 @@ async function readActivity(
     new Map(
       counted.flatMap(([email, row]) => {
         const n = row[fields.queries30d];
-        return typeof n === 'number' ? [[email, n] as [string, number]] : [];
+        // Anything but a number: not read for this account, never zero.
+        return [[email, typeof n === 'number' ? n : null] as const];
       }),
     );
   return { byEmail, counts };
@@ -394,9 +401,11 @@ async function syncEnvironment(
     await o.store.updateMembership(seat.id, {
       lastLoginAt: lastLoginAt ?? null,
       lastQueryAt: lastQueryAt ?? null,
-      queries30d: activity.counts
-        ? activity.counts.get(seat.userEmail) ?? 0
-        : null,
+      // No row: no query. A row that could not be understood: not read.
+      queries30d:
+        activity.counts && activity.counts.get(seat.userEmail) !== null
+          ? activity.counts.get(seat.userEmail) ?? 0
+          : null,
       idleDays: Math.max(
         0,
         Math.floor((now.getTime() - Date.parse(last)) / DAY_MS),
@@ -427,6 +436,9 @@ async function syncEnvironment(
     const list = members.get(group.id);
     if (!list) continue;
     const firstSeen = await o.store.recordSightings(group.id, list, at);
+    const seated = new Set(
+      seats.filter(s => s.groupId === group.id).map(s => s.userEmail),
+    );
     const reserved = new Set(
       (
         await o.store.listRequests({
@@ -443,9 +455,7 @@ async function syncEnvironment(
       members: list.map(email => ({
         email,
         since: firstSeen.get(email),
-        seated:
-          reserved.has(email) ||
-          seats.some(s => s.groupId === group.id && s.userEmail === email),
+        seated: reserved.has(email) || seated.has(email),
       })),
     });
   }

@@ -36,7 +36,7 @@ import type {
   StoredMembership,
   WarningPromise,
 } from '../database/LookerStore';
-import { AccessError, type AccessService } from './AccessService';
+import { AccessError, type AccessService, type SeatUse } from './AccessService';
 import type { DirectoryActivity } from './AccessService';
 import type { JobResult } from './jobs';
 import { freshActivity, type SyncDeps } from './lookerSync';
@@ -153,23 +153,30 @@ async function stillThere(o: ActivityDeps, seat: StoredMembership) {
   return current?.id === seat.id ? current : undefined;
 }
 
-type Look = (group: ManagedGroup) => ReturnType<typeof freshActivity>;
+type Look = ReturnType<typeof freshLook>;
 
-/** Looker read again, per environment, never more than a minute old. */
-function freshLook(o: ActivityDeps, now: () => Date): Look {
+/** Looker read again, per environment, never more than a minute old; a read that failed is not kept. */
+function freshLook(
+  o: Pick<ActivityDeps, 'lookerFor' | 'config' | 'logger'>,
+  now: () => Date,
+) {
   const reads = new Map<
     string,
     { at: number; read: ReturnType<typeof freshActivity> }
   >();
-  return group => {
+  return (group: ManagedGroup, deadline?: number) => {
     const known = reads.get(group.env);
     if (known && now().getTime() - known.at < FRESH_MS) return known.read;
     const client = o.lookerFor(group.env);
     const read =
       typeof client === 'string'
         ? Promise.resolve(undefined)
-        : freshActivity(client, o.config, o.logger, o.deadline);
-    reads.set(group.env, { at: now().getTime(), read });
+        : freshActivity(client, o.config, o.logger, deadline);
+    const entry = { at: now().getTime(), read };
+    reads.set(group.env, entry);
+    read.then(seen => {
+      if (!seen && reads.get(group.env) === entry) reads.delete(group.env);
+    });
     return read;
   };
 }
@@ -236,6 +243,12 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
   const toWarn: Array<Candidate & { warning: Warning }> = [];
   const due: Candidate[] = [];
   const today = day(now().getTime());
+  // A removal already filed is the retries' work: until it ends, its seat is warned of nothing new.
+  const filed = new Set(
+    (await o.store.listRequests({ statuses: ['approved'] }))
+      .filter(r => r.requestType === 'revoke')
+      .map(r => `${r.groupId} ${r.targetEmail}`),
+  );
   for (const read of all) {
     const group = groups.get(read.groupId);
     if (!group) continue;
@@ -248,6 +261,10 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
         if (await cancelWarnings(o, read)) counts.warningsCancelled += 1;
         else counts.changedMeanwhile += 1;
       }
+      continue;
+    }
+    if (filed.has(`${group.id} ${read.userEmail}`)) {
+      counts.removalPending += 1;
       continue;
     }
     const policy = o.config.tiers[group.roleTier]?.inactivityPolicy;
@@ -315,48 +332,21 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     else await warn(o, p, p.warning, now(), counts);
   }
 
-  // A removal already filed is the retries' work, not a new one.
-  const filed = new Set(
-    (await o.store.listRequests({ statuses: ['approved'] }))
-      .filter(r => r.requestType === 'revoke')
-      .map(r => `${r.groupId} ${r.targetEmail}`),
-  );
   const ceilingOf = (seats: number) =>
     Math.max(1, Math.floor(seats * o.config.inactivity.maxReclaimShare));
   const inAll = ceilingOf(counts.seats);
   const used = new Map<string, number>();
   let usedInAll = 0;
-  const waiting = new Map<string, number>();
-  let waitingInAll = 0;
+  const deferred: Candidate[] = [];
   let unreadLooker = false;
   const look = freshLook(o, now);
   // The longest idle first.
   for (const p of due.sort((a, b) => a.last - b.last)) {
     if (late()) break;
-    if (filed.has(`${p.group.id} ${p.seat.userEmail}`)) {
-      counts.removalPending += 1;
-      continue;
-    }
     const env = p.group.env;
     const inEnv = ceilingOf(held.get(env)!);
     if ((used.get(env) ?? 0) >= inEnv || usedInAll >= inAll) {
-      const place = waiting.get(env) ?? 0;
-      waiting.set(env, place + 1);
-      // The run it can be expected at: after those ahead of it in its environment, and in all.
-      const runs = Math.max(
-        Math.floor(place / inEnv),
-        Math.floor(waitingInAll / inAll),
-      );
-      waitingInAll += 1;
-      counts.deferred += 1;
-      if (!isShadow(o, p.group)) {
-        await postpone(
-          o,
-          p,
-          day(now().getTime() + (runs + 1) * DAY_MS),
-          counts,
-        );
-      }
+      deferred.push(p);
       continue;
     }
     if (isShadow(o, p.group)) {
@@ -370,6 +360,22 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     usedInAll += 1;
   }
 
+  counts.deferred = deferred.length;
+  const waiting = new Map<string, number>();
+  for (const p of deferred) {
+    waiting.set(p.group.env, (waiting.get(p.group.env) ?? 0) + 1);
+  }
+  // Each one who waits gets the date of the run that will reach them.
+  const seats = new Map(
+    [...held].map(([env, n]) => [env, n - (used.get(env) ?? 0)]),
+  );
+  for (const { p, run } of schedule(deferred, seats, ceilingOf)) {
+    if (late()) break;
+    if (!isShadow(o, p.group)) {
+      await postpone(o, p, day(now().getTime() + run * DAY_MS), counts);
+    }
+  }
+
   const overCeiling = [...waiting].map(([env, left]) => ({
     env,
     deferred: left,
@@ -381,9 +387,10 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     );
   }
   // Recorded as failed so that it is looked at; what could be done was done.
-  let error: string | undefined;
-  if (unreadLooker) error = 'not_read_before_removal';
-  if (overCeiling.length) error = 'removal_ceiling';
+  const error = [
+    ...(overCeiling.length ? ['removal_ceiling'] : []),
+    ...(unreadLooker ? ['not_read_before_removal'] : []),
+  ].join(', ');
   return {
     summary: {
       enabled: true,
@@ -394,6 +401,36 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     },
     ...(error ? { error } : {}),
   };
+}
+
+/**
+ * The run that reaches each of those who wait, counted from this one: the ceilings of a run applied to the seats that
+ * will be left by then. `waiting` is in the order of removal; `seats` are those of each environment.
+ */
+function schedule(
+  waiting: Candidate[],
+  seats: Map<string, number>,
+  ceilingOf: (seats: number) => number,
+) {
+  const planned: Array<{ p: Candidate; run: number }> = [];
+  let left = waiting;
+  for (let run = 1; left.length; run++) {
+    const inAll = ceilingOf([...seats.values()].reduce((a, b) => a + b, 0));
+    const ceilings = new Map([...seats].map(([env, n]) => [env, ceilingOf(n)]));
+    const taken = new Map<string, number>();
+    let total = 0;
+    left = left.filter(p => {
+      const { env } = p.group;
+      const inEnv = taken.get(env) ?? 0;
+      if (total >= inAll || inEnv >= ceilings.get(env)!) return true;
+      taken.set(env, inEnv + 1);
+      total += 1;
+      planned.push({ p, run });
+      return false;
+    });
+    for (const [env, n] of taken) seats.set(env, seats.get(env)! - n);
+  }
+  return planned;
 }
 
 const describe = (o: ActivityDeps, group: ManagedGroup) =>
@@ -540,6 +577,49 @@ async function block(o: ActivityDeps, p: Candidate) {
   });
 }
 
+/**
+ * For a removal the job filed whose write is retried (#105): whether the seat is still unused. `used` when the account
+ * was used since the policy's delay before the filing, became an exception, or the job or the tier's policy is gone.
+ */
+export function createRemovalRecheck(o: {
+  store: LookerStore;
+  config: LookerCoreAdminConfig;
+  lookerFor: SyncDeps['lookerFor'];
+  logger: LoggerService;
+  now?: () => Date;
+}) {
+  // Shared by the retries of a run: Looker is read once a minute, not once a removal.
+  const look = freshLook(o, o.now ?? (() => new Date()));
+  return async (
+    removal: { groupId: string; targetEmail: string; createdAt: string },
+    deadline?: number,
+  ): Promise<SeatUse> => {
+    const group = await o.store.getGroup(removal.groupId);
+    const seat = await o.store.getSeat(removal.groupId, removal.targetEmail);
+    if (!group || !seat) return 'unused';
+    const policy = o.config.tiers[group.roleTier]?.inactivityPolicy;
+    if (
+      !o.config.inactivity.enabled ||
+      !policy ||
+      o.config.inactivity.exceptions.includes(seat.userEmail)
+    ) {
+      return 'used';
+    }
+    if (deadline !== undefined && Date.now() >= deadline) return 'unknown';
+    const fresh = await look(group, deadline);
+    const seen = fresh?.get(seat.userEmail);
+    if (!fresh || seen === null) return 'unknown';
+    if (!seen && (seat.lastLoginAt || seat.lastQueryAt)) return 'unnamed';
+    const latest = Math.max(
+      lastUse(seat),
+      lastUse({ ...seat, ...(seen ?? {}) }),
+    );
+    const idleSince =
+      Date.parse(removal.createdAt) - policy.reclaimDays * DAY_MS;
+    return latest > idleSince ? 'used' : 'unused';
+  };
+}
+
 /** `filed`: a removal was filed, so it counts against the ceiling; `unread`: Looker could not be read. */
 async function reclaim(
   o: ActivityDeps,
@@ -566,7 +646,7 @@ async function reclaim(
     await block(o, p);
     return 'kept';
   }
-  const fresh = await look(p.group);
+  const fresh = await look(p.group, o.deadline);
   const seen = fresh?.get(p.seat.userEmail);
   // Not readable now, or an account with a known use that Looker no longer names: no removal.
   if (!fresh || seen === null) {
@@ -620,17 +700,7 @@ async function reclaim(
     counts.removalPending += 1;
     return 'filed';
   }
+  // The person and the group manager are told by the request's own e-mails (`seatRemoved`), written now or by a retry.
   counts.removed += 1;
-  // The person is told by the request's own e-mail (`seatRemoved`), written now or by a retry: one, never two.
-  const about = describe(o, p.group);
-  const manager = p.group.managerEmail;
-  if (manager && manager !== p.seat.userEmail) {
-    await send(
-      o,
-      manager,
-      'A Looker seat of your team was removed',
-      `The access of ${p.seat.userEmail} (${about}) was removed because it was not used.\n`,
-    );
-  }
   return 'filed';
 }

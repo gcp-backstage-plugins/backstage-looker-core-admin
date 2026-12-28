@@ -154,6 +154,22 @@ export function createNoticeWriter(
         at: now().toISOString(),
       });
     }
+    // The group manager is told of a removal for inactivity, whoever writes it.
+    const manager = group?.managerEmail;
+    if (
+      event === 'seatRemoved' &&
+      cause === 'inactivity' &&
+      manager &&
+      manager !== r.targetEmail
+    ) {
+      await tx.enqueueNotice({
+        event,
+        requestId: r.id,
+        recipient: manager,
+        vars: { ...vars, forManager: true },
+        at: now().toISOString(),
+      });
+    }
   };
 }
 
@@ -166,6 +182,8 @@ interface NoticeVars extends Record<string, unknown> {
   closedByPlugin?: boolean;
   /** On a removal: the seat was given to somebody else. */
   replaced?: boolean;
+  /** The group manager's copy of a removal for inactivity. */
+  forManager?: boolean;
   /** On a removal: the seat was not used, after the warnings of `looker-activity`. */
   inactive?: boolean;
 }
@@ -273,8 +291,12 @@ export function renderNotice(
         'Google refused the change for good, so this request gave no access. Ask your Looker administrator.',
       );
     case 'seatRemoved':
-      return seated
-        ? undefined
+      if (seated) return undefined;
+      return vars.forManager
+        ? say(
+            'A Looker seat of your team was removed',
+            `The access of ${vars.target} was removed because it was not used.`,
+          )
         : say('Looker access removed', whyRemoved(vars));
     default:
       return undefined;

@@ -142,6 +142,7 @@ describe.each(databases.eachSupportedId())(
       let clock = Date.parse('2026-01-10T00:00:00.000Z');
       const activity = { ...opts.activity };
       const service = new AccessService({
+        stillUnused: async () => 'unused',
         store,
         writer,
         config: cfg,

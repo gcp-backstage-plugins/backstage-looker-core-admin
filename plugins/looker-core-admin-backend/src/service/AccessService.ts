@@ -61,6 +61,12 @@ export class AccessError extends Error {
  */
 export type DirectoryActivity = 'active' | 'inactive' | 'unknown';
 
+/** What Looker says, at a retry, of the seat an inactivity removal waits for. @public */
+export type SeatUse = 'unused' | 'used' | 'unknown' | 'unnamed';
+
+/** A removal of an account Looker does not name is given up at this retry: a day of the default sync. */
+const UNNAMED_TRIES = 8;
+
 /** @public */
 export interface AccessServiceOptions {
   store: LookerStore;
@@ -69,6 +75,12 @@ export interface AccessServiceOptions {
   activityOf: (email: string) => Promise<DirectoryActivity>;
   logger: LoggerService;
   now?: () => Date;
+  /**
+   * Looks again, before a retry writes an inactivity removal, whether the seat is still unused: `used` drops the
+   * removal, `unknown` leaves it for a later retry, `unnamed` (Looker no longer names the account) does so a bounded
+   * number of times.
+   */
+  stillUnused: (removal: StoredRequest, deadline?: number) => Promise<SeatUse>;
   /** Tells people of a change, inside its transaction. */
   notify?: (
     tx: LookerStore,
@@ -437,13 +449,16 @@ export class AccessService {
    * off, an upstream failure, the directory unavailable). One failing request does not stop the others. Returns the
    * ids that left `approved`.
    */
-  async retryApproved(actor = 'system:retry'): Promise<string[]> {
+  async retryApproved(
+    actor = 'system:retry',
+    deadline?: number,
+  ): Promise<string[]> {
     const done: string[] = [];
     for (const r of await this.o.store.listRequests({
       statuses: ['approved'],
     })) {
       try {
-        const after = await this.complete(r, actor);
+        const after = await this.complete(r, actor, { deadline });
         if (after.status !== 'approved') done.push(r.id);
       } catch (e) {
         this.o.logger.warn(
@@ -495,8 +510,22 @@ export class AccessService {
         groupIds: [group.id],
         targetEmail: target,
       });
-      if (pending.some(r => r.requestType === 'revoke'))
-        throw new AccessError('DUPLICATE_REQUEST');
+      // A removal that waits for inactivity gives way to another reason: it is written for that one.
+      const waiting = pending.find(r => r.requestType === 'revoke');
+      if (waiting) {
+        const cause = causeOfRemoval(actor, target);
+        if (
+          cause === 'inactivity' ||
+          (await tx.removalCause(waiting.id)) !== 'inactivity'
+        ) {
+          throw new AccessError('DUPLICATE_REQUEST');
+        }
+        await tx.setRemovalCause(waiting.id, cause);
+        await this.auditRequest(tx, 'take_over', actor, waiting, undefined, {
+          cause,
+        });
+        return waiting;
+      }
       const r = await this.insertRevoke(tx, {
         actor,
         target,
@@ -605,8 +634,16 @@ export class AccessService {
   }
 
   /** Finishes an approved request: re-validates it under the locks, writes to Cloud Identity, records the result. */
-  private complete(r: StoredRequest, actor: string): Promise<StoredRequest> {
-    if (r.requestType === 'revoke') return this.completeRevoke(r, actor);
+  private complete(
+    r: StoredRequest,
+    actor: string,
+    retry?: { deadline?: number },
+  ): Promise<StoredRequest> {
+    if (r.requestType === 'revoke') {
+      return retry
+        ? this.retryRevoke(r, actor, retry.deadline)
+        : this.completeRevoke(r, actor);
+    }
     if (r.requestType === 'replace') return this.completeReplacement(r, actor);
     return this.completeGrant(r, actor);
   }
@@ -684,6 +721,110 @@ export class AccessService {
     );
     await this.completeUndo(done, undo, actor);
     return done;
+  }
+
+  /**
+   * A removal for inactivity written late: who used their access meanwhile keeps it. Only such a removal is looked at
+   * again: once a departure, somebody's request or a replacement has taken it over, it is written.
+   */
+  private async retryRevoke(
+    request: StoredRequest,
+    actor: string,
+    deadline?: number,
+  ): Promise<StoredRequest> {
+    const { store } = this.o;
+    const forInactivity = async () =>
+      (await store.removalCause(request.id)) === 'inactivity';
+    if (!(await forInactivity())) return this.completeRevoke(request, actor);
+    const seen = await this.o.stillUnused(request, deadline);
+    if (seen === 'unused') return this.completeRevoke(request, actor);
+    if (seen === 'unknown') return request;
+    if (seen === 'unnamed' && !(await this.triedEnough(request))) {
+      return request;
+    }
+    // Taken over while Looker was read: the next retry writes it.
+    if (!(await forInactivity())) return request;
+    // The removal not taken may have landed (`looker.cancel.scope`): the plugin says what Google says.
+    const member = await this.o.writer.isMember({
+      groupId: request.groupId,
+      email: request.targetEmail,
+    });
+    if (member === undefined) return request;
+    if (!member) {
+      // Nobody to name the account to: it is out of the group, so the removal is done.
+      if (seen === 'unnamed') return this.completeRevoke(request, actor);
+      const added = await this.write(
+        'add',
+        request,
+        request.targetEmail,
+        actor,
+      );
+      if (added === 'refused') return this.completeRevoke(request, actor);
+      if (added !== 'executed') return request;
+    }
+    const { done, closed } = await this.locked(
+      request.groupId,
+      async ({ tx }) => {
+        const r = await tx.getRequest(request.id);
+        if (
+          r?.status !== 'approved' ||
+          (await tx.removalCause(r.id)) !== 'inactivity'
+        ) {
+          return { done: r ?? request, closed: false };
+        }
+        const seat = await tx.getSeat(r.groupId, r.targetEmail);
+        if (seat && seen === 'used') {
+          await tx.updateMembership(seat.id, {
+            warn1SentAt: null,
+            warn2SentAt: null,
+            warning: null,
+            status: 'active',
+          });
+        } else if (seat?.warning) {
+          // Held back, not warned again: the job reports it at each run.
+          await tx.updateMembership(seat.id, {
+            warning: { ...seat.warning, blocked: true },
+          });
+        }
+        const reason = seen === 'used' ? 'USED_SINCE' : 'ACCOUNT_NOT_NAMED';
+        return {
+          ...(await this.rejectBySystem(tx, r, reason, actor)),
+          closed: true,
+        };
+      },
+    );
+    if (closed && seen === 'unnamed') await this.sayNotConfirmed(request);
+    return done;
+  }
+
+  /** One more retry that found the account unnamed; true at the last one. */
+  private async triedEnough(removal: StoredRequest) {
+    const action = 'looker.inactivity.unnamed';
+    const before = await this.o.store.countAudit(
+      action,
+      removal.targetEmail,
+      removal.createdAt,
+    );
+    await this.o.store.appendAudit({
+      actor: 'system:retry',
+      action,
+      target: removal.targetEmail,
+      dryRun: false,
+      details: { groupId: removal.groupId, requestId: removal.id },
+    });
+    return before + 1 >= UNNAMED_TRIES;
+  }
+
+  /** Tells the administrators (`GET /v1/admin/jobs`) of a removal given up, without the address. */
+  private async sayNotConfirmed(removal: StoredRequest) {
+    this.o.logger.warn(
+      `Removal ${removal.id} given up: Looker does not name the account; check it and remove the seat if needed`,
+    );
+    const run = await this.o.store.startJobRun('looker-activity', 'schedule');
+    await this.o.store.finishJobRun(run, 'failed', {
+      error: 'removal_not_confirmed',
+      requestId: removal.id,
+    });
   }
 
   private async completeRevoke(
@@ -827,11 +968,10 @@ export class AccessService {
         targetEmail: outgoing,
       });
       const existing = pending.find(p => p.requestType === 'revoke');
-      // A removal filed before the replacement: the person is told they were replaced, unless a job filed it (a
-      // departed account has nobody to read; a removal for inactivity says that reason).
+      // A removal filed before the replacement is now needed by it, whatever the activity says, and the person is told
+      // they were replaced; a departed account has nobody to read.
       if (existing && !existing.undoes) {
-        const cause = await tx.removalCause(existing.id);
-        if (cause !== 'departure' && cause !== 'inactivity') {
+        if ((await tx.removalCause(existing.id)) !== 'departure') {
           await tx.setRemovalCause(existing.id, 'replacement');
         }
       }

@@ -736,6 +736,28 @@ describe('lookerCoreAdminPlugin', () => {
         expect(res.status).toBe(401);
       });
 
+      it('starts degraded on a database that holds a migration it does not know, as the playbook says', async () => {
+        const { server } = await start(
+          async knex => {
+            await migrateLatest(knex);
+            await knex('looker_knex_migrations').insert({
+              name: '29990101000000_of_a_newer_version',
+              batch: 99,
+              migration_time: new Date(),
+            });
+          },
+          [userEntity],
+          { lookerCoreAdmin: validSection },
+        );
+        const health = await request(server).get(
+          '/api/looker-core-admin/v1/health',
+        );
+        expect([health.status, health.body]).toEqual([
+          503,
+          { status: 'degraded' },
+        ]);
+      });
+
       it('reports degraded health and refuses writes when the migrations fail', async () => {
         const scheduler = mockServices.scheduler.mock();
         const { server, logger } = await start(

@@ -295,7 +295,8 @@ function toMembership(r: any): StoredMembership {
 }
 
 /** Pieces of a list small enough for one query. */
-function chunked<T>(list: readonly T[], size = 5000): T[][] {
+// Small enough that building one query does not keep the process busy: the hand is given back between batches.
+function chunked<T>(list: readonly T[], size = 1000): T[][] {
   return Array.from({ length: Math.ceil(list.length / size) }, (_, i) =>
     list.slice(i * size, (i + 1) * size),
   );
@@ -385,6 +386,20 @@ export class LookerStore {
    * Appends an audit row through this store's connection: inside `transaction()`, the row commits or rolls back with
    * the state change it records (spec §7.1, no state change without its audit row).
    */
+  /** How many audit rows of `action` name `target` since `since`. */
+  async countAudit(
+    action: string,
+    target: string,
+    since: string,
+  ): Promise<number> {
+    const row = await this.db(T.audit)
+      .where({ action, target })
+      .where('occurred_at', '>=', since)
+      .count({ n: '*' })
+      .first();
+    return Number(row?.n ?? 0);
+  }
+
   async appendAudit(entry: AuditEntry): Promise<void> {
     await createLookerAuditLog(this.db).append(entry);
   }
