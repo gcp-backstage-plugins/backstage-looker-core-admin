@@ -647,6 +647,23 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
       expect(await order()).toEqual(['env-b', 'env-a']);
     });
 
+    it('reads its own runs, however many other jobs ran since', async () => {
+      const h = await setup({ twoEnvs: true, noLookerInA: true });
+      const own = await h.store.startJobRun('looker-sync', 'schedule');
+      await h.store.finishJobRun(own, 'succeeded', {
+        environments: [{ env: 'env-a' }],
+      });
+      await after(20, null);
+      for (let i = 0; i < 60; i += 1) {
+        await h.store.startJobRun('looker-notifications', 'schedule');
+      }
+      const { summary } = await viaJob(h);
+      expect((summary!.environments as any[]).map(e => e.env)).toEqual([
+        'env-b',
+        'env-a',
+      ]);
+    });
+
     it('asks the directory for several people at a time, and never more than ten', async () => {
       const h = await setup();
       let running = 0;

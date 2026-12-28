@@ -103,7 +103,7 @@ export async function retryAndPromote(
   return { retried: retried.length, promoted };
 }
 
-interface Activity {
+export interface Activity {
   lastLoginAt?: string;
   lastQueryAt?: string;
 }
@@ -217,6 +217,27 @@ async function readActivity(
       }),
     );
   return { byEmail, counts };
+}
+
+/**
+ * What Looker says of each account now, for who is about to act on it: `undefined` when it cannot be read, `null` for
+ * an account whose row could not be understood. An account it does not name is absent.
+ */
+export async function freshActivity(
+  client: LookerApiClient,
+  config: LookerCoreAdminConfig,
+  logger: LoggerService,
+  deadline?: number,
+): Promise<Map<string, Activity | null> | undefined> {
+  const budget = budgetUntil(deadline);
+  let users: LookerUser[];
+  try {
+    users = await budget.within(() => client.listUsers());
+  } catch (e) {
+    logger.warn(`Looker users could not be read (${errorName(e)})`);
+    return undefined;
+  }
+  return (await readActivity(client, users, config, logger, budget))?.byEmail;
 }
 
 /** Effective licence tier of each user, or `undefined` when the roles could not be read. */
@@ -587,8 +608,7 @@ async function offboard(o: SyncDeps, environments: Departures[], cut: boolean) {
 /** When each environment was last reached by a run: the one waiting longest goes first. */
 async function lastReached(store: LookerStore) {
   const reached = new Map<string, string>();
-  for (const run of await store.listJobRuns(50)) {
-    if (run.job !== SYNC_JOB) continue;
+  for (const run of await store.listJobRuns(50, SYNC_JOB)) {
     const environments = run.summary?.environments as
       | Array<{ env: string }>
       | undefined;

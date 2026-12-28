@@ -124,7 +124,7 @@ function Content(props: {
         {shown.length === 0 ? (
           <EmptyState
             title="Nothing to decide"
-            description="New requests are not announced yet: come back here to look."
+            description="Come back here to look for new requests."
           />
         ) : (
           <EntryList>

@@ -93,6 +93,8 @@ describe('Administration', () => {
     expect(
       screen.getByRole('button', { name: 'Export the seats (CSV)' }),
     ).toBeInTheDocument();
+    // There is no list of the warned seats on the page: where their dates are is said.
+    expect(screen.getByText(/CSV export gives/)).toBeInTheDocument();
     expect(await violations()).toEqual([]);
   });
 

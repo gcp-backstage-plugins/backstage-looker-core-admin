@@ -12,6 +12,7 @@ import {
   createSimulatedCloudIdentityGroupsClient,
   gcpCoreServiceRef,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { LookerStore } from './database/LookerStore';
 import { LOOKER_TABLES, migrateLatest } from './database/migrations';
 import { activityFor, lookerCoreAdminPlugin, providerProblems } from './plugin';
 import { readLookerCoreAdminConfig } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
@@ -335,6 +336,64 @@ describe('lookerCoreAdminPlugin', () => {
         },
       );
 
+      it('runs the inactivity job on demand only when on, and writes nothing under gcpCore.shadowMode (#21)', async () => {
+        const off = await start();
+        const refused = await request(off.server)
+          .post('/api/looker-core-admin/v1/admin/activity')
+          .set(asUser);
+        expect(refused.status).toBe(409);
+
+        const live = liveProviders(true);
+        const day = (n: number) => new Date(Date.now() - n * 86_400_000);
+        const { server, knex } = await start(
+          undefined,
+          [userEntity],
+          {
+            lookerCoreAdmin: {
+              ...live.data.lookerCoreAdmin,
+              inactivity: { enabled: true, maxReclaimShare: 1 },
+              tiers: {
+                viewer: {
+                  inactivityPolicy: {
+                    warn1Days: 30,
+                    warn2Days: 45,
+                    reclaimDays: 60,
+                  },
+                },
+              },
+            },
+          },
+          live.features,
+        );
+        await new LookerStore(knex).insertMembership({
+          userEmail: 'user-002@example.com',
+          groupId: 'dev:looker-alpha-viewers@example.com',
+          source: 'portal',
+          provisionedAt: day(200).toISOString(),
+          lastLoginAt: day(90).toISOString(),
+          activityReadAt: day(0).toISOString(),
+          warn2SentAt: day(30).toISOString(),
+          warning: {
+            idleSince: day(90).toISOString(),
+            removalNotBefore: day(5).toISOString().slice(0, 10),
+            warn2Days: 45,
+            reclaimDays: 60,
+          },
+          status: 'idle_warned',
+        });
+        const started = await request(server)
+          .post('/api/looker-core-admin/v1/admin/activity')
+          .set(asUser);
+        expect(started.status).toBe(202);
+        const store = new LookerStore(knex);
+        let run = await store.getJobRun(started.body.jobRunId);
+        for (let i = 0; i < 100 && run?.outcome === 'running'; i++) {
+          await new Promise(r => setTimeout(r, 50));
+          run = await store.getJobRun(started.body.jobRunId);
+        }
+        expect(run?.summary).toMatchObject({ wouldRemove: 1, removed: 0 });
+      });
+
       it('purges telemetry older than 10 days, and records nothing for simulated providers (#14)', async () => {
         const event = (daysAgo: number, operation: string) => ({
           occurred_at: new Date(Date.now() - daysAgo * 86_400_000),
@@ -521,6 +580,132 @@ describe('lookerCoreAdminPlugin', () => {
         );
       });
 
+      it.each([
+        ['http://backstage.example.com/', undefined],
+        [undefined, undefined],
+      ])(
+        'gives no link unless the app is on HTTPS (%s)',
+        async (baseUrl, link) => {
+          const live = liveProviders();
+          const send = jest.fn(async () => ({ status: 'sent', provider: 'x' }));
+          const passes: Array<() => unknown> = [];
+          const scheduler = mockServices.scheduler.mock();
+          scheduler.scheduleTask.mockImplementation(async task => {
+            if (task.id === 'looker-core-admin:notifications') {
+              passes.push(() => task.fn(new AbortController().signal));
+            }
+          });
+          const gcpCore = createServiceFactory({
+            service: gcpCoreServiceRef,
+            deps: {},
+            factory: () =>
+              ({
+                settings: { clientsMode: 'google', directoryMode: 'http' },
+                clients: { cloudIdentityGroups: live.groups },
+                directory: {
+                  getAccount: async (email: string) => ({
+                    email,
+                    activity: 'active',
+                    attributes: {},
+                  }),
+                },
+                notifications: { id: 'x', send },
+              } as any),
+          });
+          const { server } = await start(
+            undefined,
+            [userEntity],
+            { ...live.data, ...(baseUrl ? { app: { baseUrl } } : {}) },
+            [gcpCore, scheduler.factory],
+          );
+          await request(server)
+            .post('/api/looker-core-admin/v1/requests')
+            .set(asUser)
+            .send({
+              requestType: 'grant',
+              groupId: 'dev:looker-alpha-viewers@example.com',
+              justification: 'Dashboards',
+            });
+          for (const pass of passes) await pass();
+          expect(send).toHaveBeenCalledWith(expect.objectContaining({ link }));
+        },
+      );
+
+      it.each([
+        [true, 1],
+        [false, 0],
+      ])(
+        'says at start that nothing is sent in shadow mode (%s)',
+        async (shadowMode, times) => {
+          const live = liveProviders();
+          const { logger } = await start(
+            undefined,
+            [userEntity],
+            {
+              ...live.data,
+              lookerCoreAdmin: { ...live.data.lookerCoreAdmin, shadowMode },
+            },
+            live.features,
+          );
+          expect(
+            logger.info.mock.calls.filter(([m]) =>
+              String(m).startsWith('Shadow mode: no e-mail is sent'),
+            ),
+          ).toHaveLength(times);
+        },
+      );
+
+      it('mails the requester through gcp-core at the next pass, with a link to the page (#17)', async () => {
+        const live = liveProviders();
+        const send = jest.fn(async () => ({ status: 'sent', provider: 'x' }));
+        const passes: Array<() => unknown> = [];
+        const scheduler = mockServices.scheduler.mock();
+        scheduler.scheduleTask.mockImplementation(async task => {
+          if (task.id === 'looker-core-admin:notifications') {
+            passes.push(() => task.fn(new AbortController().signal));
+          }
+        });
+        const gcpCore = createServiceFactory({
+          service: gcpCoreServiceRef,
+          deps: {},
+          factory: () =>
+            ({
+              settings: { clientsMode: 'google', directoryMode: 'http' },
+              clients: { cloudIdentityGroups: live.groups },
+              directory: {
+                getAccount: async (email: string) => ({
+                  email,
+                  activity: 'active',
+                  attributes: {},
+                }),
+              },
+              notifications: { id: 'x', send },
+            } as any),
+        });
+        const { server } = await start(
+          undefined,
+          [userEntity],
+          { ...live.data, app: { baseUrl: 'https://backstage.example.com/' } },
+          [gcpCore, scheduler.factory],
+        );
+        await request(server)
+          .post('/api/looker-core-admin/v1/requests')
+          .set(asUser)
+          .send({
+            requestType: 'grant',
+            groupId: 'dev:looker-alpha-viewers@example.com',
+            justification: 'Dashboards',
+          });
+        for (const pass of passes) await pass();
+        expect(send).toHaveBeenCalledWith(
+          expect.objectContaining({
+            to: ['user-001@example.com'],
+            topic: 'looker.requestApproved',
+            link: 'https://backstage.example.com/looker-core',
+          }),
+        );
+      });
+
       it('refuses a catalog e-mail outside the suite format and logs the address once, from the identity resolver', async () => {
         const { server, logger } = await start(undefined, [
           {
@@ -542,6 +727,25 @@ describe('lookerCoreAdminPlugin', () => {
         );
         expect(refused).toHaveLength(1);
         expect(refused[0][1]).toMatchObject({ source: 'identity' });
+      });
+
+      it('schedules the inactivity job only when it is switched on (#21)', async () => {
+        const scheduled = async (inactivity?: object) => {
+          const scheduler = mockServices.scheduler.mock();
+          await start(
+            undefined,
+            [userEntity],
+            { lookerCoreAdmin: { ...validSection, inactivity } },
+            [scheduler.factory],
+          );
+          return scheduler.scheduleTask.mock.calls.map(c => c[0].id);
+        };
+        expect(await scheduled()).not.toContain(
+          'looker-core-admin:looker-activity',
+        );
+        expect(await scheduled({ enabled: true })).toContain(
+          'looker-core-admin:looker-activity',
+        );
       });
 
       it('answers 401 without credentials on every route but health', async () => {
@@ -568,6 +772,9 @@ describe('lookerCoreAdminPlugin', () => {
         expect(
           scheduler.scheduleTask.mock.calls.map(c => c[0].id),
         ).not.toContain('looker-core-admin:looker-sync');
+        expect(
+          scheduler.scheduleTask.mock.calls.map(c => c[0].id),
+        ).not.toContain('looker-core-admin:notifications');
         expect(logger.error).toHaveBeenCalledWith(
           expect.stringContaining('migrations failed'),
         );

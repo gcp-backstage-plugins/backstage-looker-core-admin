@@ -415,4 +415,30 @@ describe('Approvals', () => {
     const said = await screen.findByText(/^Approved/);
     expect(said.closest('[data-status]')).toHaveAttribute('data-status', tone);
   });
+
+  it.each(['Approve', 'Reject'] as const)(
+    'reads the list again after %s, so that what was decided leaves it',
+    async name => {
+      const listApprovals = jest
+        .fn()
+        .mockResolvedValueOnce(items)
+        .mockResolvedValue([]);
+      await open({
+        listApprovals,
+        approveRequest: async () => accessRequest({ status: 'provisioned' }),
+        rejectRequest: async () => accessRequest({ status: 'rejected' }),
+      });
+      await userEvent.click(
+        screen.getByRole('button', { name: `${name}: ${WHO}` }),
+      );
+      const dialog = screen.getByRole('dialog');
+      if (name === 'Reject') {
+        await userEvent.type(within(dialog).getByRole('textbox'), 'No');
+      }
+      await userEvent.click(within(dialog).getByRole('button', { name }));
+      expect(await screen.findByText('Nothing to decide')).toBeInTheDocument();
+      expect(screen.getByText(/Come back here/)).toBeInTheDocument();
+      expect(screen.queryByText(/announced/)).not.toBeInTheDocument();
+    },
+  );
 });

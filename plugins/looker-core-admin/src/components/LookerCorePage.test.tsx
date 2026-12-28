@@ -1,5 +1,5 @@
 import { renderInTestApp, TestApiProvider } from '@backstage/test-utils';
-import { screen } from '@testing-library/react';
+import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { LookerApiError, lookerApiRef } from '../api';
 import {
@@ -195,5 +195,57 @@ describe('the page of the plugin', () => {
       'href',
       '/looker-core?view=second',
     );
+  });
+
+  it('links each view by its query, on the address the page is at', async () => {
+    const view = (id: string, label: string) => ({
+      id,
+      label,
+      allowed: () => true,
+      render: () => <p>{label}</p>,
+    });
+    await renderInTestApp(
+      <TestApiProvider apis={[[lookerApiRef, fakeApi()]]}>
+        <LookerCorePage views={[view('', 'First'), view('second', 'Second')]} />
+      </TestApiProvider>,
+      { routeEntries: ['/looker-core'] },
+    );
+    expect(await screen.findByRole('link', { name: 'Second' })).toHaveAttribute(
+      'href',
+      '/looker-core?view=second',
+    );
+  });
+
+  it('offers no choice of view with a single one, unless another was asked for', async () => {
+    const view = await renderPage(fakeApi());
+    expect(
+      screen.queryByRole('navigation', { name: 'Looker pages' }),
+    ).not.toBeInTheDocument();
+    view.unmount();
+    await renderPage(fakeApi(), '/looker-core?view=nothing');
+    expect(
+      screen.getByRole('navigation', { name: 'Looker pages' }),
+    ).toBeInTheDocument();
+  });
+
+  it('leaves the focus where the person put it while Retry runs', async () => {
+    let answer!: (value: ReturnType<typeof context>) => void;
+    const getContext = jest
+      .fn()
+      .mockRejectedValueOnce(new LookerApiError('X', 'Down', 503))
+      .mockImplementation(
+        () =>
+          new Promise(resolve => {
+            answer = resolve;
+          }),
+      );
+    await renderPage(fakeApi({ getContext }));
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    const elsewhere = document.createElement('button');
+    document.body.appendChild(elsewhere);
+    elsewhere.focus();
+    await act(async () => answer(context()));
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
   });
 });
