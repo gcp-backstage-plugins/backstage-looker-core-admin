@@ -3,6 +3,7 @@ import {
   createSimulatedCloudIdentityGroupsClient,
   type NotificationProvider,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { readLookerCoreAdminConfig } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
 import type { Knex } from 'knex';
 import { createLookerAuditLog } from '../database/auditLog';
@@ -295,6 +296,7 @@ describe.each(databases.eachSupportedId())(
           provider: { id: 'test', send },
         });
       return {
+        lookerFor,
         live,
         outbox,
         store,
@@ -990,6 +992,24 @@ describe.each(databases.eachSupportedId())(
       expect(to(MANAGER)[0].text).toContain(who(1));
     });
 
+    type H = Awaited<ReturnType<typeof setup>>;
+    const removals = async (h: H) =>
+      (await h.store.listRequests({})).filter(x => x.requestType === 'revoke');
+    /** The write reaches Google, its answer is lost. */
+    const lands = (h: H) => {
+      const real = h.groups.removeMember.bind(h.groups);
+      return jest
+        .spyOn(h.groups, 'removeMember')
+        .mockImplementationOnce(async (...args) => {
+          await real(...args);
+          throw new Error('timeout');
+        });
+    };
+    const sentTo = async (h: H, account: string) => {
+      await h.outbox();
+      return h.send.mock.calls.map(([m]) => m).filter(m => m.to[0] === account);
+    };
+
     /** A removal the job filed whose write was refused once. */
     async function refused(o: Opts = {}) {
       const h = await setup(o);
@@ -1000,9 +1020,7 @@ describe.each(databases.eachSupportedId())(
       expect((await h.run()).summary).toMatchObject({ removalPending: 1 });
       const retry = async () => {
         await h.service.retryApproved('system:retry');
-        const [r] = (await h.store.listRequests({})).filter(
-          x => x.requestType === 'revoke',
-        );
+        const [r] = await removals(h);
         return [r.status, await h.store.getSeat(ID, who(1))] as const;
       };
       return { h, remove, retry };
@@ -1112,6 +1130,307 @@ describe.each(databases.eachSupportedId())(
       await h.service.retryApproved('system:retry');
       expect(await h.store.getSeat(ID, who(1))).toBeUndefined();
       expect(await h.members()).toEqual([who(2)]);
+      const [mail] = await sentTo(h, who(1));
+      expect(mail.text).toContain('given to somebody else');
+    });
+
+    describe('what is true of a removal between its first try and its end', () => {
+      /** Filed by the job, the write not taken; `landed`: Google did it all the same. */
+      async function waiting(landed = false, o: Opts = {}) {
+        const h = await setup(o);
+        await h.seat(1, 90, warned());
+        if (landed) lands(h);
+        else {
+          jest
+            .spyOn(h.groups, 'removeMember')
+            .mockRejectedValueOnce(new Error('down'));
+        }
+        expect((await h.run()).summary).toMatchObject({ removalPending: 1 });
+        const retry = async (deadline?: number) => {
+          await h.service.retryApproved('system:retry', deadline);
+          return (await removals(h))[0].status;
+        };
+        const ask = (by: string) =>
+          h.service.createRequest(
+            by,
+            {
+              requestType: 'revoke',
+              groupId: ID,
+              targetEmail: who(1),
+              justification: 'x',
+            },
+            { isAdmin: true },
+          );
+        return { h, retry, ask };
+      }
+      const added = async () =>
+        (await knex(LOOKER_TABLES.audit)).filter(
+          a => a.action === 'looker.membership.add',
+        );
+
+      it('adds back whoever used the seat and was removed at Google all the same', async () => {
+        const { h, retry } = await waiting(true);
+        expect(await h.members()).toEqual([]);
+        h.looker[who(1)] = { login: ago(0) };
+        expect(await retry()).toBe('rejected');
+        expect(await h.members()).toEqual([who(1)]);
+        expect(await added()).toHaveLength(1);
+        expect(await h.store.getSeat(ID, who(1))).toBeDefined();
+      });
+
+      it('writes nothing for who is still a member', async () => {
+        const { h, retry } = await waiting();
+        h.looker[who(1)] = { login: ago(0) };
+        expect(await retry()).toBe('rejected');
+        expect(await added()).toHaveLength(0);
+      });
+
+      it('closes nothing while the membership cannot be read', async () => {
+        const { h, retry } = await waiting(true);
+        h.looker[who(1)] = { login: ago(0) };
+        const down = async () => {
+          throw new Error('down');
+        };
+        jest.spyOn(h.groups, 'listMembers').mockImplementation(down);
+        jest.spyOn(h.groups, 'lookupMember').mockImplementation(down);
+        expect(await retry()).toBe('approved');
+      });
+
+      it('closes nothing while the account cannot be added back, and does once it is', async () => {
+        const { h, retry } = await waiting(true);
+        h.looker[who(1)] = { login: ago(0) };
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockRejectedValueOnce(new Error('down'));
+        expect(await retry()).toBe('approved');
+        expect(await retry()).toBe('rejected');
+        expect(await h.members()).toEqual([who(1)]);
+      });
+
+      it('records the removal when Google refuses for good to take the account back', async () => {
+        const { h, retry } = await waiting(true);
+        h.looker[who(1)] = { login: ago(0) };
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockRejectedValueOnce(
+            new GcpCoreError('INVALID_REQUEST', 'no such account'),
+          );
+        expect(await retry()).toBe('revoked');
+        expect(await h.store.getSeat(ID, who(1))).toBeUndefined();
+      });
+
+      it.each([
+        ['an administrator', 'approver@example.com', ['was removed. Ask']],
+        ['the person', who(1), []],
+        ['the departure', 'system:looker-sync', []],
+      ])(
+        'lets %s take it over: one removal, its own words',
+        async (_n, by, words) => {
+          const { h, ask } = await waiting();
+          expect((await ask(by)).status).toBe('revoked');
+          expect(await removals(h)).toHaveLength(1);
+          const mails = await sentTo(h, who(1));
+          expect(mails).toHaveLength(words.length);
+          words.forEach((w, i) => expect(mails[i].text).toContain(w));
+          // The manager is told of removals for inactivity only.
+          expect(await sentTo(h, MANAGER)).toHaveLength(0);
+        },
+      );
+
+      it('refuses a second removal asked by somebody', async () => {
+        const { h, ask } = await waiting();
+        jest
+          .spyOn(h.groups, 'removeMember')
+          .mockRejectedValueOnce(new Error('down'));
+        await ask('approver@example.com');
+        await expect(ask('approver@example.com')).rejects.toMatchObject({
+          code: 'DUPLICATE_REQUEST',
+        });
+      });
+
+      it('keeps what took it over while the activity was being read', async () => {
+        const { h, retry, ask } = await waiting();
+        jest
+          .spyOn(h.groups, 'removeMember')
+          .mockRejectedValueOnce(new Error('down'));
+        h.looker[who(1)] = { login: ago(0) };
+        h.hooks.listUsers = async () => {
+          h.hooks.listUsers = undefined;
+          await ask('approver@example.com');
+        };
+        expect(await retry()).toBe('approved');
+        expect(await retry()).toBe('revoked');
+      });
+
+      const runs = async (h: H) =>
+        (await h.store.listJobRuns()).filter(
+          j => j.summary?.error === 'removal_not_confirmed',
+        );
+
+      it('gives up, and says it to the administrators, on an account Looker no longer names', async () => {
+        await knex(LOOKER_TABLES.jobRuns).del();
+        const { h, retry } = await waiting();
+        delete h.looker[who(1)];
+        // An answer that names nobody at all is a failed read.
+        h.looker[who(9)] = { login: ago(1) };
+        for (let i = 1; i < 8; i++) expect(await retry()).toBe('approved');
+        expect(await runs(h)).toHaveLength(0);
+        expect(await retry()).toBe('rejected');
+        expect(await runs(h)).toHaveLength(1);
+        expect(JSON.stringify(await runs(h))).not.toContain('@');
+        expect((await h.run()).summary).toMatchObject({
+          removed: 0,
+          removalPending: 0,
+        });
+      });
+
+      it('waits as long as Looker is down, or its row unreadable', async () => {
+        const { h, retry } = await waiting();
+        h.hooks.down = true;
+        for (let i = 0; i < 10; i++) expect(await retry()).toBe('approved');
+        h.hooks.down = false;
+        h.looker[who(1)] = { login: 'yesterday' };
+        for (let i = 0; i < 10; i++) expect(await retry()).toBe('approved');
+      });
+
+      it('drops it when the job was switched off', async () => {
+        const { h, retry } = await waiting();
+        h.live.opts = { enabled: false };
+        expect(await retry()).toBe('rejected');
+      });
+
+      it('warns nobody anew while it waits', async () => {
+        const { h } = await waiting();
+        h.send.mockClear();
+        await h.later(30);
+        expect((await h.run()).summary).toMatchObject({
+          warned1: 0,
+          warned2: 0,
+          removalPending: 1,
+        });
+        expect(h.send).not.toHaveBeenCalled();
+      });
+
+      it('reads Looker once a minute for all the retries, and not after its time', async () => {
+        const h = await setup();
+        for (const n of [1, 2]) await h.seat(n, 90, warned());
+        let reads = 0;
+        h.hooks.listUsers = async () => {
+          reads += 1;
+        };
+        let clock = NOW;
+        const recheck = createRemovalRecheck({
+          store: h.store,
+          config: config({}),
+          lookerFor: h.lookerFor,
+          logger: h.logger,
+          now: () => new Date(clock),
+        });
+        const ask = (n: number, deadline?: number) =>
+          recheck(
+            { groupId: ID, targetEmail: who(n), createdAt: ago(0) },
+            deadline,
+          );
+        expect([await ask(1), await ask(2)]).toEqual(['unused', 'unused']);
+        expect(reads).toBe(1);
+        clock += 61_000;
+        await ask(1);
+        expect(reads).toBe(2);
+        clock += 61_000;
+        expect(await ask(1, Date.now() - 1)).toBe('unknown');
+        expect(reads).toBe(2);
+        // A failed read is not kept.
+        h.hooks.down = true;
+        expect(await ask(1)).toBe('unknown');
+        h.hooks.down = false;
+        expect(await ask(1)).toBe('unused');
+      });
+
+      it('tells a manager removed for inactivity once', async () => {
+        const h = await setup();
+        await h.groups.addMember(GROUP, MANAGER);
+        h.looker[MANAGER] = { login: ago(90) };
+        await h.store.insertMembership({
+          userEmail: MANAGER,
+          groupId: ID,
+          source: 'portal',
+          provisionedAt: ago(200),
+          lastLoginAt: ago(90),
+          activityReadAt: ago(0),
+          ...warned(),
+        });
+        await h.run();
+        expect(await sentTo(h, MANAGER)).toHaveLength(1);
+      });
+
+      it('never removes before the last date told, whatever Google refuses', async () => {
+        for (let seed = 1; seed <= 12; seed++) {
+          let x = seed * 2654435761;
+          const random = (n: number) => {
+            x = (x * 1103515245 + 12345) % 2147483648;
+            return Math.floor((x / 2147483648) * n);
+          };
+          const h = await setup();
+          await h.seat(1, 20);
+          const remove = h.groups.removeMember.bind(h.groups);
+          // Google refuses for a while from the first write on, and now and then afterwards.
+          let days = 0;
+          let outage: number | undefined;
+          const length = 5 + random(60);
+          jest
+            .spyOn(h.groups, 'removeMember')
+            .mockImplementation(async (...args) => {
+              outage ??= days + length;
+              if (days < outage || random(3) === 0) throw new Error('down');
+              return remove(...args);
+            });
+          let told: string | undefined;
+          let mails = 0;
+          for (let i = 0; i < 120; i++) {
+            const step = 1 + random(12);
+            days += step;
+            await h.later(step);
+            const pending = (await removals(h)).some(
+              r => r.status === 'approved',
+            );
+            await h.run();
+            await h.service.retryApproved('system:retry');
+            const dates = h.send.mock.calls
+              .slice(mails)
+              .flatMap(([m]) =>
+                m.subject.startsWith('Your Looker access may be removed')
+                  ? [m.subject.slice(-10)]
+                  : [],
+              );
+            mails = h.send.mock.calls.length;
+            // While a removal waits, no other date is told.
+            expect([seed, pending ? dates : []]).toEqual([seed, []]);
+            told = dates.at(-1) ?? told;
+            if (!(await h.store.getSeat(ID, who(1)))) break;
+          }
+          expect(await h.store.getSeat(ID, who(1))).toBeUndefined();
+          expect([seed, dayOf(days) >= told!]).toEqual([seed, true]);
+        }
+      });
+    });
+
+    it('stops writing new dates at its time', async () => {
+      const h = await setup({ maxReclaimShare: 0.25 });
+      for (const n of [1, 2, 3, 4]) {
+        await h.seat(n, 100 - n, warned(100 - n));
+      }
+      const remove = h.groups.removeMember.bind(h.groups);
+      jest
+        .spyOn(h.groups, 'removeMember')
+        .mockImplementation(async (...args) => remove(...args));
+      h.send.mockImplementationOnce(async () => {
+        await new Promise(r => setTimeout(r, 2_100));
+        return { status: 'sent', provider: 'test' };
+      });
+      await h.run({}, Date.now() + 2_000);
+      expect(
+        h.send.mock.calls.filter(([m]) => m.text.includes('is now planned')),
+      ).toHaveLength(1);
     });
 
     it('gives each of two unequal environments under one ceiling one new date', async () => {

@@ -698,10 +698,10 @@ describe.each(databases.eachSupportedId())(
     });
 
     it.each([
-      ['system:looker-activity', 'was not used'],
+      ['system:looker-activity', 'given to somebody else'],
       [approver, 'given to somebody else'],
     ])(
-      'keeps what a pending removal by %s says through a replacement',
+      'says replaced of a pending removal by %s that a replacement takes over',
       async (by, words) => {
         const h = await setup();
         await h.service.createRequest(who(1), ask(who(1), VIEW));

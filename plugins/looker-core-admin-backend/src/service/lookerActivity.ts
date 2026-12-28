@@ -36,7 +36,7 @@ import type {
   StoredMembership,
   WarningPromise,
 } from '../database/LookerStore';
-import { AccessError, type AccessService } from './AccessService';
+import { AccessError, type AccessService, type SeatUse } from './AccessService';
 import type { DirectoryActivity } from './AccessService';
 import type { JobResult } from './jobs';
 import { freshActivity, type SyncDeps } from './lookerSync';
@@ -153,23 +153,30 @@ async function stillThere(o: ActivityDeps, seat: StoredMembership) {
   return current?.id === seat.id ? current : undefined;
 }
 
-type Look = (group: ManagedGroup) => ReturnType<typeof freshActivity>;
+type Look = ReturnType<typeof freshLook>;
 
-/** Looker read again, per environment, never more than a minute old. */
-function freshLook(o: ActivityDeps, now: () => Date): Look {
+/** Looker read again, per environment, never more than a minute old; a read that failed is not kept. */
+function freshLook(
+  o: Pick<ActivityDeps, 'lookerFor' | 'config' | 'logger'>,
+  now: () => Date,
+) {
   const reads = new Map<
     string,
     { at: number; read: ReturnType<typeof freshActivity> }
   >();
-  return group => {
+  return (group: ManagedGroup, deadline?: number) => {
     const known = reads.get(group.env);
     if (known && now().getTime() - known.at < FRESH_MS) return known.read;
     const client = o.lookerFor(group.env);
     const read =
       typeof client === 'string'
         ? Promise.resolve(undefined)
-        : freshActivity(client, o.config, o.logger, o.deadline);
-    reads.set(group.env, { at: now().getTime(), read });
+        : freshActivity(client, o.config, o.logger, deadline);
+    const entry = { at: now().getTime(), read };
+    reads.set(group.env, entry);
+    read.then(seen => {
+      if (!seen && reads.get(group.env) === entry) reads.delete(group.env);
+    });
     return read;
   };
 }
@@ -236,6 +243,12 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
   const toWarn: Array<Candidate & { warning: Warning }> = [];
   const due: Candidate[] = [];
   const today = day(now().getTime());
+  // A removal already filed is the retries' work: until it ends, its seat is warned of nothing new.
+  const filed = new Set(
+    (await o.store.listRequests({ statuses: ['approved'] }))
+      .filter(r => r.requestType === 'revoke')
+      .map(r => `${r.groupId} ${r.targetEmail}`),
+  );
   for (const read of all) {
     const group = groups.get(read.groupId);
     if (!group) continue;
@@ -248,6 +261,10 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
         if (await cancelWarnings(o, read)) counts.warningsCancelled += 1;
         else counts.changedMeanwhile += 1;
       }
+      continue;
+    }
+    if (filed.has(`${group.id} ${read.userEmail}`)) {
+      counts.removalPending += 1;
       continue;
     }
     const policy = o.config.tiers[group.roleTier]?.inactivityPolicy;
@@ -315,12 +332,6 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     else await warn(o, p, p.warning, now(), counts);
   }
 
-  // A removal already filed is the retries' work, not a new one.
-  const filed = new Set(
-    (await o.store.listRequests({ statuses: ['approved'] }))
-      .filter(r => r.requestType === 'revoke')
-      .map(r => `${r.groupId} ${r.targetEmail}`),
-  );
   const ceilingOf = (seats: number) =>
     Math.max(1, Math.floor(seats * o.config.inactivity.maxReclaimShare));
   const inAll = ceilingOf(counts.seats);
@@ -332,10 +343,6 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
   // The longest idle first.
   for (const p of due.sort((a, b) => a.last - b.last)) {
     if (late()) break;
-    if (filed.has(`${p.group.id} ${p.seat.userEmail}`)) {
-      counts.removalPending += 1;
-      continue;
-    }
     const env = p.group.env;
     const inEnv = ceilingOf(held.get(env)!);
     if ((used.get(env) ?? 0) >= inEnv || usedInAll >= inAll) {
@@ -579,12 +586,14 @@ export function createRemovalRecheck(o: {
   config: LookerCoreAdminConfig;
   lookerFor: SyncDeps['lookerFor'];
   logger: LoggerService;
+  now?: () => Date;
 }) {
-  return async (removal: {
-    groupId: string;
-    targetEmail: string;
-    createdAt: string;
-  }): Promise<'unused' | 'used' | 'unknown'> => {
+  // Shared by the retries of a run: Looker is read once a minute, not once a removal.
+  const look = freshLook(o, o.now ?? (() => new Date()));
+  return async (
+    removal: { groupId: string; targetEmail: string; createdAt: string },
+    deadline?: number,
+  ): Promise<SeatUse> => {
     const group = await o.store.getGroup(removal.groupId);
     const seat = await o.store.getSeat(removal.groupId, removal.targetEmail);
     if (!group || !seat) return 'unused';
@@ -596,12 +605,11 @@ export function createRemovalRecheck(o: {
     ) {
       return 'used';
     }
-    const client = o.lookerFor(group.env);
-    if (typeof client === 'string') return 'unknown';
-    const fresh = await freshActivity(client, o.config, o.logger);
+    if (deadline !== undefined && Date.now() >= deadline) return 'unknown';
+    const fresh = await look(group, deadline);
     const seen = fresh?.get(seat.userEmail);
     if (!fresh || seen === null) return 'unknown';
-    if (!seen && (seat.lastLoginAt || seat.lastQueryAt)) return 'unknown';
+    if (!seen && (seat.lastLoginAt || seat.lastQueryAt)) return 'unnamed';
     const latest = Math.max(
       lastUse(seat),
       lastUse({ ...seat, ...(seen ?? {}) }),
@@ -638,7 +646,7 @@ async function reclaim(
     await block(o, p);
     return 'kept';
   }
-  const fresh = await look(p.group);
+  const fresh = await look(p.group, o.deadline);
   const seen = fresh?.get(p.seat.userEmail);
   // Not readable now, or an account with a known use that Looker no longer names: no removal.
   if (!fresh || seen === null) {

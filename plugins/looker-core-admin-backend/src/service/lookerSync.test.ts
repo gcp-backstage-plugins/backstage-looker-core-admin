@@ -272,6 +272,18 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
     });
   });
 
+  it('gives the retries of removals a time limit of their own', async () => {
+    const h = await setup();
+    const retried = jest.spyOn(h.deps.service, 'retryApproved');
+    await h.run();
+    expect(retried).toHaveBeenCalledWith(
+      'system:looker-sync',
+      expect.any(Number),
+    );
+    const [, deadline] = retried.mock.calls[0];
+    expect(deadline! - Date.now()).toBeLessThanOrEqual(5 * 60_000);
+  });
+
   it('hands a large group to the database a thousand rows at a time', async () => {
     const h = await setup();
     const many = Array.from({ length: 2500 }, (_, i) => ({

@@ -230,10 +230,16 @@ warning at `warn1Days`, a final one at `warn2Days` (the group manager is told to
 list. The person removed and the group manager get one e-mail each, the `seatRemoved` event of "E-mails" (none if it is
 switched off), also when the removal is written by a retry.
 
-**A removal Google did not take is tried again**, by the sync. For inactivity, Looker is read again before that: whoever
-signed in or ran a query meanwhile (or became an exception, or if the job was switched off) keeps the seat, the removal
-is closed (`looker.request.reject`, reason `USED_SINCE`) and the warnings are cancelled. Unreadable Looker: nothing is
-written, the next retry looks again. A removal a replacement counts on is written whatever the activity.
+**A removal Google did not take is tried again**, by the sync. Until it ends, its seat gets no new warning and no new
+date. For inactivity, Looker is read again first (once a minute for all, within five minutes a run; unreadable: nothing
+is written). Whoever signed in or ran a query meanwhile (or became an exception, or if the job was switched off) keeps
+the seat: the membership is read at Google, added back if the removal had landed after all (audited
+`looker.membership.add`), and only then is the removal closed (`USED_SINCE`); what cannot be read or added back is tried
+again, and an account Google refuses to take back is recorded as removed. An account Looker no longer names is given up
+after eight retries (about a day): closed (`ACCOUNT_NOT_NAMED`) and shown as a failed `looker-activity` run,
+`removal_not_confirmed`, at `GET /v1/admin/jobs`: check it and remove the seat if needed. **Another reason takes a
+waiting inactivity removal over**: a departure, the person's or an administrator's own removal (audited
+`looker.request.take_over`), or a replacement; it is then written whatever the activity, with that reason's e-mail.
 
 **The date told is kept.** Each warning gives the first day a removal can happen and is stored with it: nothing is
 removed before that day, whatever the settings become (a shorter delay applies to new warnings only, a longer one at
