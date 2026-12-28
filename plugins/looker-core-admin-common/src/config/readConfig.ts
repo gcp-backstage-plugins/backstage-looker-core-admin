@@ -109,6 +109,8 @@ export interface LookerCoreAdminConfig {
   schedule: { syncCron: string; activityCron: string };
   sync: SyncConfig;
   inactivity: InactivityConfig;
+  /** Days the runs of the jobs are kept: their summaries may name people. */
+  jobRunRetentionDays: number;
   /** Which events are told; all of them by default. */
   notifications: Record<NotificationEvent, boolean>;
   /**
@@ -312,6 +314,7 @@ const schema = z.strictObject({
       activityCron: z.string().optional(),
     })
     .optional(),
+  jobRunRetentionDays: configNumber(90, { min: 1 }).optional(),
   inactivity: z
     .strictObject({
       enabled: flag.optional(),
@@ -702,6 +705,7 @@ export function readLookerCoreAdminConfig(
         shadowMode: c.inactivity?.shadowMode ?? true,
         reclaimNeverSignedIn: c.inactivity?.reclaimNeverSignedIn ?? false,
       },
+      jobRunRetentionDays: c.jobRunRetentionDays ?? 90,
       notifications: Object.fromEntries(
         NOTIFICATION_EVENTS.map(event => [
           event,

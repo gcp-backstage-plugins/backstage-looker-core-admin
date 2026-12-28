@@ -247,8 +247,8 @@ is done.
 
 **The date told is kept.** Each warning gives the first day a removal can happen and is stored with it: nothing is
 removed before that day, whatever the settings become (a shorter delay applies to new warnings only, a longer one at
-once). Making somebody an exception withdraws the warnings, tells them (and the group manager told of the final one)
-that the date no longer holds, and keeps it: taken off again, the new warnings give no sooner one. Using Looker again cancels the warnings, and a new idle period needs new ones. A final warning still not acted
+once). Making somebody an exception withdraws the warnings, tells them (and, in a summary, the group manager) that the
+date no longer holds, and keeps it: taken off again, the new warnings give no sooner one. Using Looker again cancels the warnings, and a new idle period needs new ones. A final warning still not acted
 on 14 days after its date expires and is sent again. `GET /v1/me` gives each seat its `warnedAt` and
 `removalNotBefore`; warnings are in the audit log.
 
@@ -299,7 +299,8 @@ seats granted through the plugin are warned or removed.
 3. **Inactivity on, in its shadow mode:** `inactivity.enabled: true`, `shadowMode` left `true`, with your real delays.
    Run it at least as long as the largest `warn1Days` (after `graceDays`), counted from the grants. Access goes on being
    given and nothing is told. Each run (`POST /v1/admin/activity`, then its job run) says who would be warned, in
-   `would`: account, group, idle days and the earliest removal date (the first 200; `wouldWarn` counts all).
+   `would`: account, group, idle days and the earliest removal date (the first 200; `wouldWarn` counts all). The runs
+   name people: they are deleted after `jobRunRetentionDays` (default 90).
    **Not empty:** `seats`, with `notRead` at 0, and at the end names in `would` that you can explain one by one. Also:
    `seats.unconfirmed` in the sync's summary, and no seat holder under another address in `GET /v1/drift`. **Stop** if a
    name surprises you.
@@ -320,10 +321,11 @@ seats granted through the plugin are warned or removed.
    expect.
 
 **Turning it off** (`inactivity.enabled: false`, or `shadowMode` back to `true`, and restart): at the next sync (five
-minutes after the start) every standing warning is taken back; the person, and the group manager told of a final
-warning, are mailed that the date no longer holds; the date is gone, and an old warning no longer counts if it is turned
-on again. An inactivity removal still waiting is dropped at its next retry. While the plugin's own `shadowMode` is on,
-nothing is sent or taken back.
+minutes after the start) every standing warning is taken back; the date is gone, and an old warning no longer counts if
+it is turned on again. An inactivity removal still waiting is dropped at its next retry. The mails saying so leave through
+the outbox, a hundred a minute: one to each person, and **one summary to each group manager** told of final warnings,
+counting the seats of their groups. Each is checked as it leaves (dropped if warned anew meanwhile) and tried again for
+seven days like the others. While the plugin's own `shadowMode` is on, nothing is sent or taken back.
 
 **To go back** to a version without this job: remove `lookerCoreAdmin.inactivity` from the configuration (the older
 version refuses keys it does not know and does not start). On a database that holds the migration it starts degraded:
@@ -467,8 +469,9 @@ Register `templates/scaffolder/*/template.yaml` as catalog locations, and set `s
   tables) and restart.
 - Grant the Backstage permissions of [docs/iam-permissions.md](docs/iam-permissions.md#backstage-permissions) in your
   permission policy, then call `GET /api/looker-core-admin/v1/me` signed in: it returns your e-mail.
-- In shadow mode, compare the seat counts, drift findings and idle lists with Looker's Users page; only then set
-  `shadowMode: false` (and `gcpCore.shadowMode: false`, Phase 2).
+- In shadow mode no seat exists, so there is no seat count nor idle figure to compare: check the drift findings
+  (`GET /v1/drift`) and the unseated members against Looker's Users page, then set `shadowMode: false` (and
+  `gcpCore.shadowMode: false`, Phase 2). Seats and their activity appear from then on ("Switching it on").
 
 ### A removal that keeps failing
 

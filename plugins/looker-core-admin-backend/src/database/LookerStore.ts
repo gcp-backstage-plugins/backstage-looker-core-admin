@@ -295,6 +295,16 @@ function toMembership(r: any): StoredMembership {
 }
 
 /** Pieces of a list small enough for one query. */
+const toNotice = (r: any): StoredNotice => ({
+  id: Number(r.id),
+  event: r.event,
+  requestId: r.request_id,
+  recipient: r.recipient,
+  vars: json(r.vars_json),
+  createdAt: iso(r.created_at)!,
+  attempts: Number(r.attempts),
+});
+
 // Small enough that building one query does not keep the process busy: the hand is given back between batches.
 function chunked<T>(list: readonly T[], size = 1000): T[][] {
   return Array.from({ length: Math.ceil(list.length / size) }, (_, i) =>
@@ -682,6 +692,11 @@ export class LookerStore {
     return rows.map(r => r.recipient as string);
   }
 
+  /** Deletes the runs started before `before`: their summaries may name people. */
+  async purgeJobRuns(before: Date): Promise<void> {
+    await this.db(T.jobRuns).where('started_at', '<', before).delete();
+  }
+
   /** Runs still `running` while their lock is free died with their process. */
   async closeInterruptedRuns(job: string, except: string): Promise<void> {
     await this.db(T.jobRuns)
@@ -717,21 +732,64 @@ export class LookerStore {
       .ignore();
   }
 
+  /**
+   * Queues a message that can be true again later (a warning taken back a second time): the earlier one of the same
+   * event, subject and recipient is replaced. `notBefore` holds it.
+   */
+  async enqueueAgain(notice: {
+    event: string;
+    requestId: string;
+    recipient: string;
+    vars: Record<string, unknown>;
+    at: string;
+    notBefore?: string;
+  }): Promise<void> {
+    await this.db(T.outbox)
+      .insert({
+        event: notice.event,
+        request_id: notice.requestId,
+        recipient: normalizeEmail(notice.recipient),
+        vars_json: JSON.stringify(notice.vars),
+        created_at: notice.at,
+        next_attempt_at: notice.notBefore ?? notice.at,
+        attempts: 0,
+        done_at: null,
+        outcome: null,
+      })
+      .onConflict(['event', 'request_id', 'recipient'])
+      .merge();
+  }
+
+  /** Releases the held messages of an event that were never tried. */
+  async releaseNotices(event: string, at: string): Promise<void> {
+    await this.db(T.outbox)
+      .where({ event, attempts: 0 })
+      .whereNull('done_at')
+      .where('next_attempt_at', '>', at)
+      .update({ next_attempt_at: at });
+  }
+
+  /** Every message of an event due for one recipient, however many. */
+  async noticesWaiting(
+    event: string,
+    recipient: string,
+    now: string,
+  ): Promise<StoredNotice[]> {
+    const rows = await this.db(T.outbox)
+      .where({ event, recipient })
+      .whereNull('done_at')
+      .where('next_attempt_at', '<=', now)
+      .orderBy('id');
+    return rows.map(toNotice);
+  }
+
   async dueNotices(now: string, limit = 100): Promise<StoredNotice[]> {
     const rows = await this.db(T.outbox)
       .whereNull('done_at')
       .where('next_attempt_at', '<=', now)
       .orderBy('id')
       .limit(limit);
-    return rows.map(r => ({
-      id: Number(r.id),
-      event: r.event,
-      requestId: r.request_id,
-      recipient: r.recipient,
-      vars: json(r.vars_json),
-      createdAt: iso(r.created_at)!,
-      attempts: Number(r.attempts),
-    }));
+    return rows.map(toNotice);
   }
 
   /** Takes a message for one attempt and dates the next; false when another instance has it. */

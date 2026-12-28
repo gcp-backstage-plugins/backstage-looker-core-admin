@@ -7,7 +7,8 @@
 
 - Playbook: the order to switch the inactivity on, what must not be empty at each step, and when to stop (#110).
 - Warnings that no longer stand (an exception, the job switched off or back in its shadow mode) are taken back, and the
-  person and the group manager are told (#110).
+  person is told, and the group manager in one summary, through the outbox (#110).
+- `lookerCoreAdmin.jobRunRetentionDays` (default 90): older job runs are deleted; a shadow run names accounts (#110).
 
 ### Fixed
 

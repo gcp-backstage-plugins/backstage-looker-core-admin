@@ -216,6 +216,12 @@ export interface Config {
       reclaimNeverSignedIn?: boolean;
     };
 
+    /**
+     * Days the runs of the jobs are kept: their summaries may name people. Default 90.
+     * @visibility backend
+     */
+    jobRunRetentionDays?: number;
+
     /** Schedules of the lifecycle jobs (cron, UTC). */
     schedule?: {
       /** @default "0 *\/3 * * *" */

@@ -63,7 +63,7 @@ answers 403 with the suite error envelope.
 | `looker.user.replace` | `POST /v1/replacements` | the caller must also be the group manager or hold `looker.admin.manage` |
 | `looker.reporting.read` | `GET /v1/reporting/summary`, `GET /v1/reporting/export.csv` | |
 | `looker.admin.read` | `GET /v1/drift`, `GET /v1/audit`, `GET /v1/requests?scope=all` | |
-| `looker.admin.read` | `GET /v1/admin/jobs`, `GET /v1/admin/jobs/{id}` | what each job run read and did; counts, no address |
+| `looker.admin.read` | `GET /v1/admin/jobs`, `GET /v1/admin/jobs/{id}` | what each job run read and did. A run of the inactivity in its shadow mode names accounts (`would`, up to 200): runs are deleted after `jobRunRetentionDays` (90) |
 | `looker.admin.manage` | `POST /v1/admin/sync`, `POST /v1/admin/activity` | also lifts the approver and manager checks above |
 
 **Warning**: with the permission framework disabled (`permission.enabled: false`) or an allow-all policy, every

@@ -693,6 +693,13 @@ describe('lookerCoreAdmin.inactivity (#21)', () => {
     ]);
   });
 
+  it('keeps the job runs, which may name people, 90 days unless told otherwise', () => {
+    const days = (extra: object) =>
+      (parsed(extra) as any).config.jobRunRetentionDays;
+    expect([days({}), days({ jobRunRetentionDays: 7 })]).toEqual([90, 7]);
+    expect(parsed({ jobRunRetentionDays: 0 })).not.toHaveProperty('config');
+  });
+
   it('refuses a delay longer than the queries Looker keeps, once switched on', () => {
     const on = (reclaimDays: number, enabled = true) =>
       JSON.stringify(

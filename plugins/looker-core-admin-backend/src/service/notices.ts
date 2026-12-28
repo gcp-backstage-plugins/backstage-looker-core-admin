@@ -29,6 +29,13 @@ const LONGEST_VALUE = 500;
 /** The recipient of a request that nobody can be asked to decide. */
 const NOBODY = '';
 
+/**
+ * A warning of inactivity taken back: to the person, and to their group manager. Not events an adopter switches off,
+ * like the warnings themselves. Their `requestId` is the seat.
+ */
+export const WARNING_WITHDRAWN = 'warningWithdrawn';
+export const WARNING_WITHDRAWN_TEAM = 'warningWithdrawnTeam';
+
 /** The job of the runs that say who could not be told, read at `GET /v1/admin/jobs`. */
 export const NOTICE_JOB = 'looker-notifications';
 /** From this many failures in a row, about a quarter of an hour, the administrators are told. */
@@ -338,12 +345,30 @@ export async function sendNotices(o: SendNoticesOptions): Promise<void> {
       new Date(now.getTime() + delay).toISOString(),
     );
     if (!taken) continue;
-    const outcome = await deliver(o, notice, now);
+    // One summary for a manager: every row waiting for them goes with this one.
+    const together = [notice];
+    if (notice.event === WARNING_WITHDRAWN_TEAM) {
+      for (const other of await o.store.noticesWaiting(
+        notice.event,
+        notice.recipient,
+        now.toISOString(),
+      )) {
+        const mine = await o.store.claimNotice(
+          other.id,
+          now.toISOString(),
+          new Date(now.getTime() + delay).toISOString(),
+        );
+        if (mine) together.push(other);
+      }
+    }
+    const outcome = await deliver(o, together, now);
     if (!outcome) {
       missed.failing ||= notice.attempts + 1 >= FAILURES_TOLD;
       continue;
     }
-    await o.store.finishNotice(notice.id, outcome, clock().toISOString());
+    for (const done of together) {
+      await o.store.finishNotice(done.id, outcome, clock().toISOString());
+    }
     if (outcome === 'unreached') missed.unreached++;
     if (outcome === 'abandoned') missed.abandoned.push(notice.recipient);
   }
@@ -397,13 +422,20 @@ async function report(
 /** The final outcome of a message, or `undefined` to try it again later. */
 async function deliver(
   o: SendNoticesOptions,
-  notice: StoredNotice,
+  together: StoredNotice[],
   now: Date,
 ): Promise<Outcome | undefined> {
+  const notice = together[0];
   const event = notice.event as NotificationEvent;
   const vars = notice.vars as NoticeVars;
+  const withdrawal =
+    notice.event === WARNING_WITHDRAWN ||
+    notice.event === WARNING_WITHDRAWN_TEAM;
   // Switched off since it was queued, or nothing is really done (shadow mode).
-  if (!o.config.notifications[event] || shadowed(o.config, vars.env)) {
+  if (
+    (!withdrawal && !o.config.notifications[event]) ||
+    shadowed(o.config, vars.env)
+  ) {
     return 'skipped';
   }
   const about = `Notification ${event} of request ${notice.requestId}`;
@@ -416,6 +448,22 @@ async function deliver(
     now.getTime() - Date.parse(notice.createdAt) > NOTICE_DAYS * DAY_MS;
   let failure = 'not delivered';
   try {
+    if (withdrawal) {
+      const words = await renderWithdrawal(o.store, together);
+      if (!words) return 'skipped';
+      const result = await o.provider.send({
+        to: [notice.recipient],
+        ...words,
+        link: o.link,
+        topic: 'looker.inactivity',
+      });
+      if (result.status === 'sent') return 'sent';
+      if (result.status === 'skipped') {
+        return result.reason === 'no-recipient' ? unreached() : 'skipped';
+      }
+      o.logger.warn(`${about}: ${failure}${expired ? '; given up' : ''}`);
+      return expired ? 'abandoned' : undefined;
+    }
     const request = await o.store.getRequest(notice.requestId);
     if (!request) return 'skipped';
     if (event === 'accessInPlace') {
@@ -459,4 +507,51 @@ async function deliver(
   }
   o.logger.warn(`${about}: ${failure}${expired ? '; given up' : ''}`);
   return expired ? 'abandoned' : undefined;
+}
+
+/** What is still true of warnings taken back when the message leaves: a seat warned anew is dropped. */
+async function renderWithdrawal(
+  store: LookerStore,
+  rows: StoredNotice[],
+): Promise<NoticeText | undefined> {
+  const still = [];
+  for (const row of rows) {
+    const v = row.vars as WithdrawalVars;
+    const seat = await store.getSeat(v.group, v.account);
+    if (seat?.id === v.seatId && !seat.warn1SentAt && !seat.warn2SentAt) {
+      still.push(v);
+    }
+  }
+  if (!still.length) return undefined;
+  if (rows[0].event === WARNING_WITHDRAWN) {
+    const [v] = still;
+    const announced = v.date ? `, announced for on or after ${v.date},` : '';
+    return {
+      subject: 'Your Looker access is no longer planned for removal',
+      text: `The removal of your unused Looker access (${v.about})${announced} no longer stands: nothing is removed without a new warning.\n`,
+    };
+  }
+  // Their own groups only, counted: the final warnings named the people.
+  const byGroup = new Map<string, number>();
+  for (const v of still) byGroup.set(v.about, (byGroup.get(v.about) ?? 0) + 1);
+  const n = still.length;
+  return {
+    subject:
+      n === 1
+        ? 'A Looker seat of your team is no longer planned for removal'
+        : `${n} Looker seats of your team are no longer planned for removal`,
+    text: `The removal of unused Looker access announced to you no longer stands:\n${[
+      ...byGroup,
+    ]
+      .map(([group, count]) => `- ${group}: ${count}`)
+      .join('\n')}\n`,
+  };
+}
+
+interface WithdrawalVars {
+  about: string;
+  group: string;
+  account: string;
+  seatId: string;
+  date?: string;
 }

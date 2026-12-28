@@ -37,6 +37,7 @@ import type {
   WarningPromise,
 } from '../database/LookerStore';
 import { AccessError, type AccessService, type SeatUse } from './AccessService';
+import { WARNING_WITHDRAWN, WARNING_WITHDRAWN_TEAM } from './notices';
 import type { DirectoryActivity } from './AccessService';
 import type { JobResult } from './jobs';
 import { freshActivity, type SyncDeps } from './lookerSync';
@@ -245,7 +246,6 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
 
   const withdrawn = await withdrawStandingWarnings(o);
   counts.warningsCancelled += withdrawn.warningsCancelled;
-  counts.notDelivered += withdrawn.notDelivered;
 
   const groups = new Map(
     (await o.store.listGroups({ activeOnly: true })).map(g => [g.id, g]),
@@ -512,66 +512,93 @@ async function send(
 const SEEN =
   'Looker can take up to 12 hours to report it: do it at least one day before.';
 
+/** How long the summaries of the managers wait for the last seat, should the job stop on the way. */
+const SUMMARY_HOLD_MS = 15 * 60_000;
+
 /**
- * Takes back the warnings that must no longer stand, and says it to the person (and to the group manager, told of the
- * final one): an exception now, or the inactivity switched off or back in its shadow mode. For an exception the date
- * told is kept, never to be undercut later; otherwise nothing of the old warning counts again. In a shadow mode of the
- * plugin nothing is sent, so nothing is taken back here.
+ * Takes back the warnings that must no longer stand, and queues what says it to the person (and to the group manager,
+ * told of the final one), in the same transaction as each change: an exception now, or the inactivity switched off or
+ * back in its shadow mode. Nothing is sent here: the outbox does, and each manager gets one summary. For an exception
+ * the date told is kept, never to be undercut later; otherwise nothing of the old warning counts again. In a shadow
+ * mode of the plugin nothing is sent, so nothing is taken back here.
  */
 export async function withdrawStandingWarnings(
-  o: Pick<
-    ActivityDeps,
-    'store' | 'config' | 'notifications' | 'writesRefused' | 'link' | 'logger'
-  >,
+  o: Pick<ActivityDeps, 'store' | 'config' | 'writesRefused' | 'now'>,
 ) {
-  const counts = { warningsCancelled: 0, notDelivered: 0 };
+  const counts = { warningsCancelled: 0 };
+  const now = o.now ?? (() => new Date());
   const off = nothingPlanned(o.config);
-  for (const seat of await o.store.listSeats({})) {
-    if (!seat.warn1SentAt && !seat.warn2SentAt) continue;
+  const standing = (await o.store.listSeats({})).filter(
+    s =>
+      (s.warn1SentAt || s.warn2SentAt) &&
+      (off || o.config.inactivity.exceptions.includes(s.userEmail)),
+  );
+  if (!standing.length) return counts;
+  const groups = new Map(
+    (await o.store.listGroups({ activeOnly: true })).map(g => [g.id, g]),
+  );
+  // A removal somebody asked for still happens: nothing to take back then.
+  const asked = await removalsAsked(o.store);
+  for (const seat of standing) {
+    const group = groups.get(seat.groupId);
+    if (!group || platformShadow(o, group)) continue;
     const excepted = o.config.inactivity.exceptions.includes(seat.userEmail);
-    if (!off && !excepted) continue;
-    const group = await o.store.getGroup(seat.groupId);
-    if (!group?.active || platformShadow(o, group)) continue;
-    const written = await o.store.updateSeatIfUnchanged(seat, {
-      warn1SentAt: null,
-      warn2SentAt: null,
-      status: 'active',
-      ...(excepted ? {} : { warning: null }),
+    const at = now().toISOString();
+    const vars = {
+      env: group.env,
+      about: describe(o, group),
+      group: group.id,
+      account: seat.userEmail,
+      seatId: seat.id,
+      ...(seat.warning ? { date: seat.warning.removalNotBefore } : {}),
+    };
+    const written = await o.store.transaction(async tx => {
+      const changed = await tx.updateSeatIfUnchanged(seat, {
+        warn1SentAt: null,
+        warn2SentAt: null,
+        status: 'active',
+        ...(excepted ? {} : { warning: null }),
+      });
+      if (!changed) return false;
+      if (asked.has(`${group.id} ${seat.userEmail}`)) return true;
+      await tx.enqueueAgain({
+        event: WARNING_WITHDRAWN,
+        requestId: seat.id,
+        recipient: seat.userEmail,
+        vars,
+        at,
+      });
+      const manager = group.managerEmail;
+      if (seat.warn2SentAt && manager && manager !== seat.userEmail) {
+        await tx.enqueueAgain({
+          event: WARNING_WITHDRAWN_TEAM,
+          requestId: seat.id,
+          recipient: manager,
+          vars,
+          at,
+          notBefore: new Date(now().getTime() + SUMMARY_HOLD_MS).toISOString(),
+        });
+      }
+      return true;
     });
-    if (!written) continue;
-    counts.warningsCancelled += 1;
-    // A removal somebody asked for still happens: nothing to take back then.
-    const waiting = (
-      await o.store.listRequests({
-        statuses: ['approved'],
-        groupIds: [group.id],
-        targetEmail: seat.userEmail,
-      })
-    ).find(r => r.requestType === 'revoke');
-    if (waiting && (await o.store.removalCause(waiting.id)) !== 'inactivity') {
-      continue;
-    }
-    const about = describe(o, group);
-    const date = seat.warning?.removalNotBefore;
-    const announced = date ? `, announced for on or after ${date},` : '';
-    const sent = await send(
-      o,
-      seat.userEmail,
-      'Your Looker access is no longer planned for removal',
-      `The removal of your unused Looker access (${about})${announced} no longer stands: nothing is removed without a new warning.\n`,
-    );
-    if (!sent) counts.notDelivered += 1;
-    const manager = group.managerEmail;
-    if (seat.warn2SentAt && manager && manager !== seat.userEmail) {
-      await send(
-        o,
-        manager,
-        'A Looker seat of your team is no longer planned for removal',
-        `The removal of the unused Looker access of ${seat.userEmail} (${about})${announced} no longer stands.\n`,
-      );
+    if (written) counts.warningsCancelled += 1;
+  }
+  await o.store.releaseNotices(WARNING_WITHDRAWN_TEAM, now().toISOString());
+  return counts;
+}
+
+/** The seats whose removal somebody asked for, and is still to be written. */
+async function removalsAsked(store: LookerStore) {
+  const asked = new Set<string>();
+  for (const r of await store.listRequests({ statuses: ['approved'] })) {
+    if (
+      r.requestType === 'revoke' &&
+      (await store.removalCause(r.id)) !== 'inactivity'
+    ) {
+      asked.add(`${r.groupId} ${r.targetEmail}`);
     }
   }
-  return counts;
+  return asked;
 }
 
 async function warn(

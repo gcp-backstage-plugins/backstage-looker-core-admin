@@ -280,9 +280,8 @@ describe.each(databases.eachSupportedId())(
         withdrawStandingWarnings({
           store,
           config: config({ ...o, ...changed }),
-          notifications: { id: 'test', send },
           writesRefused: o.writesRefused,
-          logger,
+          now,
         });
       /** A new day, the activity read again that morning. */
       const later = async (days: number) => {
@@ -928,6 +927,14 @@ describe.each(databases.eachSupportedId())(
         expect(await h.members()).toEqual([who(1), who(2), who(3)]);
       });
 
+      it('names the first 200 and counts them all', async () => {
+        const h = await setup({ inactivityShadow: true });
+        for (let n = 1; n <= 201; n += 1) await h.seat(n, 90);
+        const { summary } = await h.run();
+        expect(summary.wouldWarn).toBe(201);
+        expect(summary.would).toHaveLength(200);
+      });
+
       it('counts for nothing once it is left: warned anew, the whole delay', async () => {
         const h = await setup({ inactivityShadow: true });
         await h.seat(1, 90);
@@ -953,11 +960,16 @@ describe.each(databases.eachSupportedId())(
         const h = await warnedSeat();
         await h.withdraw(off);
         await h.withdraw(off);
+        // Nothing leaves in the time of the job that takes back.
+        expect(h.send).not.toHaveBeenCalled();
+        await h.outbox();
         expect(h.mails()).toEqual([
           `${who(1)} Your Looker access is no longer planned for removal`,
           `${MANAGER} A Looker seat of your team is no longer planned for removal`,
         ]);
-        expect(h.send.mock.calls[1][0].text).toContain(who(1));
+        expect(h.send.mock.calls[1][0].text).toContain(
+          'Env A, domain-alpha, Viewer: 1',
+        );
         const [seat] = await h.store.listSeats({});
         expect([seat.status, seat.warn2SentAt, seat.warning]).toEqual([
           'active',
@@ -982,6 +994,7 @@ describe.each(databases.eachSupportedId())(
         h.live.opts = off;
         await h.withdraw(off);
         await h.service.retryApproved();
+        await h.outbox();
         expect(await h.members()).toEqual([who(1)]);
         expect(h.mails().filter(m => m.startsWith(who(1)))).toHaveLength(1);
       });
@@ -1001,6 +1014,7 @@ describe.each(databases.eachSupportedId())(
       await h.run();
       h.send.mockClear();
       await h.withdraw({ enabled: false });
+      await h.outbox();
       expect(h.mails()).toEqual([
         `${who(1)} Your Looker access is no longer planned for removal`,
       ]);
@@ -1018,6 +1032,7 @@ describe.each(databases.eachSupportedId())(
       await h.seat(1, 90, warned());
       await h.withdraw({ exceptions: [who(1)] });
       await h.run({ exceptions: [who(1)] });
+      await h.outbox();
       expect(h.mails()).toEqual([
         `${who(1)} Your Looker access is no longer planned for removal`,
         `${MANAGER} A Looker seat of your team is no longer planned for removal`,
@@ -1034,21 +1049,98 @@ describe.each(databases.eachSupportedId())(
       await h.seat(1, 90, warned());
       await h.run({ exceptions: [who(1)] });
       await h.run({ exceptions: [who(1)] });
+      await h.outbox();
       expect(lifted(h).filter(m => m.startsWith(who(1)))).toEqual([
         `${who(1)} Your Looker access is no longer planned for removal`,
       ]);
       expect(h.send.mock.calls[0][0].text).toContain(dayOf(-5));
     });
 
-    it('counts it when that could not be told', async () => {
+    it('loses no mail when the mail server is down', async () => {
       const h = await setup();
       await h.seat(1, 90, warned());
-      h.send.mockResolvedValueOnce({ status: 'failed', provider: 'test' });
-      expect((await h.run({ exceptions: [who(1)] })).summary).toMatchObject({
-        warningsCancelled: 1,
-        notDelivered: 1,
-      });
+      h.send.mockResolvedValue({ status: 'failed', provider: 'test' });
+      await h.run({ exceptions: [who(1)] });
+      await h.outbox();
+      h.send.mockClear();
+      h.send.mockResolvedValue({ status: 'sent', provider: 'test' });
+      await h.later(1);
+      await h.outbox();
+      expect(h.send.mock.calls.map(c => c[0].to[0]).sort()).toEqual([
+        MANAGER,
+        who(1),
+      ]);
     });
+
+    it('says nothing of a warning taken back once a new one stands', async () => {
+      const h = await setup();
+      await h.seat(1, 90, warned());
+      await h.withdraw({ enabled: false });
+      await h.run();
+      h.send.mockClear();
+      await h.outbox();
+      expect(lifted(h)).toEqual([]);
+    });
+
+    it('says it again of a seat warned and taken back a second time', async () => {
+      const h = await setup();
+      await h.seat(1, 90, warned());
+      await h.withdraw({ enabled: false });
+      await h.outbox();
+      await h.run();
+      await h.withdraw({ enabled: false });
+      h.send.mockClear();
+      await h.outbox();
+      expect(lifted(h)).toHaveLength(2);
+    });
+
+    it('holds the summary of a manager until every seat is taken back', async () => {
+      const h = await setup();
+      for (const n of [1, 2]) await h.seat(n, 90, warned());
+      const inside = h.store.transaction.bind(h.store);
+      const early: string[] = [];
+      jest.spyOn(h.store, 'transaction').mockImplementation(async work => {
+        const done = await inside(work);
+        // The sending pass runs between two seats.
+        await h.outbox();
+        early.push(...lifted(h).filter(m => m.startsWith(MANAGER)));
+        return done;
+      });
+      await h.withdraw({ enabled: false });
+      expect(early).toEqual([]);
+      await h.outbox();
+      expect(lifted(h).filter(m => m.startsWith(MANAGER))).toEqual([
+        `${MANAGER} 2 Looker seats of your team are no longer planned for removal`,
+      ]);
+    });
+
+    it('takes 5,000 warnings back without sending, and writes one summary a manager', async () => {
+      const h = await setup({ secondEnv: true });
+      const seats = Array.from({ length: 5000 }, (_, i) => ({
+        id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+        user_email: `many-${i}@example.com`,
+        group_id: ID,
+        source: 'portal',
+        status: 'idle_warned',
+        provisioned_at: ago(200),
+        warn2_sent_at: ago(30),
+        warning_json: JSON.stringify(warned().warning),
+      }));
+      await knex.batchInsert(LOOKER_TABLES.memberships, seats, 1000);
+      const started = Date.now();
+      await h.withdraw({ enabled: false });
+      expect(Date.now() - started).toBeLessThan(60_000);
+      expect(h.send).not.toHaveBeenCalled();
+      const queued = await knex(LOOKER_TABLES.outbox).count({ n: '*' });
+      expect(Number(queued[0].n)).toBe(10_000);
+      // One pass: the whole summary leaves as one mail, the rest goes on at the next ones.
+      await h.outbox();
+      const summaries = lifted(h).filter(m => m.startsWith(MANAGER));
+      expect(summaries).toEqual([
+        `${MANAGER} 5000 Looker seats of your team are no longer planned for removal`,
+      ]);
+      expect(h.send.mock.calls.length).toBeLessThanOrEqual(100);
+    }, 110_000);
 
     it('says nothing of it in shadow mode, nor to who was told nothing', async () => {
       const shadow = await setup({ shadowMode: true });
@@ -1058,6 +1150,17 @@ describe.each(databases.eachSupportedId())(
       const h = await setup();
       await h.seat(1, 2);
       await h.run({ exceptions: [who(1)] });
+      await h.outbox();
+      expect(h.send).not.toHaveBeenCalled();
+    });
+
+    it('takes a warning back without a word in an environment in shadow mode, and counts only real ones', async () => {
+      const h = await setup({ envShadow: true });
+      await h.seat(1, 90, warned());
+      await h.seat(2, 90);
+      const { summary } = await h.run({ exceptions: [who(1), who(2)] });
+      expect(summary).toMatchObject({ exceptions: 2, warningsCancelled: 1 });
+      await h.outbox();
       expect(h.send).not.toHaveBeenCalled();
     });
 
@@ -1083,6 +1186,7 @@ describe.each(databases.eachSupportedId())(
           { isAdmin: true },
         );
         await h.run({ exceptions: [who(1)] });
+        await h.outbox();
         expect(lifted(h).filter(m => m.startsWith(who(1)))).toHaveLength(told);
       },
     );

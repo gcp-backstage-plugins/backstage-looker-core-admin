@@ -91,6 +91,8 @@ lookerCoreAdmin:
   #   exceptions: []                     # e-mails never warned nor removed
   #   reclaimNeverSignedIn: false        # true: also who was never seen signing in nor querying
 
+  # jobRunRetentionDays: 90              # job runs older than this are deleted: their summaries may name people
+
   # What the scheduled sync may do beyond reading:
   # sync:
   #   offboardDeparted: false            # remove seat holders the directory reports as inactive (shadow mode applies)

@@ -381,11 +381,13 @@ describe.each(databases.eachSupportedId())(
       ]);
       expect(job.summary).toMatchObject({ removed: 1, deferred: 1 });
 
-      // Turned off: who was warned is told, the date goes away.
+      // Turned off: who was warned is told, the date goes away. The mails of the requests leave first.
+      await plugin.tasks.get('looker-core-admin:notifications')!();
       await plugin.stop();
       mails.length = 0;
       plugin = await start({ enabled: false }, tiers({}, short));
       await plugin.run('sync');
+      await plugin.tasks.get('looker-core-admin:notifications')!();
       expect(mails.map(m => m.subject).sort()).toEqual([
         'A Looker seat of your team is no longer planned for removal',
         'Your Looker access is no longer planned for removal',

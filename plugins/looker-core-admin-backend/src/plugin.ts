@@ -145,6 +145,10 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           scope: 'global',
           fn: async () => {
             await telemetry.purge();
+            // The runs of the jobs may name people (the shadow mode of the inactivity): not kept without end.
+            await store.purgeJobRuns(
+              new Date(Date.now() - cfg.jobRunRetentionDays * 86_400_000),
+            );
           },
         });
         const writesRefused =
@@ -204,12 +208,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
                 withdrawStandingWarnings({
                   store,
                   config: cfg,
-                  notifications: deps.gcpCore.notifications,
-                  writesRefused:
-                    cfg.providers.cloudIdentity === 'google' &&
-                    deps.gcpCore.settings.shadowMode,
-                  link: pageLink,
-                  logger,
+                  writesRefused,
                 }),
             }),
           );
