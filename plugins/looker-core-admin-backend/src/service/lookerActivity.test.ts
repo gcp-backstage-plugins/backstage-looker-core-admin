@@ -884,9 +884,10 @@ describe.each(databases.eachSupportedId())(
       await knex(LOOKER_TABLES.memberships).update({ last_login_at: ago(31) });
       h.looker[who(1)] = { login: ago(31) };
       h.send.mockClear();
-      await h.run();
+      // The delay was shortened meanwhile: the new date is sooner than the old one, and rightly so.
+      await h.run({ policy: POLICY });
       const [mail] = h.mails();
-      expect(mail.slice(-10)).not.toBe(old);
+      expect(mail.slice(-10) < old).toBe(true);
     });
 
     it.each([
@@ -1369,6 +1370,8 @@ describe.each(databases.eachSupportedId())(
         'takes the add back when somebody removes meanwhile (%s fails, answer lost: %s)',
         async (fails, lost) => {
           const { h, retry } = await takenOverDuringTheAdd(fails, lost);
+          // Written again at once, not left to the next run.
+          expect((await removals(h))[0].status).toBe('revoked');
           await retry();
           expect(await h.members()).toEqual([]);
           expect(await h.store.getSeat(ID, who(1))).toBeUndefined();
@@ -1377,6 +1380,31 @@ describe.each(databases.eachSupportedId())(
           ).toBe(0);
         },
       );
+
+      it('takes the add back when the removal comes between the add and the closing', async () => {
+        const { h, retry, ask } = await waiting(true);
+        h.looker[who(1)] = { login: ago(0) };
+        const add = h.groups.addMember.bind(h.groups);
+        const cause = h.store.removalCause.bind(h.store);
+        let added = false;
+        jest
+          .spyOn(h.groups, 'addMember')
+          .mockImplementationOnce(async (...args) => {
+            added = true;
+            return add(...args);
+          });
+        // The first look after the add says inactivity still; the administrator comes right after it.
+        jest.spyOn(h.store, 'removalCause').mockImplementation(async id => {
+          const seen = await cause(id);
+          if (added) {
+            added = false;
+            await ask('approver@example.com');
+          }
+          return seen;
+        });
+        expect(await retry()).toBe('revoked');
+        expect(await h.members()).toEqual([]);
+      });
 
       it('keeps the words and the ticket of who takes a removal over', async () => {
         const { h } = await waiting();
