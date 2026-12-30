@@ -1,5 +1,5 @@
 import { render, screen } from '@testing-library/react';
-import { ReadState } from './states';
+import { LoadError, ReadState } from './states';
 
 const read = (load: Partial<Parameters<typeof ReadState<string>>[0]['load']>) =>
   render(
@@ -36,5 +36,35 @@ describe('ReadState', () => {
       screen.getByRole('button', { name: 'Retrying…' }),
     ).toBeInTheDocument();
     expect(screen.queryByText(/read earlier/)).not.toBeInTheDocument();
+  });
+});
+
+describe('a read refused with 401', () => {
+  const shown = (message: string) => {
+    render(
+      <LoadError
+        what="Your access"
+        error={{ code: 'UNAUTHENTICATED', message, status: 401 }}
+        onRetry={() => {}}
+      />,
+    );
+    return screen.getByRole('alert');
+  };
+
+  // The answer of the started backend: plugin.test.ts.
+  it('gives the cause, and what to do, to a person without a catalog e-mail', () => {
+    const alert = shown(
+      'The signed-in user has no e-mail in the catalog (spec.profile.email)',
+    );
+    expect(alert).toHaveTextContent(
+      'has no e-mail in the catalog (spec.profile.email). Signing in again does not change this: whoever maintains the catalog has to correct spec.profile.email on your User entity.',
+    );
+    expect(alert).not.toHaveTextContent('session has expired');
+  });
+
+  it('says that the session has expired when it has', () => {
+    expect(shown('Sign-in required')).toHaveTextContent(
+      'Your session has expired: sign in again, then retry (UNAUTHENTICATED).',
+    );
   });
 });
