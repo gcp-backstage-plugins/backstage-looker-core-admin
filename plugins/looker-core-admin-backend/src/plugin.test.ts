@@ -185,6 +185,10 @@ describe('lookerCoreAdminPlugin', () => {
           'UNAUTHENTICATED',
           'The signed-in user has no e-mail in the catalog (spec.profile.email)',
         ]);
+        // An object, not the list of refused fields that other answers carry.
+        expect(res.body.error.details).toEqual({
+          userEntityRef: 'user:default/nameless',
+        });
         const refused = await me().set('Authorization', 'Bearer expired');
         expect(refused.status).toBe(401);
         expect(refused.body.error.message).not.toContain('spec.profile.email');

@@ -24,13 +24,18 @@ export function LoadError(props: {
 }) {
   const { what, error } = props;
   let text = `${what} could not be loaded (${error.code}): ${error.message}`;
-  // Also a 401: the signed-in person has no usable e-mail in the catalog. The server's message names the field.
+  // Also a 401: the signed-in person has no usable e-mail in the catalog. gcp-core then names their User entity in
+  // `details`; its message names the field.
   if (
     error.status === 401 &&
     error.code === 'UNAUTHENTICATED' &&
-    error.message.includes('spec.profile.email')
+    ((error.details as { userEntityRef?: string } | undefined)?.userEntityRef ||
+      error.message.includes('spec.profile.email'))
   ) {
-    text = `${text}. Signing in again does not change this: whoever maintains the catalog has to correct spec.profile.email on your User entity.`;
+    text = `${text.replace(
+      /\.$/,
+      '',
+    )}. Signing in again does not change this. Send this message to the people who maintain your Backstage catalog: the e-mail of your User entity (spec.profile.email) has to be checked.`;
   } else if (error.status === 401) {
     text = `Your session has expired: sign in again, then retry (${error.code}).`;
   } else if (error.status === 403) {

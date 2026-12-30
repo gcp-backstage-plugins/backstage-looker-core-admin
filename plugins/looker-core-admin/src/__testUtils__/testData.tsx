@@ -1,3 +1,4 @@
+import { LookerApiError } from '../api';
 /** Sample data of the tests: invented environments and accounts (`example.com`). */
 import { renderInTestApp, TestApiProvider } from '@backstage/test-utils';
 import type {
@@ -112,3 +113,12 @@ export async function violations(node: Element = document.body) {
   });
   return result.violations.map(v => `${v.id}: ${v.nodes[0]?.html}`);
 }
+
+/** The answer of the started backend to a person without a catalog e-mail (plugin.test.ts): `details` is no list. */
+export const noEmail = () =>
+  new LookerApiError(
+    'UNAUTHENTICATED',
+    'The signed-in user has no e-mail in the catalog (spec.profile.email)',
+    401,
+    { userEntityRef: 'user:default/nameless' } as any,
+  );

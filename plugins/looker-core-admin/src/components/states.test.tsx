@@ -40,11 +40,14 @@ describe('ReadState', () => {
 });
 
 describe('a read refused with 401', () => {
-  const shown = (message: string) => {
+  const TODO =
+    'Signing in again does not change this. Send this message to the people who maintain your Backstage catalog: the e-mail of your User entity (spec.profile.email) has to be checked.';
+
+  const shown = (message: string, details?: unknown) => {
     render(
       <LoadError
         what="Your access"
-        error={{ code: 'UNAUTHENTICATED', message, status: 401 }}
+        error={{ code: 'UNAUTHENTICATED', message, status: 401, details }}
         onRetry={() => {}}
       />,
     );
@@ -57,8 +60,16 @@ describe('a read refused with 401', () => {
       'The signed-in user has no e-mail in the catalog (spec.profile.email)',
     );
     expect(alert).toHaveTextContent(
-      'has no e-mail in the catalog (spec.profile.email). Signing in again does not change this: whoever maintains the catalog has to correct spec.profile.email on your User entity.',
+      `has no e-mail in the catalog (spec.profile.email). ${TODO}`,
     );
+    expect(alert).not.toHaveTextContent('session has expired');
+  });
+
+  it('knows the case by the User entity named, whatever the words', () => {
+    const alert = shown('Someone else’s words', {
+      userEntityRef: 'user:default/nameless',
+    });
+    expect(alert).toHaveTextContent(`Someone else’s words. ${TODO}`);
     expect(alert).not.toHaveTextContent('session has expired');
   });
 

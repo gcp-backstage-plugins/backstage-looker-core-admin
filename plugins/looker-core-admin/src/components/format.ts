@@ -11,12 +11,15 @@ export interface ErrorText {
   code: string;
   message: string;
   status?: number;
-  details?: Array<{ path: string; message: string }>;
+  /** The refused fields as a list; other answers carry an object (gcp-core: `{ userEntityRef }`). */
+  details?: unknown;
 }
 
 /** "justification: Required", one per refused field. */
-export const fieldErrors = (error: ErrorText) =>
-  (error.details ?? []).map(d => `${d.path}: ${d.message}`).join('; ');
+export const fieldErrors = ({ details }: ErrorText) =>
+  Array.isArray(details)
+    ? details.map(d => `${d.path}: ${d.message}`).join('; ')
+    : '';
 
 export function errorText(e: unknown): ErrorText {
   if (e instanceof LookerApiError) {

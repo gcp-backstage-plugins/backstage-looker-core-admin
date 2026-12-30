@@ -6,6 +6,7 @@ import {
   context,
   fakeApi,
   me,
+  noEmail,
   renderPage,
   VIEW,
   violations,
@@ -101,6 +102,29 @@ describe('My access', () => {
         /you are in the waiting list, number 2\..*No date can be given/,
       ),
     ).toBeInTheDocument();
+  });
+
+  it('shows the message of a refused send whose details are no list', async () => {
+    await renderPage(
+      fakeApi({
+        previewRequest: async () => ({ outcome: 'approve' }),
+        createRequest: async () => {
+          throw noEmail();
+        },
+      }),
+    );
+    await choose(/Environment/, 'Development');
+    await choose(/Team and tier/, 'domain-alpha · Viewer');
+    await userEvent.type(
+      screen.getByRole('textbox', { name: /Why you need/ }),
+      'Dashboards',
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Send the request' }),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'has no e-mail in the catalog',
+    );
   });
 
   it('does not let a refused request be sent, and says why', async () => {
