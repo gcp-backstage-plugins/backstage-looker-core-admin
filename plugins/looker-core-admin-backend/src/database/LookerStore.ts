@@ -982,18 +982,18 @@ export class LookerStore {
     });
   }
 
-  /** Records on the open departures of these accounts whether the last reading said inactive. */
+  /** Records on the open departures of these accounts what was read, and since when it says inactive. */
   async markDepartureReadings(
     env: string,
     emails: readonly string[],
-    inactive: boolean,
+    reading: { inactive: boolean; since?: string },
   ): Promise<void> {
     for (const some of chunked(emails)) {
       await this.db(T.drift)
         .where({ env, finding_type: 'departed_user' })
         .whereNull('resolved_at')
         .whereIn('subject_email', some.map(normalizeEmail))
-        .update({ details_json: JSON.stringify({ inactive }) });
+        .update({ details_json: JSON.stringify(reading) });
     }
   }
 

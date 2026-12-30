@@ -794,6 +794,26 @@ describe.each(databases.eachSupportedId())(
         expect((await h.run()).summary).toMatchObject({ warned2: 1 });
       });
 
+      it('looks at the need again after reading Looker for a removal being retried', async () => {
+        const h = await setup({ seatCap: 2 });
+        await h.seat(1, 120);
+        await h.seat(2, 1);
+        const asked = await asks(h, 901);
+        await h.run();
+        await h.later(15);
+        jest
+          .spyOn(h.groups, 'removeMember')
+          .mockRejectedValueOnce(new GcpCoreError('UPSTREAM_ERROR', 'down'));
+        await h.run();
+        await h.later(1);
+        // The request goes while Looker is being read.
+        h.hooks.listUsers = async () => {
+          await gaveUp(asked.id);
+        };
+        await h.service.retryApproved();
+        expect(await h.members()).toEqual([who(1), who(2)]);
+      });
+
       it('writes a removal being retried while somebody still waits', async () => {
         const h = await setup({ seatCap: 2 });
         await h.seat(1, 120);

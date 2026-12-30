@@ -10,6 +10,11 @@
 - The e-mail of a request put in the waiting list says that no date can be given, and the notice an unused seat gets
   before it is taken back.
 
+### Added
+
+- The administration page shows the limits below the seats held, and who waits behind one reads why nothing moves
+  (#21).
+
 ### Fixed
 
 - A job stopped midway no longer leaves a manager several summaries; a summary leaves out the environments in shadow
@@ -18,8 +23,8 @@
 ### To do when you upgrade
 
 - **To keep departures only reported, as before, set `lookerCoreAdmin.sync.offboardDeparted: false` before you
-  upgrade.** Without it, the next sync removes the seats of the accounts your directory says inactive (up to
-  `sync.maxRemovalShare`; shadow mode still writes nothing).
+  upgrade.** Without it, the seats of the accounts your directory says inactive are removed at the second reading, at least an
+  hour after the first (up to the ceiling of a day; shadow mode still writes nothing).
 - **If you run the inactivity for real:** without `seatCap` or `globalSeatCap`, no seat is taken back any more, and at
   the first run the standing warnings that no request asks for are taken back and said.
 - To leave alone the seats never used, set `lookerCoreAdmin.inactivity.reclaimNeverSignedIn: false`.

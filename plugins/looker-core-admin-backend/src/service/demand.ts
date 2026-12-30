@@ -138,3 +138,30 @@ export async function selectForDemand(
   }
   return demand;
 }
+
+/** A limit below the seats held or reserved: nothing frees for who waits behind it until enough are given up. */
+export async function capsBelowHeld(o: {
+  store: LookerStore;
+  config: LookerCoreAdminConfig;
+}) {
+  const over: Array<{
+    scope: 'group' | 'tier';
+    id: string;
+    held: number;
+    cap: number;
+  }> = [];
+  for (const tier of Object.values(o.config.tiers)) {
+    const state = await seatState(o.store, tier);
+    for (const g of state.groups) {
+      const held = state.activeSeats.filter(s => s.groupId === g.id).length;
+      if (g.seatCap && held > g.seatCap) {
+        over.push({ scope: 'group', id: g.id, held, cap: g.seatCap });
+      }
+    }
+    const held = state.activeSeats.length;
+    if (tier.globalSeatCap && held > tier.globalSeatCap) {
+      over.push({ scope: 'tier', id: tier.id, held, cap: tier.globalSeatCap });
+    }
+  }
+  return over;
+}

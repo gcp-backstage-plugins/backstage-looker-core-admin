@@ -293,6 +293,34 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     return { app, router, store, groups, permissions, knex };
   }
 
+  it('says which caps are below the seats held, and tells who waits behind one', async () => {
+    const h = await setup();
+    const seat = (user: string) =>
+      h.store.insertMembership({
+        userEmail: `${user}@example.com`,
+        groupId: VIEW,
+        source: 'portal',
+        provisionedAt: new Date().toISOString(),
+        status: 'active',
+      });
+    for (let n = 1; n <= 6; n += 1) await seat(`holder-${n}`);
+    const asked = await request(h.app)
+      .post('/api/looker-core-admin/v1/requests')
+      .set(as('user-001'))
+      .send(grant());
+    expect(asked.body.status).toBe('queued');
+    const summary = await request(h.app)
+      .get('/api/looker-core-admin/v1/reporting/summary')
+      .set(as('user-009'));
+    expect(summary.body.overCap).toEqual([
+      { scope: 'group', id: VIEW, held: 6, cap: 5 },
+    ]);
+    const me = await request(h.app)
+      .get('/api/looker-core-admin/v1/me')
+      .set(as('user-001'));
+    expect(me.body.requests[0].capBelowHeld).toBe(true);
+  });
+
   it('takes over the members on the list confirmed, for an administrator only (#112)', async () => {
     const refused = await setup({
       allowed: ALL.filter(p => p !== 'looker.admin.manage'),

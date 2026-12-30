@@ -289,6 +289,8 @@ export const accessRequestSchema = z.looseObject({
   decidedAt: z.string().nullish(),
   decidedBy: z.string().nullish(),
   reason: z.string().nullish(),
+  /** On a waiting request of one's own: a limit is below the seats held, so nothing frees for it yet. */
+  capBelowHeld: z.boolean().optional(),
 });
 /** @public */
 export type AccessRequestDto = z.infer<typeof accessRequestSchema>;
@@ -510,6 +512,17 @@ export const reportingSummaryResponseSchema = z.looseObject({
       utilisation: z.number().nullable(),
     }),
   ),
+  /** Limits below the seats held: who waits behind one is served only once enough seats are given up. */
+  overCap: z
+    .array(
+      z.looseObject({
+        scope: z.enum(['group', 'tier']),
+        id: z.string(),
+        held: z.number(),
+        cap: z.number(),
+      }),
+    )
+    .optional(),
   byDomain: z.array(seatRowSchema),
   byCostCenter: z.array(seatRowSchema),
   // Absent from the answer of a server older than this field.

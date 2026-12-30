@@ -105,6 +105,12 @@ function Content(props: {
     if (r.status === 'queued' && r.queuePosition) {
       facts.push(['Place in the waiting list', r.queuePosition]);
     }
+    if (r.status === 'queued' && r.capBelowHeld) {
+      facts.push([
+        'Why it does not move',
+        'the limit is now below the seats already held: no seat comes free until enough are given up.',
+      ]);
+    }
     if (r.reason) facts.push(['Reason', words(r.reason)]);
     return (
       <Entry key={r.id} title={label(r.groupId)} facts={facts}>

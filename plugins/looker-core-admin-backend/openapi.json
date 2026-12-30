@@ -314,6 +314,9 @@
                                   "string",
                                   "null"
                                 ]
+                              },
+                              "capBelowHeld": {
+                                "type": "boolean"
                               }
                             },
                             "required": [
@@ -789,6 +792,9 @@
                               "string",
                               "null"
                             ]
+                          },
+                          "capBelowHeld": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -1084,6 +1090,9 @@
                               "string",
                               "null"
                             ]
+                          },
+                          "capBelowHeld": {
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -1248,6 +1257,9 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "capBelowHeld": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -1434,6 +1446,9 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "capBelowHeld": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -1579,6 +1594,9 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "capBelowHeld": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -1727,6 +1745,9 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "capBelowHeld": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -1875,6 +1896,9 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "capBelowHeld": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -2459,6 +2483,9 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "capBelowHeld": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -2601,6 +2628,37 @@
                           "licenceTier",
                           "cap",
                           "utilisation"
+                        ],
+                        "additionalProperties": {}
+                      }
+                    },
+                    "overCap": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "scope": {
+                            "type": "string",
+                            "enum": [
+                              "group",
+                              "tier"
+                            ]
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "held": {
+                            "type": "number"
+                          },
+                          "cap": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "scope",
+                          "id",
+                          "held",
+                          "cap"
                         ],
                         "additionalProperties": {}
                       }

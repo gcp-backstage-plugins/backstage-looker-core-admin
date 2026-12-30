@@ -965,16 +965,17 @@ export function createRemovalRecheck(o: {
     ) {
       return 'used';
     }
+    if (deadline !== undefined && Date.now() >= deadline) return 'unknown';
+    const fresh = await look(group, deadline);
+    const seen = fresh?.get(seat.userEmail);
+    if (!fresh || seen === null) return 'unknown';
+    // After the last reading of Looker, just before the removal: the need may have gone meanwhile.
     const { taken } = await selectForDemand(
       o,
       [{ id: seat.id, groupId: group.id }],
       removal.id,
     );
     if (!taken.has(seat.id)) return 'not_needed';
-    if (deadline !== undefined && Date.now() >= deadline) return 'unknown';
-    const fresh = await look(group, deadline);
-    const seen = fresh?.get(seat.userEmail);
-    if (!fresh || seen === null) return 'unknown';
     if (!seen && (seat.lastLoginAt || seat.lastQueryAt)) return 'unnamed';
     const latest = Math.max(
       lastUse(seat),

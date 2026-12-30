@@ -62,6 +62,7 @@ import {
   type StoredRequest,
 } from '../database/LookerStore';
 import type { Adoption } from './adoption';
+import { capsBelowHeld } from './demand';
 import { AccessError, type AccessService } from './AccessService';
 import { startJob } from './jobs';
 import { retryAndPromote, SYNC_JOB } from './lookerSync';
@@ -396,11 +397,22 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
         o.store.listSeats({ userEmail: email }),
         o.store.listRequests({ involving: email }),
       ]);
-      res.json({
-        email,
-        seats: seats.map(dated),
-        requests: await present(requests, viewer),
-      });
+      let presented: Array<object & { status: string; groupId: string }> =
+        await present(requests, viewer);
+      if (presented.some(r => r.status === 'queued')) {
+        const over = await capsBelowHeld(o);
+        const groups = await o.store.listGroups({});
+        const behind = (groupId: string) => {
+          const tier = groups.find(g => g.id === groupId)?.roleTier;
+          return over.some(c => c.id === (c.scope === 'group' ? groupId : tier));
+        };
+        presented = presented.map(r =>
+          r.status === 'queued' && behind(r.groupId)
+            ? { ...r, capBelowHeld: true }
+            : r,
+        );
+      }
+      res.json({ email, seats: seats.map(dated), requests: presented });
     }),
   );
 
@@ -601,6 +613,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
           o.config.tiers,
         ),
         unseatedMembers: summariseUnseated(unseated, active, o.config.tiers),
+        overCap: await capsBelowHeld(o),
       });
     }),
   );

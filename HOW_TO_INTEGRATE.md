@@ -156,7 +156,8 @@ Departed users are reported (`departed_user`) and their seats removed through th
 (`sync.offboardDeparted`, **default `true`**; `false` only reports them).
 
 - **Two readings in a row.** A seat is removed when two runs in a row read its account as inactive: the first only
-  reports it. A reading the directory cannot confirm in between starts again.
+  reports it. A reading the directory cannot confirm in between starts again, and a second reading less than an hour after
+  the first does not count.
 - **A ceiling per day.** The departures of the last 24 hours and of the run together may not pass
   `sync.maxRemovalShare` of the seats of one environment, or of all seats; three a day always pass, so that a small
   team loses its two departures. Over it, nothing is removed, an error is logged and the run is recorded as failed
@@ -266,7 +267,7 @@ removes only with `inactivity.shadowMode: false` as well ("Switching it on" belo
 it lets in, never more; a full group needs a seat of that group, a full tier any seat of the tier; the longest idle
 first, after those already warned. **Without a cap, or with nobody waiting, nobody is warned nor removed.** While a cap
 is **below** the seats held (it was lowered), one removal would let nobody in, so **none is made**: the job run names
-those groups (`overCap`) and a warning is logged; the cap is reached again by departures and revokes. The need is looked
+those groups (`overCap`) and a warning is logged; *Seats and cost* shows them, and who waits reads why on their page; the cap is reached again by departures and revokes. The need is looked
 at again right before each removal. When it goes away (a seat freed otherwise, the request rejected), the warnings are
 taken back at the next run and the person is told; a later need never gives a date sooner than the one told. A waiting
 request of an account no longer active does not count.

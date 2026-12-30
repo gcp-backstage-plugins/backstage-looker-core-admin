@@ -1,6 +1,6 @@
 /** Seats against the caps, cost and the breakdown by team, with its exports. */
 import { useApi } from '@backstage/core-plugin-api';
-import { Button, Flex, Text } from '@backstage/ui';
+import { Alert, Button, Flex, Text } from '@backstage/ui';
 import {
   CsvExportButton,
   EmptyState,
@@ -17,6 +17,7 @@ import { cost, exported, idle, money, type SeatRow } from './figures';
 import { plural } from './format';
 import { Section } from './Section';
 import { ReadState } from './states';
+import { groupLabel } from './text';
 import { useLoad } from './useLoad';
 
 function download(name: string, data: unknown) {
@@ -104,21 +105,41 @@ export function SeatsView(props: { context: LookerContext }) {
   const { currency } = props.context;
   const load = useLoad(
     useCallback(async () => {
-      const [summary, csv] = await Promise.all([
+      const [summary, csv, groups] = await Promise.all([
         api.getSummary(),
         api.exportUrl(),
+        api.listGroups(),
       ]);
-      return { summary, csv };
+      return { summary, csv, groups };
     }, [api]),
   );
   return (
     <ReadState what="Seats and cost" load={load}>
-      {({ summary, csv }) => (
+      {({ summary, csv, groups }) => (
         <Flex direction="column" gap="4">
           <Text as="p">
             {freshness(summary.totals)} Costs use the unit costs of the
             configuration.
           </Text>
+          {!!summary.overCap?.length && (
+            <Alert
+              status="warning"
+              icon
+              title={`A limit is below the seats held, so the waiting list behind it does not move and no idle seat is taken back for it: ${summary.overCap
+                .map(
+                  c =>
+                    `${
+                      c.scope === 'group'
+                        ? groupLabel(c.id, groups, props.context)
+                        : `all ${
+                            props.context.tiers.find(t => t.id === c.id)
+                              ?.displayName ?? c.id
+                          } seats`
+                    } (${plural(c.held, 'seat')} held, limit ${c.cap})`,
+                )
+                .join('; ')}.`}
+            />
+          )}
           <Flex gap="3" style={{ flexWrap: 'wrap' }}>
             <KpiTile
               label="Seats"

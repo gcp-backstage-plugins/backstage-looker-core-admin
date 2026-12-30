@@ -430,11 +430,20 @@ async function syncEnvironment(
   const notLookedUp = new Set(holders.filter(e => !directory.has(e)));
   // A departure counts at the second reading in a row, at another run: one wrong answer removes nobody.
   const open = await o.store.listOpenFindings(env);
+  const readings = open.filter(
+    f => f.type === 'departed_user' && f.details.inactive === true,
+  );
+  // Already read so, and long enough ago: two runs in the same minute are one reading.
   const readBefore = new Set(
-    open
-      .filter(f => f.type === 'departed_user' && f.details.inactive === true)
+    readings
+      .filter(
+        f =>
+          now.getTime() - Date.parse(String(f.details.since)) >=
+          DEPARTURE_READING_GAP_MS,
+      )
       .map(f => f.subjectEmail),
   );
+  const marked = new Set(readings.map(f => f.subjectEmail));
   const first = [...inactive].filter(e => !readBefore.has(e)).length;
   departed.push(
     ...seats.filter(
@@ -536,8 +545,12 @@ async function syncEnvironment(
   );
   await o.store.applyFindingsPlan(env, plan, at);
   // What this run read: `unknown` breaks the row, an account not asked about leaves it as it was.
-  await o.store.markDepartureReadings(env, [...inactive], true);
-  await o.store.markDepartureReadings(env, [...unknown], false);
+  await o.store.markDepartureReadings(
+    env,
+    [...inactive].filter(e => !marked.has(e)),
+    { inactive: true, since: at },
+  );
+  await o.store.markDepartureReadings(env, [...unknown], { inactive: false });
 
   const read = (ok: boolean): Read => {
     if (absent) return absent;
@@ -578,6 +591,8 @@ interface Departures {
  * How many departures a day always passes, however few the seats: a team of twelve loses two people. Proposed.
  */
 export const DEPARTURE_FLOOR = 3;
+/** How long after the first reading the second one counts. Proposed. */
+export const DEPARTURE_READING_GAP_MS = 3_600_000;
 /** Over this share of the holders unconfirmed by the directory, nobody is removed. Proposed. */
 export const DIRECTORY_DOUBT_SHARE = 0.2;
 
