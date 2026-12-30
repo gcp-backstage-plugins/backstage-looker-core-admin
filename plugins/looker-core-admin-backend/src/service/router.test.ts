@@ -233,6 +233,7 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       getGroup: id => store.getGroup(id),
     });
     const service = new AccessService({
+      stillUnused: async () => 'unused',
       store,
       writer,
       config: cfg,
@@ -305,6 +306,29 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     ]);
     expect(seat).not.toHaveProperty('warning');
     expect(seat).not.toHaveProperty('warn2SentAt');
+  });
+
+  it('shows no date of a warning taken back, though it is remembered', async () => {
+    const { app, store } = await setup();
+    await store.insertMembership({
+      userEmail: 'user-001@example.com',
+      groupId: VIEW,
+      source: 'portal',
+      provisionedAt: '2026-01-10T00:00:00.000Z',
+      warning: {
+        idleSince: '2026-03-01T00:00:00.000Z',
+        removalNotBefore: '2026-05-16',
+        warn2Days: 45,
+        reclaimDays: 60,
+      },
+      status: 'active',
+    });
+    const me = await request(app)
+      .get('/api/looker-core-admin/v1/me')
+      .set(as('user-001'));
+    const [seat] = me.body.seats;
+    expect(seat).not.toHaveProperty('removalNotBefore');
+    expect(seat).not.toHaveProperty('warnedAt');
   });
 
   it('runs the inactivity job on demand, and says when it is off', async () => {

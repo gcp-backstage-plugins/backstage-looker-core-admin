@@ -108,6 +108,7 @@ describe.each(databases.eachSupportedId())(
           return call(...args);
         };
       const service = new AccessService({
+        stillUnused: async () => 'unused',
         store,
         config,
         logger,
@@ -654,6 +655,21 @@ describe.each(databases.eachSupportedId())(
       });
     });
 
+    it('reads several failing messages to one address as that address', async () => {
+      const h = await setup();
+      await h.service.createRequest(who(1), ask(who(1)));
+      await h.service.createRequest(who(2), ask(who(2)));
+      h.send.mockResolvedValue({ status: 'failed', provider: 'test' });
+      for (const minutes of [0, 6, 11, 21]) {
+        h.advance(minutes * 60_000);
+        await h.pass();
+      }
+      expect((await jobs(h))[0].summary).toMatchObject({
+        reason: 'address_failing',
+        messages: 2,
+      });
+    });
+
     it('reports a message given up at its first failure', async () => {
       const h = await setup();
       await h.service.createRequest(who(1), ask(who(1)));
@@ -682,10 +698,12 @@ describe.each(databases.eachSupportedId())(
     });
 
     it.each([
-      ['system:looker-activity', 'was not used'],
+      ['system:looker-activity', 'given to somebody else'],
+      // A departed account has nobody to read.
+      ['system:looker-sync', null],
       [approver, 'given to somebody else'],
     ])(
-      'keeps what a pending removal by %s says through a replacement',
+      'says replaced of a pending removal by %s that a replacement takes over',
       async (by, words) => {
         const h = await setup();
         await h.service.createRequest(who(1), ask(who(1), VIEW));
@@ -720,8 +738,9 @@ describe.each(databases.eachSupportedId())(
         const removed = h.send.mock.calls
           .map(([m]) => m)
           .filter(m => m.topic === 'looker.seatRemoved');
-        expect(removed).toHaveLength(1);
-        expect(removed[0].text).toContain(words);
+        expect(removed.map(m => m.text.includes(words ?? ''))).toEqual(
+          words ? [true] : [],
+        );
       },
     );
 
