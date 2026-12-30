@@ -46,6 +46,8 @@ Deviations from the spec that an agent proposes (each with its ADR and a `status
 bind until the operator accepts them; the accepted one moves to the table above as `in force`. Kept outside the
 table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 
+- `looker.approvals.tier-seats` (#24, proposed 2026-12-27): a group manager sees the seats taken by the whole tier
+  only when the tier has a cap; default approvers and administrators always do. A cap of 0 is no cap.
 - `looker.request.withdraw` (#24, proposed 2026-12-26): a requester, or the account asked for, may withdraw a request
   still waiting for an approver or a seat; it ends in its own status `withdrawn` (not `rejected`), with no decider, and
   counts in no figure of what waits or was refused.

@@ -232,7 +232,6 @@ function Content(props: {
                 )}. The seat goes to the next person waiting.`
           }
           confirm="Give up the seat"
-          destructive
           reason={{
             label: 'Why',
             minLength: context.minJustificationLength,

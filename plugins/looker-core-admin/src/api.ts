@@ -11,12 +11,14 @@ import {
 } from '@backstage/core-plugin-api';
 import {
   accessRequestSchema,
+  approvalsResponseSchema,
   contextResponseSchema,
   groupsResponseSchema,
   meResponseSchema,
   previewResponseSchema,
   LOOKER_CORE_ADMIN_PLUGIN_ID,
   type AccessRequestDto,
+  type ApprovalsResponse,
   type CreateRequestBody,
   type ErrorDetail,
   type LookerContext,
@@ -36,6 +38,10 @@ export interface LookerApi {
   /** Asks for a seat, or gives one up (`requestType: revoke`). */
   createRequest(body: CreateRequestBody): Promise<AccessRequestDto>;
   withdrawRequest(id: string): Promise<AccessRequestDto>;
+  /** What the signed-in user may decide. */
+  listApprovals(): Promise<ApprovalsResponse['items']>;
+  approveRequest(id: string, comment?: string): Promise<AccessRequestDto>;
+  rejectRequest(id: string, reason: string): Promise<AccessRequestDto>;
 }
 
 /** @public */
@@ -94,6 +100,27 @@ export class LookerCoreAdminClient implements LookerApi {
       `/v1/requests/${encodeURIComponent(id)}/withdraw`,
       accessRequestSchema,
       {},
+    );
+  }
+
+  async listApprovals(): Promise<ApprovalsResponse['items']> {
+    const { items } = await this.call('/v1/approvals', approvalsResponseSchema);
+    return items as ApprovalsResponse['items'];
+  }
+
+  approveRequest(id: string, comment?: string): Promise<AccessRequestDto> {
+    return this.post(
+      `/v1/requests/${encodeURIComponent(id)}/approve`,
+      accessRequestSchema,
+      comment ? { comment } : {},
+    );
+  }
+
+  rejectRequest(id: string, reason: string): Promise<AccessRequestDto> {
+    return this.post(
+      `/v1/requests/${encodeURIComponent(id)}/reject`,
+      accessRequestSchema,
+      { reason },
     );
   }
 

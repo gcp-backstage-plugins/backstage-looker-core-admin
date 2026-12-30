@@ -1934,6 +1934,123 @@ describe.each(databases.eachSupportedId())(
       });
     });
 
+    describe('what an actor may decide', () => {
+      const no = { isAdmin: false };
+
+      it('lists the waiting requests with the seats used against the cap', async () => {
+        const h = await setup({ viewerTierCap: 5 });
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        const filed = await h.service.createRequest(
+          'user-009@example.com',
+          grant('user-002@example.com'),
+        );
+        const items = await h.service.approvals('manager@example.com', no);
+        expect(items.map(i => [i.request.id, i.group.id, i.seats])).toEqual([
+          [filed.id, VIEW, { used: 1, cap: 1, tierUsed: 1, tierCap: 5 }],
+        ]);
+      });
+
+      it('shows a manager the seats of the whole tier only when the tier has a cap', async () => {
+        const h = await setup();
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        await h.service.createRequest(
+          'user-009@example.com',
+          grant('user-002@example.com'),
+        );
+        const seats = async (actor: string) =>
+          (await h.service.approvals(actor, no))[0].seats;
+        await expect(seats('manager@example.com')).resolves.toEqual({
+          used: 1,
+          cap: 1,
+        });
+        await expect(seats('approver@example.com')).resolves.toEqual({
+          used: 1,
+          cap: 1,
+          tierUsed: 1,
+        });
+      });
+
+      it('counts the seats of the group alone, and drops a group no longer managed', async () => {
+        const h = await setup();
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        await h.service.createRequest(
+          'user-009@example.com',
+          grant(
+            'user-002@example.com',
+            'env-a:looker-beta-viewers@example.com',
+          ),
+        );
+        const [item] = await h.service.approvals('approver@example.com', no);
+        expect([item.seats.used, item.seats.tierUsed]).toEqual([0, 1]);
+        await h.store.syncManagedGroups([]);
+        await expect(
+          h.service.approvals('approver@example.com', no),
+        ).resolves.toEqual([]);
+      });
+
+      it('reads a cap of 0 as no cap', async () => {
+        const h = await setup({ devSeatCap: 0, viewerTierCap: 0 });
+        await h.service.createRequest(
+          'user-009@example.com',
+          grant('user-002@example.com', DEV),
+        );
+        const [item] = await h.service.approvals('approver@example.com', no);
+        expect(item.seats).toEqual({ used: 0, tierUsed: 0 });
+      });
+
+      it('shows the whole tier to an administrator, and to no manager for a tier cap of 0', async () => {
+        const h = await setup({ viewerTierCap: 0 });
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        await h.service.createRequest(
+          'user-009@example.com',
+          grant('user-002@example.com'),
+        );
+        const [mine] = await h.service.approvals('manager@example.com', no);
+        expect(mine.seats).toEqual({ used: 1, cap: 1 });
+        const [theirs] = await h.service.approvals('user-005@example.com', {
+          isAdmin: true,
+        });
+        expect(theirs.seats).toEqual({ used: 1, cap: 1, tierUsed: 1 });
+      });
+
+      it('lists only what the actor may decide: not their own, not a tier closed to managers', async () => {
+        const h = await setup();
+        await h.service.createRequest(
+          'user-009@example.com',
+          grant('user-002@example.com', DEV),
+        );
+        await h.service.createRequest(
+          'manager@example.com',
+          grant('manager@example.com', DEV),
+        );
+        const targets = async (actor: string, isAdmin = false) =>
+          (await h.service.approvals(actor, { isAdmin })).map(
+            i => i.request.targetEmail,
+          );
+        await expect(targets('manager@example.com')).resolves.toEqual([]);
+        await expect(targets('user-005@example.com')).resolves.toEqual([]);
+        await expect(targets('approver@example.com')).resolves.toEqual([
+          'user-002@example.com',
+          'manager@example.com',
+        ]);
+        await expect(targets('manager@example.com', true)).resolves.toEqual([
+          'user-002@example.com',
+        ]);
+      });
+    });
+
     describe('withdrawing a request', () => {
       const me = 'user-002@example.com';
 

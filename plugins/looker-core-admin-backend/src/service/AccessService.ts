@@ -105,6 +105,13 @@ export interface RequestPreview {
   queuePosition?: number;
 }
 
+/** A request the actor may decide, with its group and the seats taken against the caps. @public */
+export interface PendingApproval {
+  request: StoredRequest;
+  group: ManagedGroup;
+  seats: { used: number; cap?: number; tierUsed?: number; tierCap?: number };
+}
+
 /** Statuses of a request that is still open on its group (blocks a duplicate). */
 const OPEN = ['pending_approval', 'queued', 'approved'] as const;
 
@@ -326,6 +333,60 @@ export class AccessService {
       if (r.status === 'queued' && tier) await this.renumberQueue(tx, tier);
       return done;
     });
+  }
+
+  /**
+   * The requests waiting for a decision that `actor` may take: never their own, and only those they are an approver
+   * of, or all for an administrator. A read: no lock, the decision itself checks again.
+   */
+  async approvals(
+    actorEmail: string,
+    ctx: ActorContext,
+  ): Promise<PendingApproval[]> {
+    const actor = normalizeEmail(actorEmail);
+    const out: PendingApproval[] = [];
+    const states = new Map<string, SeatState>();
+    for (const request of await this.o.store.listRequests({
+      statuses: ['pending_approval'],
+    })) {
+      const group = await this.o.store.getGroup(request.groupId);
+      const tier = group && this.o.config.tiers[group.roleTier];
+      if (!group?.active || !tier) continue;
+      if (actor === request.requesterEmail || actor === request.targetEmail) {
+        continue;
+      }
+      const approvers = approversFor({
+        group,
+        tier,
+        defaultApprovers: this.o.config.governance.defaultApprovers,
+        requesterEmail: request.requesterEmail,
+        targetEmail: request.targetEmail,
+      });
+      if (!ctx.isAdmin && !approvers.includes(actor)) continue;
+      let state = states.get(tier.id);
+      if (!state) {
+        state = await this.seatState(this.o.store, tier);
+        states.set(tier.id, state);
+      }
+      // A cap of 0 is no cap. The seats of the other groups concern who decides on every group, or a shared cap.
+      const cap = group.seatCap || undefined;
+      const tierCap = tier.globalSeatCap || undefined;
+      const wholeTier =
+        ctx.isAdmin ||
+        this.o.config.governance.defaultApprovers.includes(actor) ||
+        tierCap !== undefined;
+      out.push({
+        request,
+        group,
+        seats: {
+          used: state.activeSeats.filter(s => s.groupId === group.id).length,
+          ...(cap ? { cap } : {}),
+          ...(wholeTier ? { tierUsed: state.activeSeats.length } : {}),
+          ...(tierCap ? { tierCap } : {}),
+        },
+      });
+    }
+    return out;
   }
 
   async approve(

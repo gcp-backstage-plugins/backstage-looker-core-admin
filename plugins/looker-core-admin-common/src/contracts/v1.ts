@@ -336,6 +336,25 @@ const seatRowSchema = z.looseObject({
   unpricedSeats: z.number(),
 });
 
+/** `GET /v1/approvals`: what the caller may decide, with the seats taken against the caps. @public */
+export const approvalsResponseSchema = z.looseObject({
+  items: z.array(
+    z.looseObject({
+      request: accessRequestSchema,
+      group: managedGroupSchema,
+      seats: z.looseObject({
+        used: z.number().int(),
+        cap: z.number().int().optional(),
+        /** Absent for a group manager when the tier has no cap: the other groups are not theirs. */
+        tierUsed: z.number().int().optional(),
+        tierCap: z.number().int().optional(),
+      }),
+    }),
+  ),
+});
+/** @public */
+export type ApprovalsResponse = z.infer<typeof approvalsResponseSchema>;
+
 /** `GET /v1/reporting/summary` (the cost engine's `SeatSummary`). @public */
 export const reportingSummaryResponseSchema = z.looseObject({
   /** Members of the managed groups without a seat: what they would cost beside the seats. */

@@ -42,6 +42,8 @@ The plugin page is `/looker-core`. Screenshots with sample data.
 
 <img src="docs/images/my-access.png" width="100%" alt="My access: a banner saying that shadow mode is on, my seat with its link to Looker and a button to give it up, a request waiting for an approver with a button to withdraw it, the form to ask for access, closed requests and the environments">
 
+<img src="docs/images/approvals.png" width="100%" alt="Approvals: the requests waiting for your decision, each with who asks and why, the seats taken against the cap, and buttons to approve or reject">
+
 ## Install
 
 **Needs** Backstage 1.58 (1.57 with one more line), PostgreSQL, Yarn 4 and Node `^24.15.0 || ^26.13.0`. The packages

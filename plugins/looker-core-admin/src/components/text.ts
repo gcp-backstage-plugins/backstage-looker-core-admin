@@ -48,7 +48,9 @@ export const words = (code: string) => CODES[code] ?? code;
 /** "Development · domain-alpha · Viewer", from what the server says of a group. */
 export function groupLabel(
   groupId: string,
-  groups: readonly ManagedGroup[],
+  groups: ReadonlyArray<
+    Pick<ManagedGroup, 'id' | 'env' | 'domain' | 'roleTier'>
+  >,
   context: LookerContext,
 ): string {
   const group = groups.find(g => g.id === groupId);

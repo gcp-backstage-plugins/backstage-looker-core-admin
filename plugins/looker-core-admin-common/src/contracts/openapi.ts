@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   accessRequestSchema,
+  approvalsResponseSchema,
   approveRequestBodySchema,
   auditQuerySchema,
   auditResponseSchema,
@@ -101,6 +102,15 @@ const routes: Array<['get' | 'post', string, Operation]> = [
     {
       summary: 'What the screens need to draw themselves',
       response: contextResponseSchema,
+    },
+  ],
+  [
+    'get',
+    '/v1/approvals',
+    {
+      summary: 'What the caller may decide, with the seats against the caps',
+      permission: 'looker.request.approve',
+      response: approvalsResponseSchema,
     },
   ],
   [
