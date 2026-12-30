@@ -21,6 +21,7 @@ import { LookerStore } from '../database/LookerStore';
 import { LOOKER_TABLES, migrateLatest } from '../database/migrations';
 import { AccessService } from './AccessService';
 import { createMembershipWriter } from './membershipWriter';
+import { createAdoption } from './adoption';
 import { createRouter } from './router';
 
 jest.setTimeout(60_000);
@@ -270,6 +271,15 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       store,
       audit,
       service,
+      adoption: createAdoption({
+        store,
+        config: cfg,
+        groupsClient: groups,
+        activitiesOf: async emails =>
+          new Map(emails.map(e => [e, 'active' as const])),
+        knex,
+        logger,
+      }),
       knex,
       health: () => opts.health ?? 'ok',
       ...(opts.inactivityOff
@@ -284,6 +294,83 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     const app = express().use('/api/looker-core-admin', router);
     return { app, router, store, groups, permissions, knex };
   }
+
+  it('takes over the members on the list confirmed, for an administrator only (#112)', async () => {
+    const refused = await setup({
+      allowed: ALL.filter(p => p !== 'looker.admin.manage'),
+    });
+    const path = '/api/looker-core-admin/v1/admin/adoption';
+    for (const res of [
+      await request(refused.app).get(path).set(as('user-009')),
+      await request(refused.app)
+        .post(`${path}/prepare`)
+        .set(as('user-009'))
+        .send({}),
+      await request(refused.app).post(path).set(as('user-009')).send({}),
+      await request(refused.app)
+        .post(`${path}/undo`)
+        .set(as('user-009'))
+        .send({}),
+    ]) {
+      expect(res.status).toBe(403);
+    }
+
+    const h = await setup();
+    await h.groups.addMember(
+      'looker-alpha-viewers@example.com',
+      'user-001@example.com',
+    );
+    const settled = async () => {
+      for (let i = 0; i < 200; i += 1) {
+        const res = await request(h.app).get(path).set(as('user-009'));
+        if (res.body.state !== 'running') return res.body;
+        await new Promise(r => setTimeout(r, 50));
+      }
+      throw new Error('the run did not end');
+    };
+    const started = await request(h.app)
+      .post(`${path}/prepare`)
+      .set(as('user-009'))
+      .send({});
+    expect(started.status).toBe(202);
+    const { preview } = await settled();
+    expect(preview.members).toEqual([
+      { groupId: VIEW, email: 'user-001@example.com' },
+    ]);
+    // The list holds names: not for who reads the job runs.
+    const runs = await request(h.app)
+      .get('/api/looker-core-admin/v1/admin/jobs')
+      .set(as('user-009'));
+    expect(JSON.stringify(runs.body)).not.toContain('user-001@example.com');
+    const one = await request(h.app)
+      .get(`/api/looker-core-admin/v1/admin/jobs/${started.body.id}`)
+      .set(as('user-009'));
+    expect(one.body.summary.preview).toBeUndefined();
+    const stale = await request(h.app)
+      .post(path)
+      .set(as('user-009'))
+      .send({ digest: '0'.repeat(64) });
+    expect([stale.status, stale.body.error.code]).toEqual([
+      409,
+      'LIST_CHANGED',
+    ]);
+    const done = await request(h.app)
+      .post(path)
+      .set(as('user-009'))
+      .send({ digest: preview.digest });
+    expect(done.status).toBe(202);
+    expect(await settled()).toMatchObject({ state: 'done', imported: 1 });
+    const undone = await request(h.app)
+      .post(`${path}/undo`)
+      .set(as('user-009'))
+      .send({});
+    expect(undone.body).toEqual({ removed: 1, kept: [] });
+    const bad = await request(h.app)
+      .post(path)
+      .set(as('user-009'))
+      .send({ digest: 'x' });
+    expect(bad.status).toBe(400);
+  });
 
   it('gives a warned person the date they were told, and not the rest of the record', async () => {
     const { app, store } = await setup();
@@ -1376,6 +1463,28 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       app: (await setup({ health: 'degraded' })).app,
     });
     await call('post', '/v1/requests', { body: {} });
+    await h.groups.addMember(
+      'looker-alpha-developers@example.com',
+      'user-008@example.com',
+    );
+    await h.groups.addMember(
+      'looker-alpha-developers@example.com',
+      'partner@partner.test',
+    );
+    await call('get', '/v1/admin/adoption');
+    await call('post', '/v1/admin/adoption', {
+      body: { digest: '0'.repeat(64) },
+    });
+    await call('post', '/v1/admin/adoption/prepare', { body: {} });
+    let read: any;
+    for (let i = 0; i < 200 && read?.state !== 'prepared'; i += 1) {
+      await new Promise(r => setTimeout(r, 50));
+      read = await call('get', '/v1/admin/adoption');
+    }
+    await call('post', '/v1/admin/adoption', {
+      body: { digest: read.preview.digest },
+    });
+    await call('post', '/v1/admin/adoption/undo', { body: {} });
 
     expect([...seen].sort()).toEqual(
       Object.entries(openapi.paths)
@@ -1662,4 +1771,32 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       expect(res.body.error.code).toBe('UPSTREAM_UNAVAILABLE');
     },
   );
+
+  it('says which caps are below the seats held, and tells who waits behind one', async () => {
+    const h = await setup();
+    const seat = (user: string) =>
+      h.store.insertMembership({
+        userEmail: `${user}@example.com`,
+        groupId: VIEW,
+        source: 'portal',
+        provisionedAt: new Date().toISOString(),
+        status: 'active',
+      });
+    for (let n = 1; n <= 6; n += 1) await seat(`holder-${n}`);
+    const asked = await request(h.app)
+      .post('/api/looker-core-admin/v1/requests')
+      .set(as('user-001'))
+      .send(grant());
+    expect(asked.body.status).toBe('queued');
+    const summary = await request(h.app)
+      .get('/api/looker-core-admin/v1/reporting/summary')
+      .set(as('user-009'));
+    expect(summary.body.overCap).toEqual([
+      { scope: 'group', id: VIEW, held: 6, cap: 5 },
+    ]);
+    const me = await request(h.app)
+      .get('/api/looker-core-admin/v1/me')
+      .set(as('user-001'));
+    expect(me.body.requests[0].capBelowHeld).toBe(true);
+  });
 });

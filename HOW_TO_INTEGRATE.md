@@ -71,6 +71,7 @@ You can start with groups that have members. The plugin holds no seat for them a
 - A request made before this behaviour has no such record: nothing is taken back for it.
 - A member without a seat is counted by no cap. The drift engine reports it as `unseated_group_member`; the sync that
   raises the finding once it has read every managed group (below).
+- An administrator can give such members a seat ("A Looker already in use").
 - A request for such a member gives them a seat. From then on a revoke or a replacement removes them like anybody else.
 
 ## Phase 2. Configure
@@ -155,7 +156,8 @@ Departed users are reported (`departed_user`) and their seats removed through th
 (`sync.offboardDeparted`, **default `true`**; `false` only reports them).
 
 - **Two readings in a row.** A seat is removed when two runs in a row read its account as inactive: the first only
-  reports it. A reading the directory cannot confirm in between starts again.
+  reports it. A reading the directory cannot confirm in between starts again, and a second reading less than an hour after
+  the first does not count.
 - **A ceiling per day.** The departures of the last 24 hours and of the run together may not pass
   `sync.maxRemovalShare` of the seats of one environment, or of all seats; three a day always pass, so that a small
   team loses its two departures. Over it, nothing is removed, an error is logged and the run is recorded as failed
@@ -228,6 +230,38 @@ ALTER TABLE looker_access_requests DROP COLUMN removal_cause;
 DELETE FROM looker_knex_migrations WHERE name = '20261226000001_notification_outbox';
 ```
 
+### A Looker already in use
+
+People who were in the groups before the plugin have no seat: caps, costs, activity and the inactivity leave them out.
+An administrator (`looker.admin.manage`) takes them over, on the page (*Administration*, *Existing members*) or through
+the API. Google is only
+read, so **this works in shadow mode**; no e-mail is sent. Routes are under `/api/looker-core-admin/v1`.
+
+1. Wire the groups and their caps in `governance.managedGroups`, and start with `shadowMode: true` and
+   `inactivity.enabled: false`.
+2. On the page, *Read who has no seat*; by the API, `POST /admin/adoption/prepare`, then `GET /admin/adoption` until
+   `state` is no longer `running` (the work goes on in the background, a few minutes for thousands of people). The
+   list: `members` to import, `leftOut` with the reason (nested group, service account, outside
+   `allowedUserEmailDomains`, inactive or unknown in the directory, open request), `unreadGroups`, `severalGroups` (one
+   person in several groups gets **a seat in each**, counted in each), and, per group and tier, `cap`, `held`,
+   `toImport` and `over`. Only direct members are read. **Stop** on an unread group or a count that surprises you;
+   `over` above 0 removes nobody, and new requests wait. **Those left out keep their access in Google and are counted
+   nowhere**, departed people included: settle them there.
+3. Confirm on the page, or `POST /admin/adoption` with the `digest` of that list and in `exclude` the service and shared
+   accounts to leave out (an address that matches nobody is given back in `unmatched`). `409` when the list is not the
+   one prepared, or another administrator imported since; a change in the groups meanwhile gives the new list
+   (`changed`), nothing imported. Each import is in the audit log (`looker.seat.import`). Run again, it adds only who
+   has no seat.
+4. To go back, *Undo the import* or `POST /admin/adoption/undo` (same `env`, `tier`): the imported seats are forgotten,
+   nothing is written at Google. A seat being warned or with an open request is kept and listed. **The people keep
+   their access but no longer count**, so the waiting list may be served while they are still in the groups.
+
+An imported seat counts **from the day of the import**: the inactivity warns nobody for a use that stopped before it,
+until `warn1Days` have passed. From the import on, these seats are like any other: a departure removes them
+(`sync.offboardDeparted`, "The scheduled sync"), and shadow mode still writes nothing.
+
+The plugin keeps this in its database only. It writes no file and opens no merge request.
+
 ### Inactive seats
 
 `looker-activity` runs on `schedule.activityCron` only with `lookerCoreAdmin.inactivity.enabled: true`, and warns and
@@ -239,7 +273,7 @@ removes only with `inactivity.shadowMode: false` as well ("Switching it on" belo
 it lets in, never more; a full group needs a seat of that group, a full tier any seat of the tier; the longest idle
 first, after those already warned. **Without a cap, or with nobody waiting, nobody is warned nor removed.** While a cap
 is **below** the seats held (it was lowered), one removal would let nobody in, so **none is made**: the job run names
-those groups (`overCap`) and a warning is logged; the cap is reached again by departures and revokes. The need is looked
+those groups (`overCap`) and a warning is logged; *Seats and cost* shows them, and who waits reads why on their page; the cap is reached again by departures and revokes. The need is looked
 at again right before each removal. When it goes away (a seat freed otherwise, the request rejected), the warnings are
 taken back at the next run and the person is told; a later need never gives a date sooner than the one told. A waiting
 request of an account no longer active does not count.
@@ -312,9 +346,8 @@ was followed against the started plugin with a simulated Looker, Google and mail
 export" is `GET /v1/reporting/export.csv` (`looker.reporting.read`). **A step that shows nothing proves nothing**: do not
 go on.
 
-People who were already in the groups before the plugin have **no seat**: the job never sees them
-([#112](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/112), waiting for the owner). Only
-seats granted through the plugin are warned or removed.
+People who were already in the groups before the plugin have **no seat** until an administrator takes them over ("A
+Looker already in use"): the job never sees them before that.
 
 1. **Writes on, inactivity off.** `shadowMode: false` and `gcpCore.shadowMode: false`, `inactivity.enabled: false`;
    access requests now change Google groups. Let people get seats this way. **Not empty:** the export has one row per

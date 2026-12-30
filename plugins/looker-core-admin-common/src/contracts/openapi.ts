@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import {
   accessRequestSchema,
+  adoptionConfirmBodySchema,
+  adoptionScopeSchema,
+  adoptionStartedSchema,
+  adoptionStateSchema,
+  adoptionUndoResponseSchema,
   approvalsResponseSchema,
   approveRequestBodySchema,
   auditQuerySchema,
@@ -209,6 +214,48 @@ const routes: Array<['get' | 'post', string, Operation]> = [
       permission: 'looker.admin.manage',
       body: cancelRequestBodySchema,
       response: accessRequestSchema,
+    },
+  ],
+  [
+    'get',
+    '/v1/admin/adoption',
+    {
+      summary: 'Where the preparation or import of the existing members stands',
+      permission: 'looker.admin.manage',
+      response: adoptionStateSchema,
+    },
+  ],
+  [
+    'post',
+    '/v1/admin/adoption/prepare',
+    {
+      summary: 'Read who already has access and no seat, in the background',
+      permission: 'looker.admin.manage',
+      body: adoptionScopeSchema,
+      status: 202,
+      response: adoptionStartedSchema,
+    },
+  ],
+  [
+    'post',
+    '/v1/admin/adoption',
+    {
+      summary:
+        'Give a seat to the members of the list prepared, in the background',
+      permission: 'looker.admin.manage',
+      body: adoptionConfirmBodySchema,
+      status: 202,
+      response: adoptionStartedSchema,
+    },
+  ],
+  [
+    'post',
+    '/v1/admin/adoption/undo',
+    {
+      summary: 'Forget the imported seats',
+      permission: 'looker.admin.manage',
+      body: adoptionScopeSchema,
+      response: adoptionUndoResponseSchema,
     },
   ],
   [

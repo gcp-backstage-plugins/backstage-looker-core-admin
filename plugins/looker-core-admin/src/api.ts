@@ -11,6 +11,9 @@ import {
 } from '@backstage/core-plugin-api';
 import {
   accessRequestSchema,
+  adoptionStartedSchema,
+  adoptionStateSchema,
+  adoptionUndoResponseSchema,
   auditResponseSchema,
   driftResponseSchema,
   jobRunSchema,
@@ -27,6 +30,8 @@ import {
   previewResponseSchema,
   LOOKER_CORE_ADMIN_PLUGIN_ID,
   type AccessRequestDto,
+  type AdoptionConfirmBody,
+  type AdoptionState,
   type ApprovalsResponse,
   type AuditPage,
   type DriftResponse,
@@ -67,6 +72,14 @@ export interface LookerApi {
   /** The audit log, newest first; the filters travel in the body. */
   searchAudit(filters: AuditFilters): Promise<AuditPage>;
   runSync(): Promise<{ jobRunId: string }>;
+  /** Where the reading or import of the members without a seat stands. */
+  getAdoption(): Promise<AdoptionState>;
+  /** Starts reading who is in the managed groups without a seat; nothing is written. */
+  prepareAdoption(): Promise<{ id: string }>;
+  /** Starts giving a seat to the members of the list read, named by its digest. */
+  adopt(body: AdoptionConfirmBody): Promise<{ id: string }>;
+  /** Forgets the imported seats. */
+  undoAdoption(): Promise<{ removed: number; kept: Array<{ email: string }> }>;
   /** The seats of a team named by a catalog entity; the selection travels in the body. */
   getTeamSeats(team: TeamSeatsBody): Promise<TeamSeats>;
   replaceMember(body: ReplacementBody): Promise<AccessRequestDto>;
@@ -204,6 +217,32 @@ export class LookerCoreAdminClient implements LookerApi {
 
   runSync(): Promise<{ jobRunId: string }> {
     return this.post('/v1/admin/sync', syncResponseSchema, {});
+  }
+
+  getAdoption(): Promise<AdoptionState> {
+    return this.call(
+      '/v1/admin/adoption',
+      adoptionStateSchema,
+    ) as Promise<AdoptionState>;
+  }
+
+  prepareAdoption(): Promise<{ id: string }> {
+    return this.post('/v1/admin/adoption/prepare', adoptionStartedSchema, {});
+  }
+
+  adopt(body: AdoptionConfirmBody): Promise<{ id: string }> {
+    return this.post('/v1/admin/adoption', adoptionStartedSchema, body);
+  }
+
+  undoAdoption(): Promise<{
+    removed: number;
+    kept: Array<{ email: string }>;
+  }> {
+    return this.post(
+      '/v1/admin/adoption/undo',
+      adoptionUndoResponseSchema,
+      {},
+    ) as Promise<{ removed: number; kept: Array<{ email: string }> }>;
   }
 
   /** The latest runs of the jobs, newest first. */

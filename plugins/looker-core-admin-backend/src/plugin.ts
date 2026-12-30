@@ -24,6 +24,7 @@ import { createLookerAuditLog } from './database/auditLog';
 import { LookerStore } from './database/LookerStore';
 import { LOOKER_TABLES, migrateLatest } from './database/migrations';
 import { AccessService, type DirectoryActivity } from './service/AccessService';
+import { createAdoption } from './service/adoption';
 import { startJob } from './service/jobs';
 import { createLiveLookerApiClient } from './looker/liveClient';
 import {
@@ -308,6 +309,20 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
             store,
             audit,
             service,
+            adoption: createAdoption({
+              store,
+              config: cfg,
+              groupsClient: listedIn(
+                groupsClient,
+                cfg.providers.cloudIdentity === 'google' &&
+                  deps.gcpCore.settings.clientsMode !== 'simulated'
+                  ? telemetry
+                  : undefined,
+              ),
+              activitiesOf: activitiesFor(cfg, deps.gcpCore, telemetry),
+              knex,
+              logger,
+            }),
             knex,
             health: () => health,
             writesRefused,
@@ -412,6 +427,49 @@ function groupsClientFor(
       cfg.governance.managedGroups.map(g => [g.groupEmail, []]),
     ),
   );
+}
+
+/** The same for many accounts: gcp-core's grouped read, account by account when the group cannot be read. */
+export function activitiesFor(
+  cfg: LookerCoreAdminConfig,
+  gcpCore: GcpCoreService,
+  telemetry?: TelemetryRecorder,
+): (emails: string[]) => Promise<Map<string, DirectoryActivity>> {
+  const one = activityFor(cfg, gcpCore, telemetry);
+  const outbound = gcpCore.settings?.directoryMode !== 'catalog';
+  return async (emails: string[]) => {
+    const grouped = gcpCore.directory.getAccounts?.bind(gcpCore.directory);
+    if (cfg.providers.directory !== 'simulated' && grouped) {
+      const get = () => grouped(emails);
+      try {
+        const found = await (telemetry && outbound
+          ? telemetry.track(
+              {
+                target: 'directory',
+                operation: 'accounts.batchGet',
+                origin: callOrigin(),
+              },
+              get,
+            )
+          : get());
+        return new Map(
+          emails.map(e => [e, found.get(e)?.activity ?? 'unknown']),
+        );
+      } catch {
+        // One account that cannot be read must not leave the others unconfirmed.
+      }
+    }
+    const known = new Map<string, DirectoryActivity>();
+    let next = 0;
+    const worker = async () => {
+      while (next < emails.length) {
+        const email = emails[next++];
+        known.set(email, await one(email).catch(() => 'unknown' as const));
+      }
+    };
+    await Promise.all(Array.from({ length: 8 }, worker));
+    return known;
+  };
 }
 
 /**

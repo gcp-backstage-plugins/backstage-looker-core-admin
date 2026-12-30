@@ -256,9 +256,10 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
   }
   const envOf = (r: { summary: any }) => r.summary.environments[0];
 
-  /** A departure counts at the second reading: the result of that run. */
+  /** A departure counts at the second reading, a later one: the result of that run. */
   async function twice(h: Awaited<ReturnType<typeof setup>>) {
     await h.run();
+    h.clock.now += 2 * 3_600_000;
     return h.run();
   }
 
@@ -504,8 +505,7 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
       directory: { [user(1)]: 'inactive' },
     });
     const removed = jest.spyOn(h.groups, 'removeMember');
-    await h.run();
-    await h.run();
+    await twice(h);
     expect(removed).not.toHaveBeenCalled();
     expect(await h.seats()).toHaveLength(3);
     expect(await h.store.listRequests({ statuses: ['approved'] })).toHaveLength(
@@ -708,6 +708,7 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
       expect(first.summary.offboarding).toMatchObject({ removalsFiled: 0 });
       expect(envOf(first).seats.awaitingSecondReading).toBe(2);
       expect(await h.seats()).toHaveLength(12);
+      h.clock.now += 2 * 3_600_000;
       const second = await h.run();
       expect(second.summary.offboarding).toMatchObject({ removalsFiled: 2 });
       expect(await h.seats()).toHaveLength(10);
@@ -716,11 +717,57 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
     it('asks two readings in a row: an unconfirmed one in between starts again', async () => {
       const h = await setup({ moreSeats: 9, directory: inactive(1) });
       await h.run();
+      const later = () => {
+        h.clock.now += 2 * 3_600_000;
+        return h.run();
+      };
       h.directory[user(1)] = 'unknown';
-      await h.run();
+      await later();
       h.directory[user(1)] = 'inactive';
-      await h.run();
+      await later();
       expect(await h.seats()).toHaveLength(12);
+      await later();
+      expect(await h.seats()).toHaveLength(11);
+    });
+
+    it('does not count two runs close together as two readings', async () => {
+      const h = await setup({ moreSeats: 9, directory: inactive(1) });
+      await h.run();
+      for (const minutes of [0, 1, 40]) {
+        h.clock.now += minutes * 60_000;
+        await h.run();
+      }
+      expect(await h.seats()).toHaveLength(12);
+      // An hour after the first reading, not after the last run.
+      h.clock.now += 20 * 60_000;
+      await h.run();
+      expect(await h.seats()).toHaveLength(11);
+    });
+
+    it('removes at the second reading a departure the former version had read once, undated', async () => {
+      const h = await setup({ moreSeats: 9, directory: inactive(1) });
+      await h.run();
+      // As the version before the dates left it: read once, nothing says when.
+      await knex(LOOKER_TABLES.drift)
+        .where({ finding_type: 'departed_user', subject_email: user(1) })
+        .update({ details_json: JSON.stringify({ inactive: true }) });
+      h.clock.now += 3 * 3_600_000;
+      await h.run();
+      expect(await h.seats()).toHaveLength(11);
+    });
+
+    it('dates an undated reading from when it was made, not from each run', async () => {
+      const h = await setup({ moreSeats: 9, directory: inactive(1) });
+      await h.run();
+      await knex(LOOKER_TABLES.drift)
+        .where({ finding_type: 'departed_user', subject_email: user(1) })
+        .update({ details_json: JSON.stringify({ inactive: true }) });
+      for (const minutes of [1, 30]) {
+        h.clock.now += minutes * 60_000;
+        await h.run();
+      }
+      expect(await h.seats()).toHaveLength(12);
+      h.clock.now += 40 * 60_000;
       await h.run();
       expect(await h.seats()).toHaveLength(11);
     });

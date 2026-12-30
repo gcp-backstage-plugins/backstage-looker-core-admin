@@ -82,7 +82,7 @@ export interface StoredMembership {
   requestId?: string;
   lookerUserId?: string;
   effectiveTier?: string;
-  source: 'portal' | 'sync' | 'drift';
+  source: 'portal' | 'sync' | 'drift' | 'import';
   provisionedAt: string;
   lastLoginAt?: string;
   lastQueryAt?: string;
@@ -586,6 +586,11 @@ export class LookerStore {
     return toMembership(row);
   }
 
+  /** Forgets a seat that should not have been recorded (an import undone). */
+  async deleteMembership(id: string): Promise<void> {
+    await this.db(T.memberships).where({ id }).delete();
+  }
+
   /** The seat the user holds in the group, if any. */
   async getSeat(
     groupId: string,
@@ -977,22 +982,36 @@ export class LookerStore {
     });
   }
 
-  /** Records on the open departures of these accounts whether the last reading said inactive. */
+  /** Records on the open departures of these accounts what was read, and since when it says inactive. */
   async markDepartureReadings(
     env: string,
     emails: readonly string[],
-    inactive: boolean,
+    reading: { inactive: boolean; since?: string },
   ): Promise<void> {
     for (const some of chunked(emails)) {
       await this.db(T.drift)
         .where({ env, finding_type: 'departed_user' })
         .whereNull('resolved_at')
         .whereIn('subject_email', some.map(normalizeEmail))
-        .update({ details_json: JSON.stringify({ inactive }) });
+        .update({ details_json: JSON.stringify(reading) });
     }
   }
 
   // --- Job runs ---
+
+  /** Takes the lists, which hold names, out of the finished runs of a job. */
+  async forgetRunLists(job: string): Promise<void> {
+    const runs = await this.db(T.jobRuns)
+      .where({ job })
+      .whereNot({ outcome: 'running' });
+    for (const run of runs) {
+      const { preview, unmatched, ...kept } = json(run.summary_json) ?? {};
+      if (!preview && !unmatched) continue;
+      await this.db(T.jobRuns)
+        .where({ id: run.id })
+        .update({ summary_json: JSON.stringify(kept) });
+    }
+  }
 
   async startJobRun(
     job: string,

@@ -25,6 +25,8 @@ import {
   listGroupsQuerySchema,
   listRequestsQuerySchema,
   lookerAdminManagePermission,
+  adoptionConfirmBodySchema,
+  adoptionScopeSchema,
   lookerAdminReadPermission,
   lookerReportingReadPermission,
   lookerRequestApprovePermission,
@@ -59,6 +61,8 @@ import {
   type StoredMembership,
   type StoredRequest,
 } from '../database/LookerStore';
+import { AdoptionRefused, type Adoption } from './adoption';
+import { capsBelowHeld } from './demand';
 import { AccessError, type AccessService } from './AccessService';
 import { startJob } from './jobs';
 import { retryAndPromote, SYNC_JOB } from './lookerSync';
@@ -81,6 +85,7 @@ export interface RouterOptions {
   store: LookerStore;
   audit: LookerAuditLog;
   service: AccessService;
+  adoption: Adoption;
   knex: Knex;
   health: () => HealthStatus;
   /** gcp-core refuses every write to Cloud Identity (`gcpCore.shadowMode`). */
@@ -96,6 +101,15 @@ class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
     super(message);
   }
+}
+
+/** A run without the names an adoption lists: those are read on its own route. */
+function withoutLists<T extends { summary?: Record<string, unknown> }>(
+  run: T,
+): T {
+  if (!run.summary) return run;
+  const { preview: _list, unmatched: _names, ...summary } = run.summary;
+  return { ...run, summary };
 }
 
 /** A system reason is a code; a reason typed by a person is free text. */
@@ -392,11 +406,24 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
         o.store.listSeats({ userEmail: email }),
         o.store.listRequests({ involving: email }),
       ]);
-      res.json({
-        email,
-        seats: seats.map(dated),
-        requests: await present(requests, viewer),
-      });
+      let presented: Array<object & { status: string; groupId: string }> =
+        await present(requests, viewer);
+      if (presented.some(r => r.status === 'queued')) {
+        const over = await capsBelowHeld(o);
+        const groups = await o.store.listGroups({});
+        const behind = (groupId: string) => {
+          const tier = groups.find(g => g.id === groupId)?.roleTier;
+          return over.some(
+            c => c.id === (c.scope === 'group' ? groupId : tier),
+          );
+        };
+        presented = presented.map(r =>
+          r.status === 'queued' && behind(r.groupId)
+            ? { ...r, capBelowHeld: true }
+            : r,
+        );
+      }
+      res.json({ email, seats: seats.map(dated), requests: presented });
     }),
   );
 
@@ -597,6 +624,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
           o.config.tiers,
         ),
         unseatedMembers: summariseUnseated(unseated, active, o.config.tiers),
+        overCap: await capsBelowHeld(o),
       });
     }),
   );
@@ -704,10 +732,55 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
   );
 
   router.get(
+    '/v1/admin/adoption',
+    route(async (req, res) => {
+      await guard(req, lookerAdminManagePermission);
+      res.json(await o.adoption.state());
+    }),
+  );
+
+  router.post(
+    '/v1/admin/adoption/prepare',
+    route(async (req, res) => {
+      const { email } = await guard(req, lookerAdminManagePermission);
+      writable();
+      const scope = adoptionScopeSchema.parse(req.body ?? {});
+      const { jobRunId } = await o.adoption.prepare(email, scope);
+      res.status(202).json({ id: jobRunId });
+    }),
+  );
+
+  router.post(
+    '/v1/admin/adoption',
+    route(async (req, res) => {
+      const { email } = await guard(req, lookerAdminManagePermission);
+      writable();
+      const body = adoptionConfirmBodySchema.parse(req.body);
+      try {
+        const { jobRunId } = await o.adoption.requestImport(email, body);
+        res.status(202).json({ id: jobRunId });
+      } catch (e) {
+        if (!(e instanceof AdoptionRefused)) throw e;
+        res.status(409).json(errorBody(e.code, e.message));
+      }
+    }),
+  );
+
+  router.post(
+    '/v1/admin/adoption/undo',
+    route(async (req, res) => {
+      const { email } = await guard(req, lookerAdminManagePermission);
+      writable();
+      const scope = adoptionScopeSchema.parse(req.body ?? {});
+      res.json(await o.adoption.undo(email, scope));
+    }),
+  );
+
+  router.get(
     '/v1/admin/jobs',
     route(async (req, res) => {
       await guard(req, lookerAdminReadPermission);
-      res.json({ items: await o.store.listJobRuns() });
+      res.json({ items: (await o.store.listJobRuns()).map(withoutLists) });
     }),
   );
 
@@ -717,7 +790,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       await guard(req, lookerAdminReadPermission);
       const run = await o.store.getJobRun(requestId(req));
       if (!run) throw new HttpError(404, 'NOT_FOUND', 'Unknown job run');
-      res.json(run);
+      res.json(withoutLists(run));
     }),
   );
 

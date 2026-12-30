@@ -13,6 +13,7 @@ answers that are not standing rules.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
+| 2026-12-30 | `looker.adopt.existing` | The people who already have access are taken over, now: an administrator sees the list, confirms, and each person receives a seat; nothing is written at Google; it also works in shadow mode (#112). "As for GCA: the source of truth at the activation is GCP, not git. Everything must be backported into git." | Operator, decision sheet of 2026-12-28, read on 2026-12-30 (comment on #112) | in force |
 | 2026-12-30 | `looker.inactivity.reclaim` | The seat of an inactive person is taken back only when the cap of seats is reached and somebody is waiting for a seat: nothing as long as the cap is not reached (#21). | Operator, decision sheet of 2026-12-28, read on 2026-12-30 (comment on #21) | in force |
 | 2026-12-30 | `looker.sync.offboarding` | The seat of somebody who has left is taken back, not only reported (#20). | Operator, decision sheet of 2026-12-28, read on 2026-12-30 (comments on #20 and #21) | in force |
 | 2026-12-30 | `looker.requests.removal` | A withdrawn request has its own status, and somebody whose access is removed by another person is told (#17). | Operator, decision sheet of 2026-12-28, read on 2026-12-30 (comment on #17) | in force |
@@ -66,9 +67,21 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   else "A default approver".
 - `looker.sync.offboarding.guards` (#20, proposed 2026-12-26, amended 2026-12-30): `sync.offboardDeparted` is `true`
   by default and can be turned off; a seat is removed after two readings in a row, at two runs, say its account is
-  inactive; the departures of 24 hours may not pass 10 % of the seats of one environment or of all seats, three a day
+  inactive, the second at least an hour after the first; the departures of 24 hours may not pass 10 % of the seats of one environment or of all seats, three a day
   always passing; nothing is removed on a run cut by its time, nor when the directory cannot confirm more than a fifth
   of the holders (and more than one). An account the directory cannot confirm, or does not know, is never removed.
+- `looker.adopt.choices` (#112, proposed 2026-12-30): direct members only; nested groups, service accounts, accounts
+  outside the domains, inactive or unknown in the directory, or with an open request are listed and get no seat; one
+  person in several groups gets a seat in each; a cap already passed removes nobody; idle days count from the day of the
+  import; no e-mail; the import can be undone. Open: what "backported into git" means here, since the plugin keeps
+  nothing in Git.
+- `looker.inactivity.over-cap` (#21, proposed 2026-12-30, **open question for the owner**): while a cap is below the
+  seats held, no seat is taken back, however many wait; the administration page and who waits are told. Open: should
+  seats be taken back to come down to the cap, and serve who waits?
+- `looker.sync.offboarding.first-upgrade` (#20, proposed 2026-12-30, **open question for the owner**): at the first
+  upgrade, departures over the ceiling of a day are not removed at all and each run is recorded as failed until an
+  administrator raises `sync.maxRemovalShare` or removes them. Open: how a large backlog of departures should be taken
+  back.
 - `looker.sync.members` (#20, proposed 2026-12-26): the sync creates no seat for a group member without one; it
   reports them, and the reporting summary gives their number and estimated cost beside the seats. Otherwise a member
   who was there before the plugin would become reclaimable.

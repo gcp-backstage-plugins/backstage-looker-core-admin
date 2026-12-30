@@ -67,6 +67,26 @@ describe('My access', () => {
     ).toHaveLength(1);
   });
 
+  it('says why the waiting list does not move when the limit is below the seats held', async () => {
+    await renderPage(
+      fakeApi({
+        getMe: async () =>
+          me({
+            requests: [
+              accessRequest({
+                status: 'queued',
+                queuePosition: 1,
+                capBelowHeld: true,
+              }),
+            ],
+          }),
+      }),
+    );
+    expect(
+      await screen.findByText(/the limit is now below the seats already held/),
+    ).toBeInTheDocument();
+  });
+
   it('gives the answer of the rules before sending, then sends', async () => {
     const previewRequest = jest.fn(async () => ({
       outcome: 'queue',

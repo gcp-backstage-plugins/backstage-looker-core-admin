@@ -6,6 +6,7 @@ import {
   context,
   fakeApi,
   renderPage,
+  VIEW,
   violations,
 } from '../__testUtils__/testData';
 import { runLines } from './RunResult';
@@ -97,6 +98,19 @@ describe('Administration', () => {
     // There is no list of the warned seats on the page: where their dates are is said.
     expect(screen.getByText(/CSV export gives/)).toBeInTheDocument();
     expect(await violations()).toEqual([]);
+  });
+
+  it('names the groups whose cap is below the seats held', async () => {
+    await open('seats', {
+      ...seats,
+      getSummary: async () => ({
+        ...summary,
+        overCap: [{ scope: 'group' as const, id: VIEW, held: 10, cap: 5 }],
+      }),
+    });
+    expect(screen.getByText(/limit is below the seats held/)).toHaveTextContent(
+      'domain-alpha · Viewer (10 seats held, limit 5)',
+    );
   });
 
   it.each([

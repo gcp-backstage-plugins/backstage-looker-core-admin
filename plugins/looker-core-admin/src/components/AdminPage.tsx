@@ -1,5 +1,5 @@
 /**
- * *Administration*: seats and cost, the requests that wait, drift and the audit log. Each part is offered only to
+ * *Administration*: seats and cost, the requests that wait, the members without a seat, drift and the audit log. Each part is offered only to
  * those whose permissions allow it.
  */
 import { Flex } from '@backstage/ui';
@@ -7,6 +7,7 @@ import type { LookerContext } from '@gcp-backstage/backstage-plugin-looker-core-
 import { useSearchParams } from 'react-router-dom';
 import { AuditView } from './AuditView';
 import { DriftView } from './DriftView';
+import { MembersView } from './MembersView';
 import { SeatsView } from './SeatsView';
 import { NoAccess } from './states';
 import { ViewLink } from './ViewLink';
@@ -24,6 +25,12 @@ const SECTIONS = [
     label: 'Waiting requests',
     allowed: (p: LookerContext['permissions']) => p.readAdmin && p.readRequests,
     View: WaitingView,
+  },
+  {
+    id: 'members',
+    label: 'Existing members',
+    allowed: (p: LookerContext['permissions']) => p.manage,
+    View: MembersView,
   },
   {
     id: 'drift',
