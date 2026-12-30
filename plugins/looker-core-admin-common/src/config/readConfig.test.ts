@@ -677,10 +677,27 @@ describe('lookerCoreAdmin.inactivity (#21)', () => {
   it('is off, with nobody excepted and the never seen left alone', () => {
     expect((parsed({}) as any).config.inactivity).toEqual({
       enabled: false,
+      shadowMode: true,
       maxReclaimShare: 0.1,
       exceptions: [],
       reclaimNeverSignedIn: false,
     });
+  });
+
+  it('stays in its own shadow mode when only switched on: leaving it is a second switch', () => {
+    const mode = (inactivity: object) =>
+      (parsed({ inactivity }) as any).config.inactivity.shadowMode;
+    expect([mode({ enabled: true }), mode({ shadowMode: false })]).toEqual([
+      true,
+      false,
+    ]);
+  });
+
+  it('keeps the job runs, which may name people, 90 days unless told otherwise', () => {
+    const days = (extra: object) =>
+      (parsed(extra) as any).config.jobRunRetentionDays;
+    expect([days({}), days({ jobRunRetentionDays: 7 })]).toEqual([90, 7]);
+    expect(parsed({ jobRunRetentionDays: 0 })).not.toHaveProperty('config');
   });
 
   it('refuses a delay longer than the queries Looker keeps, once switched on', () => {

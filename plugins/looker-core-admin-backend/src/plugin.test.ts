@@ -351,7 +351,11 @@ describe('lookerCoreAdminPlugin', () => {
           {
             lookerCoreAdmin: {
               ...live.data.lookerCoreAdmin,
-              inactivity: { enabled: true, maxReclaimShare: 1 },
+              inactivity: {
+                enabled: true,
+                shadowMode: false,
+                maxReclaimShare: 1,
+              },
               tiers: {
                 viewer: {
                   inactivityPolicy: {
@@ -392,6 +396,33 @@ describe('lookerCoreAdminPlugin', () => {
           run = await store.getJobRun(started.body.jobRunId);
         }
         expect(run?.summary).toMatchObject({ wouldRemove: 1, removed: 0 });
+      });
+
+      it('purges the job runs past their retention, which may name people (#110)', async () => {
+        const passes: Array<() => unknown> = [];
+        const scheduler = mockServices.scheduler.mock();
+        scheduler.scheduleTask.mockImplementation(async task => {
+          if (task.id === 'looker-core-admin:telemetry-purge') {
+            passes.push(() => task.fn(new AbortController().signal));
+          }
+        });
+        const { knex } = await start(
+          undefined,
+          [userEntity],
+          {
+            lookerCoreAdmin: { ...validSection, jobRunRetentionDays: 30 },
+          },
+          [scheduler.factory],
+        );
+        await knex(LOOKER_TABLES.jobRuns).del();
+        const store = new LookerStore(knex);
+        const old = await store.startJobRun('looker-activity', 'schedule');
+        const recent = await store.startJobRun('looker-activity', 'schedule');
+        await knex(LOOKER_TABLES.jobRuns)
+          .where({ id: old })
+          .update({ started_at: new Date(Date.now() - 31 * 86_400_000) });
+        for (const pass of passes) await pass();
+        expect((await store.listJobRuns()).map(r => r.id)).toEqual([recent]);
       });
 
       it('purges telemetry older than 10 days, and records nothing for simulated providers (#14)', async () => {
@@ -754,6 +785,28 @@ describe('lookerCoreAdminPlugin', () => {
           .get('/api/looker-core-admin/v1/me')
           .set('Authorization', mockCredentials.none.header());
         expect(res.status).toBe(401);
+      });
+
+      it('starts degraded on a database that holds a migration it does not know, as the playbook says', async () => {
+        const { server } = await start(
+          async knex => {
+            await migrateLatest(knex);
+            await knex('looker_knex_migrations').insert({
+              name: '29990101000000_of_a_newer_version',
+              batch: 99,
+              migration_time: new Date(),
+            });
+          },
+          [userEntity],
+          { lookerCoreAdmin: validSection },
+        );
+        const health = await request(server).get(
+          '/api/looker-core-admin/v1/health',
+        );
+        expect([health.status, health.body]).toEqual([
+          503,
+          { status: 'degraded' },
+        ]);
       });
 
       it('reports degraded health and refuses writes when the migrations fail', async () => {

@@ -108,6 +108,7 @@ describe.each(databases.eachSupportedId())(
       const store = new LookerStore(knex);
       await store.syncManagedGroups(cfg.governance.managedGroups);
       const service = new AccessService({
+        stillUnused: async () => 'unused',
         store,
         writer: createMembershipWriter({
           groupsClient: core.clients.cloudIdentityGroups,

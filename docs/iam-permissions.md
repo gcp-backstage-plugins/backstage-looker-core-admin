@@ -11,7 +11,7 @@ plugin never needs a Looker admin, a Google Workspace super admin or a domain-wi
 | Backend service account | The runtime identity of the Backstage backend (`<service-account>@<gcp-project-id>.iam.gserviceaccount.com`) | ADC or Workload Identity Federation; no key file |
 | Looker API user | A read-only service account **inside** the Looker instance, with API credentials | `clientId` / `clientSecret` from environment variables, `@visibility secret` |
 | Managed Google Groups | One group per domain, environment and tier; members get the Looker access | none (they are principals) |
-| Deployer | The CI identity that applies `templates/terraform/` | WIF bound to one protected branch |
+| Deployer | The CI identity that applies `templates/terraform/` | WIF bound to the workflow or push pipeline that applies, on one protected branch |
 
 ## Google Cloud
 
@@ -67,7 +67,7 @@ answers 403 with the suite error envelope.
 | `looker.reporting.read` | `GET /v1/reporting/summary`, `GET /v1/reporting/export.csv` | |
 | `looker.admin.read` | `POST /v1/audit/search` | the audit search, addresses in the body |
 | `looker.admin.read` | `GET /v1/drift`, `GET /v1/audit`, `GET /v1/requests?scope=all` | |
-| `looker.admin.read` | `GET /v1/admin/jobs`, `GET /v1/admin/jobs/{id}` | what each job run read and did; counts, no address |
+| `looker.admin.read` | `GET /v1/admin/jobs`, `GET /v1/admin/jobs/{id}` | what each job run read and did. A run of the inactivity in its shadow mode names accounts (`would`, up to 200): runs are deleted after `jobRunRetentionDays` (90) |
 | `looker.admin.manage` | `POST /v1/admin/sync`, `POST /v1/admin/activity` | also lifts the approver and manager checks above |
 
 **Warning**: with the permission framework disabled (`permission.enabled: false`) or an allow-all policy, every

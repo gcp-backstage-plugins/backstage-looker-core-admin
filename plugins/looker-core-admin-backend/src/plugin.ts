@@ -31,7 +31,12 @@ import {
   createSimulatedLookerApiClient,
 } from './looker/simulator';
 import { runLookerSync, SYNC_JOB, type SyncDeps } from './service/lookerSync';
-import { ACTIVITY_JOB, runLookerActivity } from './service/lookerActivity';
+import {
+  ACTIVITY_JOB,
+  runLookerActivity,
+  createRemovalRecheck,
+  withdrawStandingWarnings,
+} from './service/lookerActivity';
 import { createMembershipWriter } from './service/membershipWriter';
 import { createNoticeWriter, sendNotices } from './service/notices';
 import { callOrigin } from './service/callOrigin';
@@ -140,6 +145,10 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           scope: 'global',
           fn: async () => {
             await telemetry.purge();
+            // The runs of the jobs may name people (the shadow mode of the inactivity): not kept without end.
+            await store.purgeJobRuns(
+              new Date(Date.now() - cfg.jobRunRetentionDays * 86_400_000),
+            );
           },
         });
         const writesRefused =
@@ -157,6 +166,12 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           // A write is only ever sent to a real client: live writes on a simulated one stop the start.
           telemetry,
         });
+        const lookerFor = lookerClientsFor(cfg, telemetry);
+        const baseUrl = config.getOptionalString('app.baseUrl');
+        // gcp-core takes HTTPS links only.
+        const pageLink = baseUrl?.startsWith('https://')
+          ? `${baseUrl.replace(/\/+$/, '')}/looker-core`
+          : undefined;
         const service = new AccessService({
           store,
           writer,
@@ -164,8 +179,13 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           activityOf: activityFor(cfg, deps.gcpCore, telemetry),
           logger,
           notify: createNoticeWriter(cfg),
+          stillUnused: createRemovalRecheck({
+            store,
+            config: cfg,
+            lookerFor,
+            logger,
+          }),
         });
-        const lookerFor = lookerClientsFor(cfg, telemetry);
         const activityOf = activityFor(cfg, deps.gcpCore, telemetry);
         const startSync = (trigger: 'schedule' | 'manual', actor?: string) =>
           startJob({ knex, store, logger }, SYNC_JOB, trigger, actor, () =>
@@ -184,6 +204,12 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
               activityOf,
               logger,
               deadline: Date.now() + SYNC_BUDGET_MS,
+              beforeRetries: () =>
+                withdrawStandingWarnings({
+                  store,
+                  config: cfg,
+                  writesRefused,
+                }),
             }),
           );
         if (health === 'ok') {
@@ -209,7 +235,6 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
               .join(', ')}`,
           );
         }
-        const baseUrl = config.getOptionalString('app.baseUrl');
         if (health === 'ok') {
           await deps.scheduler.scheduleTask({
             id: `${LOOKER_CORE_ADMIN_PLUGIN_ID}:notifications`,
@@ -222,10 +247,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
                 provider: deps.gcpCore.notifications,
                 config: cfg,
                 logger,
-                // gcp-core takes HTTPS links only.
-                link: baseUrl?.startsWith('https://')
-                  ? `${baseUrl.replace(/\/+$/, '')}/looker-core`
-                  : undefined,
+                link: pageLink,
               }),
           });
         }
@@ -245,10 +267,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
               writesRefused:
                 cfg.providers.cloudIdentity === 'google' &&
                 deps.gcpCore.settings.shadowMode,
-              // gcp-core takes HTTPS links only.
-              link: baseUrl?.startsWith('https://')
-                ? `${baseUrl.replace(/\/+$/, '')}/looker-core`
-                : undefined,
+              link: pageLink,
               logger,
               deadline: Date.now() + SYNC_BUDGET_MS,
             }),
