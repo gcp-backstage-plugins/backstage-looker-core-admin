@@ -76,7 +76,11 @@ describe.each(databases.eachSupportedId())(
       });
 
       /** The plugin started (again) with `inactivity` and the tiers as they are at this step. */
-      async function start(inactivity: object, tiers: Record<string, object>) {
+      async function start(
+        inactivity: object,
+        tiers: Record<string, object>,
+        pilotCap?: number,
+      ) {
         const tasks = new Map<string, () => Promise<void>>();
         const scheduler = mockServices.scheduler.mock();
         scheduler.scheduleTask.mockImplementation(async task => {
@@ -118,7 +122,7 @@ describe.each(databases.eachSupportedId())(
             scheduler.factory,
             mockServices.database.factory({ knex }),
             catalogServiceMock.factory({
-              entities: [1, 2, 3, 4, 5].map(n => ({
+              entities: [1, 2, 3, 4, 5, 6, 7].map(n => ({
                 apiVersion: 'backstage.io/v1alpha1',
                 kind: 'User',
                 metadata: { name: `user-00${n}`, namespace: 'default' },
@@ -174,6 +178,7 @@ describe.each(databases.eachSupportedId())(
                         env: 'prod',
                         domain: 'domain-alpha',
                         roleTier: 'pilot',
+                        seatCap: pilotCap,
                         groupEmail: PILOT,
                         managerEmail: MANAGER,
                         preApproved: true,
@@ -191,7 +196,11 @@ describe.each(databases.eachSupportedId())(
             `user:default/user-00${n}`,
           ),
         });
-        const ask = async (n: number, group: string) => {
+        const ask = async (
+          n: number,
+          group: string,
+          status = 'provisioned',
+        ) => {
           const res = await request(backend.server)
             .post(`${api}/requests`)
             .set(as(n))
@@ -200,7 +209,7 @@ describe.each(databases.eachSupportedId())(
               groupId: id(group),
               justification: 'Dashboards',
             });
-          expect([res.status, res.body.status]).toEqual([201, 'provisioned']);
+          expect([res.status, res.body.status]).toEqual([201, status]);
         };
         const run = async (route: 'sync' | 'activity') => {
           const started = await request(backend.server)
@@ -315,11 +324,10 @@ describe.each(databases.eachSupportedId())(
       await plugin.run('sync');
       job = await plugin.run('activity');
       expect(job.outcome).toBe('succeeded');
-      expect(job.summary.would.map((w: any) => w.account).sort()).toEqual(
+      // No cap, nobody waiting: nothing would be taken back; the idle accounts are named to be checked.
+      expect(job.summary.wouldWarn).toBe(0);
+      expect(job.summary.idle.map((w: any) => w.account).sort()).toEqual(
         [2, 3, 4, 5].map(who),
-      );
-      expect(job.summary.would[0].wouldBeRemovedOnOrAfter).toMatch(
-        /^\d{4}-\d{2}-\d{2}$/,
       );
       expect(mails).toEqual([]);
       expect((await plugin.rows()).every(r => !r.removalNotBefore)).toBe(true);
@@ -330,11 +338,17 @@ describe.each(databases.eachSupportedId())(
       plugin = await start(
         { enabled: true, shadowMode: false },
         tiers({}, short),
+        2,
       );
       await plugin.run('sync');
       await days(2);
       mails.length = 0;
       await plugin.run('sync');
+      // Idle, the group full, and nobody waiting: nobody is warned.
+      expect((await plugin.run('activity')).summary).toMatchObject({
+        warned1: 0,
+      });
+      for (const n of [6, 7]) await plugin.ask(n, PILOT, 'queued');
       expect((await plugin.run('activity')).summary).toMatchObject({
         warned1: 2,
       });
@@ -354,18 +368,19 @@ describe.each(databases.eachSupportedId())(
       await plugin.run('sync');
       job = await plugin.run('activity');
       expect(job.summary).toMatchObject({ removed: 1 });
-      expect((await groups.listMembers(PILOT)).map(m => m.email)).toEqual([
-        who(4),
-      ]);
+      // The first who waited has the seat.
+      expect(
+        (await groups.listMembers(PILOT)).map(m => m.email).sort(),
+      ).toEqual([who(4), who(6)]);
+      mockLooker[who(6)] = Date.now();
       await plugin.tasks.get('looker-core-admin:notifications')!();
       expect(toldTo(5)).toContain('Looker access removed');
-      // Asking again puts them back.
-      await plugin.ask(5, PILOT);
-      expect(await groups.listMembers(PILOT)).toHaveLength(2);
+      // Asking again puts them in the waiting list: two wait now.
+      await plugin.ask(5, PILOT, 'queued');
 
       // One removal a run with so few: the second one waits, and the run says so.
       mockLooker[who(4)] = Date.now() - 100 * DAY;
-      mockLooker[who(5)] = Date.now() - 100 * DAY;
+      mockLooker[who(6)] = Date.now() - 100 * DAY;
       await days(2);
       await plugin.run('sync');
       await plugin.run('activity');
@@ -389,6 +404,8 @@ describe.each(databases.eachSupportedId())(
       await plugin.run('sync');
       await plugin.tasks.get('looker-core-admin:notifications')!();
       expect(mails.map(m => m.subject).sort()).toEqual([
+        // The removal of the run before served who waited longest.
+        'A Looker seat is free for a waiting request',
         'A Looker seat of your team is no longer planned for removal',
         'Your Looker access is no longer planned for removal',
       ]);

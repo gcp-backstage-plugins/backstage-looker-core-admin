@@ -148,7 +148,7 @@ export interface Config {
     /** What the scheduled sync may do beyond reading. */
     sync?: {
       /**
-       * Remove a seat holder the directory reports as inactive, through the shadow write boundary. Default false.
+       * Remove a seat holder the directory reports as inactive, through the shadow write boundary. Default true.
        * @visibility backend
        */
       offboardDeparted?: boolean;
@@ -216,7 +216,8 @@ export interface Config {
       /** Accounts never warned nor removed. */
       exceptions?: string[];
       /**
-       * Also warn and remove who was never seen signing in nor querying. Default false.
+       * Also warn and remove who was never seen signing in nor querying, counted from the day the seat was given.
+       * Default true.
        * @visibility backend
        */
       reclaimNeverSignedIn?: boolean;

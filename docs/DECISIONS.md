@@ -13,6 +13,11 @@ answers that are not standing rules.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
+| 2026-12-30 | `looker.inactivity.reclaim` | The seat of an inactive person is taken back only when the cap of seats is reached and somebody is waiting for a seat: nothing as long as the cap is not reached (#21). | Operator, decision sheet of 2026-12-28, read on 2026-12-30 (comment on #21) | in force |
+| 2026-12-30 | `looker.sync.offboarding` | The seat of somebody who has left is taken back, not only reported (#20). | Operator, decision sheet of 2026-12-28, read on 2026-12-30 (comments on #20 and #21) | in force |
+| 2026-12-30 | `looker.requests.removal` | A withdrawn request has its own status, and somebody whose access is removed by another person is told (#17). | Operator, decision sheet of 2026-12-28, read on 2026-12-30 (comment on #17) | in force |
+| 2026-12-30 | `looker.reporting.members` | The group manager and administrators see the members of a group; the other permitted roles see only the figures (#26, #27). | Operator, decision sheet of 2026-12-28, read on 2026-12-30 (comment on #17) | in force |
+| 2026-12-30 | `looker.cost.currency` | The currency is an optional label (#26, #27). | Operator, decision sheet of 2026-12-28, read on 2026-12-30 (comment on #17) | in force |
 | 2026-12-30 | `deps.age-gate` | The age gate goes down to 3 days for the less severe and 24 hours for the most severe advisories; and as long as no live version has been delivered to the first adopter, no delay is applied. How it is applied (the agents' way, not the owner's words): until the first live version, no waiting; a version that is needed is let through at once by its exact number in `npmPreapprovedPackages`, and the gate stays in `.yarnrc.yml` because the security check requires it. | Operator, 2026-12-30 (orchestrator relay) | in force |
 | 2026-12-25 | `groups.manager-email-visibility` | The e-mail address of a group's manager stays visible to every signed-in user in the list of groups (`GET /v1/groups`); no code change. | Operator, decision sheet of 2026-12-25, question 20 | in force |
 | 2026-12-23 | `deps.ldapts` | The 7-day age gate is waived for `ldapts@9.3.11` only, the transitive dependency of `gcp-core-node` at the pinned commit; the exception in `.yarnrc.yml` is removed after 2026-12-29 (#72), and the gate stays on for everything else. Reason: the gcp-core pin that the sibling plugins use (`1c2392f`) needs it. The exception has ended: the version cleared the gate on 2026-12-29 at 21:46 UTC and the entry was removed on 2026-12-30 (#72). | Operator, 2026-12-23 (orchestrator relay; same key in gcp-core's `docs/DECISIONS.md`) | in force |
@@ -59,9 +64,11 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 - `looker.request.who-decides` (#24, proposed 2026-12-27): the requester reads who may decide their waiting request,
   by role: the manager of the group, with their address, or a default approver when the tier lets the manager decide;
   else "A default approver".
-- `looker.sync.offboarding` (#20, proposed 2026-12-26): departed users are only reported by default
-  (`sync.offboardDeparted: false`); when on, a run over 10 % of the seats of one environment or of all seats (at least
-  one), or cut by its time, removes nothing. An account the directory cannot confirm is never removed.
+- `looker.sync.offboarding.guards` (#20, proposed 2026-12-26, amended 2026-12-30): `sync.offboardDeparted` is `true`
+  by default and can be turned off; a seat is removed after two readings in a row, at two runs, say its account is
+  inactive; the departures of 24 hours may not pass 10 % of the seats of one environment or of all seats, three a day
+  always passing; nothing is removed on a run cut by its time, nor when the directory cannot confirm more than a fifth
+  of the holders (and more than one). An account the directory cannot confirm, or does not know, is never removed.
 - `looker.sync.members` (#20, proposed 2026-12-26): the sync creates no seat for a group member without one; it
   reports them, and the reporting summary gives their number and estimated cost beside the seats. Otherwise a member
   who was there before the plugin would become reclaimable.
@@ -75,9 +82,12 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   inactivity too, its only e-mail then), one's own removal, a take-back, the offboarding of a departed account and a failed removal to nobody;
   whoever was told "no access yet" is told when it is there; no justification and no system code in an e-mail; a
   message and its address are deleted after 30 days, once its request is closed.
-- `looker.inactivity` (#21, proposed 2026-12-27): off by default; a warning counts only once delivered and its date is
-  a promise; no removal without a fresh read of Looker; a final warning expires 14 days after its date; a run removes
-  at most 10 % of the seats of an environment and of all (at least one), the longest idle first, tells the others their
+- `looker.inactivity` (#21, proposed 2026-12-27): off by default; what `looker.inactivity.reclaim` (in force) leaves open: a seat
+  is taken back only when that removal lets a waiting request in (never more than wait; none while a cap is below the
+  seats held, which the job run says), those already warned first, then the longest idle; a seat that cannot be taken
+  does not keep the turn; without a cap, never; a seat never used counts from the day it was given (`reclaimNeverSignedIn`, `true`); warnings start when the
+  need appears and are taken back and told when it goes; a warning counts only once delivered and its date is a promise; no removal without a fresh read of Looker; a final warning expires 14 days after its date; a run removes
+  at most 10 % of the seats of an environment and of all (at least one), kept as a safety against a wrong reading, the longest idle first, tells the others their
   new date and is recorded as failed (the alert); the group manager is told of the final warning (#113: one summary per manager and run, through the outbox, after
   the e-mails about requests) and of the removal (the
   latter with the `seatRemoved` e-mails); a removal retried looks at the activity again and keeps who used their access, after reading the membership at Google
@@ -85,7 +95,7 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   Looker no longer names is given up after eight retries (per seat) and shown to the administrators. A date told stands
   through an exception added and taken off (#108: a removal came five days before a date told earlier, because the
   exception forgot it); only a use of Looker starts over.
-  Open: whether seats never seen are reclaimed (proposed: no, `reclaimNeverSignedIn`), whether exceptions are more
+  Open: whether exceptions are more
   than a list of accounts (no end date, no group), and `reclaimDays` above 90 (refused: Looker keeps 90 days of
   queries).
 - `looker.inactivity.shadow` (#110, proposed 2026-12-28): the job has a shadow mode of its own,

@@ -10,13 +10,14 @@ import {
   planPromotions,
   planReplacement,
   seatAvailability,
+  type SeatState,
   type CreateRequestBody,
   type LookerCoreAdminConfig,
   type ManagedGroup,
   type ReplacementBody,
-  type SeatState,
   type TierPolicy,
 } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
+import { seatState } from './demand';
 import {
   ConflictError,
   type LookerStore,
@@ -62,7 +63,7 @@ export class AccessError extends Error {
 export type DirectoryActivity = 'active' | 'inactive' | 'unknown';
 
 /** What Looker says, at a retry, of the seat an inactivity removal waits for. @public */
-export type SeatUse = 'unused' | 'used' | 'unknown' | 'unnamed';
+export type SeatUse = 'unused' | 'used' | 'unknown' | 'unnamed' | 'not_needed';
 
 /** A removal of an account Looker does not name is given up at this retry: a day of the default sync. */
 const UNNAMED_TRIES = 8;
@@ -184,7 +185,7 @@ export class AccessService {
       const promotedFirst = tier
         ? await this.promoteInTx(tx, tier, `system:queue`)
         : [];
-      const state = tier ? await this.seatState(tx, tier) : undefined;
+      const state = tier ? await seatState(tx, tier) : undefined;
       const seats = group ? await tx.listSeats({ groupId: group.id }) : [];
       const open = group
         ? await tx.listRequests({ statuses: OPEN, groupIds: [group.id] })
@@ -254,7 +255,7 @@ export class AccessService {
         const group = locked.group!;
         const tier = locked.tier!;
         // A seat freed since the last decision goes to the head of the queue first, as a request would do.
-        const state = await this.seatState(tx, tier);
+        const state = await seatState(tx, tier);
         const served = new Set(planPromotions(state));
         const queue = state.queue.filter(q => !served.has(q.requestId));
         const after = {
@@ -365,7 +366,7 @@ export class AccessService {
       if (!ctx.isAdmin && !approvers.includes(actor)) continue;
       let state = states.get(tier.id);
       if (!state) {
-        state = await this.seatState(this.o.store, tier);
+        state = await seatState(this.o.store, tier);
         states.set(tier.id, state);
       }
       // A cap of 0 is no cap. The seats of the other groups concern who decides on every group, or a shared cap.
@@ -427,7 +428,7 @@ export class AccessService {
       }
       await this.refuseWhileRemovalPending(tx, group.id, request.targetEmail);
       const promotedFirst = await this.promoteInTx(tx, tier, 'system:queue');
-      const state = await this.seatState(tx, tier);
+      const state = await seatState(tx, tier);
       const free = seatAvailability(state, group.id).available;
       const at = this.iso();
       const r = await tx.transitionRequest(id, ['pending_approval'], {
@@ -963,6 +964,7 @@ export class AccessService {
           return { done: r ?? request, closed: false };
         }
         const seat = await tx.getSeat(r.groupId, r.targetEmail);
+        // Nobody waits any more: the warning stands until the job takes it back and says so.
         if (seat && seen === 'used') {
           await tx.updateMembership(seat.id, {
             warn1SentAt: null,
@@ -970,13 +972,17 @@ export class AccessService {
             warning: null,
             status: 'active',
           });
-        } else if (seat?.warning) {
+        } else if (seat?.warning && seen === 'unnamed') {
           // Held back, not warned again: the job reports it at each run.
           await tx.updateMembership(seat.id, {
             warning: { ...seat.warning, blocked: true },
           });
         }
-        const reason = seen === 'used' ? 'USED_SINCE' : 'ACCOUNT_NOT_NAMED';
+        const reason = {
+          used: 'USED_SINCE',
+          unnamed: 'ACCOUNT_NOT_NAMED',
+          not_needed: 'NOT_NEEDED',
+        }[seen];
         return {
           ...(await this.rejectBySystem(tx, r, reason, actor)),
           closed: true,
@@ -1557,43 +1563,6 @@ export class AccessService {
    * holds it, so the reads are consistent): held seats plus approved grants not yet written, which keep their seat
    * reserved.
    */
-  private async seatState(
-    tx: LookerStore,
-    tier: TierPolicy,
-  ): Promise<SeatState> {
-    const groups = (await tx.listGroups({ activeOnly: true })).filter(
-      g => g.roleTier === tier.id,
-    );
-    const groupIds = groups.map(g => g.id);
-    const seats = groupIds.length
-      ? (await tx.listSeats({})).filter(s => groupIds.includes(s.groupId))
-      : [];
-    const requests = groupIds.length
-      ? await tx.listRequests({ statuses: ['approved', 'queued'], groupIds })
-      : [];
-    return {
-      groups: groups.map(g => ({
-        id: g.id,
-        tierId: g.roleTier,
-        seatCap: g.seatCap,
-      })),
-      tierCaps: { [tier.id]: tier.globalSeatCap },
-      activeSeats: [
-        ...seats,
-        ...requests.filter(
-          r => r.status === 'approved' && r.requestType === 'grant',
-        ),
-      ].map(s => ({ groupId: s.groupId })),
-      queue: requests
-        .filter(r => r.status === 'queued')
-        .map(r => ({
-          requestId: r.id,
-          groupId: r.groupId,
-          createdAt: r.createdAt,
-          ...(r.queuedAt ? { queuedAt: r.queuedAt } : {}),
-        })),
-    };
-  }
 
   /** Promotes, inside the caller's locked transaction, the queued requests that have a seat now. */
   private async promoteInTx(
@@ -1602,7 +1571,7 @@ export class AccessService {
     actor: string,
   ): Promise<StoredRequest[]> {
     if (!tier) return [];
-    const ids = planPromotions(await this.seatState(tx, tier));
+    const ids = planPromotions(await seatState(tx, tier));
     const out: StoredRequest[] = [];
     for (const id of ids) {
       const r = await tx.transitionRequest(id, ['queued'], {
@@ -1619,7 +1588,7 @@ export class AccessService {
 
   /** Rewrites the queue position of every queued request of the tier (1-based per group, FIFO). */
   private async renumberQueue(tx: LookerStore, tier: TierPolicy) {
-    const { queue } = await this.seatState(tx, tier);
+    const { queue } = await seatState(tx, tier);
     const positions = computeQueuePositions(queue);
     for (const q of queue) {
       await tx.transitionRequest(q.requestId, ['queued'], {

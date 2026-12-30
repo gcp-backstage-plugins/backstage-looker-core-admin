@@ -35,6 +35,8 @@ describe.each(databases.eachSupportedId())(
         envShadow?: boolean;
         events?: Record<string, boolean>;
         keep?: boolean;
+        /** The inactivity job takes seats back, with these delays on the viewers. */
+        inactivity?: boolean;
       } = {},
     ) {
       for (const t of o.keep
@@ -66,7 +68,21 @@ describe.each(databases.eachSupportedId())(
             directory: { mode: 'gcp-core' },
           },
           notifications: { events: o.events },
-          tiers: { viewer: {}, developer: {} },
+          ...(o.inactivity
+            ? { inactivity: { enabled: true, shadowMode: false } }
+            : {}),
+          tiers: {
+            viewer: o.inactivity
+              ? {
+                  inactivityPolicy: {
+                    warn1Days: 30,
+                    warn2Days: 45,
+                    reclaimDays: 60,
+                  },
+                }
+              : {},
+            developer: {},
+          },
           governance: {
             defaultApprovers: [approver],
             managedGroups: [
@@ -234,6 +250,19 @@ describe.each(databases.eachSupportedId())(
       expect(waiting.subject).toContain('waiting for a seat');
       expect(waiting.text).toContain('No access yet');
       expect(waiting.text).toContain('No seat is free');
+      expect(waiting.text).toContain('No date can be given');
+      expect(waiting.text).not.toContain('taken back');
+    });
+
+    it('tells who waits what an unused seat means for them, when one is taken back', async () => {
+      const h = await setup({ inactivity: true });
+      await h.service.createRequest(who(1), ask(who(1), VIEW));
+      await h.service.createRequest(who(2), ask(who(2), VIEW));
+      await h.pass();
+      const waiting = h.send.mock.calls.find(([m]) => m.to[0] === who(2))![0];
+      expect(waiting.text).toContain(
+        'taken back for who waits, after at least 15 days of notice',
+      );
     });
 
     it('tells the place obtained in the waiting list, and no removal', async () => {

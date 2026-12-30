@@ -63,8 +63,9 @@ export function RunNow(props: {
     <>
       <Text as="p">
         The scheduled read does this by itself. Run now reads the groups, Looker
-        and the directory, retries the approved requests and serves the waiting
-        list.
+        and the directory, retries the approved requests, serves the waiting
+        list and, unless switched off, takes back the seats of the accounts gone
+        from the directory.
       </Text>
       <Flex>
         <Button isPending={busy} onPress={start}>

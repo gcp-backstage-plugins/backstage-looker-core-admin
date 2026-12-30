@@ -26,7 +26,7 @@
 > [!IMPORTANT]
 > Pre-alpha: the backend REST API works, a scheduled job reads the groups, Looker and the directory, access requests
 > are told by e-mail through gcp-core ([playbook](HOW_TO_INTEGRATE.md#e-mails)), inactive seats can be warned and
-> reclaimed (off by default), and there is a page at `/looker-core` with a card and a tab on catalog entities. **Not built yet**:
+> reclaimed for who waits (off by default), and there is a page at `/looker-core` with a card and a tab on catalog entities. **Not built yet**:
 > no Scaffolder action. See [Progress](#progress).
 
 **TL;DR**: Looker (Google Cloud core) seats are expensive and handed out through tickets; nobody knows who holds
@@ -88,7 +88,7 @@ and in a shadow mode of its own, until you switch it on ([playbook](HOW_TO_INTEG
 | Every access request, upgrade or replacement is a ticket chain between requester, approver, cloud and Looker admins | **Scaffolder templates**: request access, replace a user, onboard a team; approvals in one queue |
 | Seat tiers (Developer, Standard, Viewer) cost differently, with no per-team view | **FinOps dashboard**: seats per tier, domain and cost centre, estimated cost, CSV export |
 | Direct user grants and manual Looker roles bypass governance | **Google Groups only** (mirrored into Looker groups) and **drift findings** for anything else |
-| Departed or idle users keep paid seats | **Notice before reclaim**: reminders at configurable idle days, then removal (shadow mode first) |
+| Departed or idle users keep paid seats | Departed accounts lose their seat (after two readings). An idle seat is taken back only while a cap keeps somebody waiting, **after notice** (shadow mode first) |
 | A full tier means "rejected, try later" | **Seat caps with a FIFO waitlist**: visible queue position, automatic promotion when a seat frees |
 | Integrating a plugin is a week of reading | **Agent-ready**: [HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md), templates, least-privilege IAM |
 

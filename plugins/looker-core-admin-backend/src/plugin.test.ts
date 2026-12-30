@@ -358,6 +358,7 @@ describe('lookerCoreAdminPlugin', () => {
               },
               tiers: {
                 viewer: {
+                  globalSeatCap: 1,
                   inactivityPolicy: {
                     warn1Days: 30,
                     warn2Days: 45,
@@ -384,6 +385,17 @@ describe('lookerCoreAdminPlugin', () => {
             reclaimDays: 60,
           },
           status: 'idle_warned',
+        });
+        // Somebody waits for the only seat of the tier: without that, nothing is taken back.
+        await new LookerStore(knex).insertRequest({
+          requestType: 'grant',
+          requesterEmail: 'user-009@example.com',
+          targetEmail: 'user-009@example.com',
+          groupId: 'dev:looker-alpha-viewers@example.com',
+          justification: 'Dashboards',
+          status: 'queued',
+          createdAt: day(1).toISOString(),
+          queuedAt: day(1).toISOString(),
         });
         const started = await request(server)
           .post('/api/looker-core-admin/v1/admin/activity')

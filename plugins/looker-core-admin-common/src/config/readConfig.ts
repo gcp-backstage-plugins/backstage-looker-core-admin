@@ -40,7 +40,7 @@ export interface EnvironmentConfig {
 
 /** What the `looker-sync` job may do beyond reading (`lookerCoreAdmin.sync`). @public */
 export interface SyncConfig {
-  /** Remove a seat holder the directory reports as inactive (through the shadow boundary). Default false. */
+  /** Remove a seat holder the directory reports as inactive (through the shadow boundary). Default true. */
   offboardDeparted: boolean;
   /** A run that would remove more than this share of all seats (at least one) removes nothing. */
   maxRemovalShare: number;
@@ -63,7 +63,7 @@ export interface InactivityConfig {
   maxReclaimShare: number;
   /** Accounts never warned nor removed, lowercased. */
   exceptions: string[];
-  /** Also warn and remove who was never seen signing in nor querying. Default false. */
+  /** Also warn and remove who was never seen signing in nor querying, counted from the day the seat was given. Default true. */
   reclaimNeverSignedIn: boolean;
 }
 
@@ -691,7 +691,7 @@ export function readLookerCoreAdminConfig(
           c.schedule?.activityCron ?? LOOKER_CORE_ADMIN_DEFAULTS.activityCron,
       },
       sync: {
-        offboardDeparted: c.sync?.offboardDeparted ?? false,
+        offboardDeparted: c.sync?.offboardDeparted ?? true,
         maxRemovalShare:
           c.sync?.maxRemovalShare ?? LOOKER_CORE_ADMIN_DEFAULTS.maxRemovalShare,
         orphanGraceDays:
@@ -706,7 +706,7 @@ export function readLookerCoreAdminConfig(
           LOOKER_CORE_ADMIN_DEFAULTS.maxReclaimShare,
         exceptions: (c.inactivity?.exceptions ?? []).map(normalizeEmail),
         shadowMode: c.inactivity?.shadowMode ?? true,
-        reclaimNeverSignedIn: c.inactivity?.reclaimNeverSignedIn ?? false,
+        reclaimNeverSignedIn: c.inactivity?.reclaimNeverSignedIn ?? true,
       },
       jobRunRetentionDays: c.jobRunRetentionDays ?? 90,
       notifications: Object.fromEntries(

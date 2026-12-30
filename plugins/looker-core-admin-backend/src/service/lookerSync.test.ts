@@ -23,6 +23,8 @@ const user = (n: number) => `user-00${n}@example.com`;
 
 interface Opts {
   offboardDeparted?: boolean;
+  /** Further seat holders of the first group. */
+  moreSeats?: number;
   maxRemovalShare?: number;
   shadowMode?: boolean;
   directory?: Record<string, DirectoryActivity | 'throw'>;
@@ -153,6 +155,17 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
         status: 'active',
       });
     }
+    for (let n = 7; n < 7 + (opts.moreSeats ?? 0); n += 1) {
+      await groups.addMember(GROUP, user(n));
+      await store.insertMembership({
+        userEmail: user(n),
+        groupId: VIEW,
+        source: 'portal',
+        provisionedAt: ago(100),
+        status: 'active',
+      });
+    }
+    const clock = { now: NOW };
     const logger = mockServices.logger.mock();
     const directory = { ...opts.directory };
     const activityOf = async (email: string) => {
@@ -166,6 +179,7 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
       config,
       logger,
       activityOf,
+      now: () => new Date(clock.now),
       writer: createMembershipWriter({
         groupsClient: groups,
         audit: createLookerAuditLog(knex),
@@ -175,7 +189,6 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
       }),
     });
     const state = { users: opts.users, activity: opts.activity };
-    const clock = { now: NOW };
     const query = jest.fn(async (_q?: unknown) => {
       if (state.activity === 'fail') throw new Error('activity down');
       // One row per account by default, with no date: an answer for nobody is a failed read.
@@ -242,6 +255,12 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
     };
   }
   const envOf = (r: { summary: any }) => r.summary.environments[0];
+
+  /** A departure counts at the second reading: the result of that run. */
+  async function twice(h: Awaited<ReturnType<typeof setup>>) {
+    await h.run();
+    return h.run();
+  }
 
   it('records the last activity it read, and counts idle days from it', async () => {
     const h = await setup({
@@ -413,9 +432,37 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
     expect(envOf(result).groups).toEqual({ read: 0, notRead: 1 });
   });
 
-  it('only reports a departed user by default', async () => {
+  it('removes a departed user by default', async () => {
     const h = await setup({ directory: { [user(1)]: 'inactive' } });
+    const result = await twice(h);
+    expect(h.members()).not.toContain(user(1));
+    expect(result.summary).toMatchObject({
+      offboarding: { enabled: true, removalsFiled: 1 },
+    });
+  });
+
+  it('removes nobody when the directory knows nobody: an empty directory is not a departure', async () => {
+    const h = await setup({
+      directory: {
+        [user(1)]: 'unknown',
+        [user(2)]: 'unknown',
+        [user(3)]: 'unknown',
+      },
+    });
     const result = await h.run();
+    expect(await h.seats()).toHaveLength(3);
+    expect(result.summary).toMatchObject({
+      departed: 0,
+      offboarding: { removalsFiled: 0 },
+    });
+  });
+
+  it('only reports a departed user when told to', async () => {
+    const h = await setup({
+      offboardDeparted: false,
+      directory: { [user(1)]: 'inactive' },
+    });
+    const result = await twice(h);
     expect(await h.findings()).toContain(`departed_user ${user(1)}`);
     expect(await h.seats()).toHaveLength(3);
     expect(h.members()).toContain(user(1));
@@ -428,15 +475,17 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
   it('removes a departed user when told to, and only one the directory names', async () => {
     const h = await setup({
       offboardDeparted: true,
+      moreSeats: 9,
       directory: {
         [user(1)]: 'inactive',
         [user(2)]: 'unknown',
         [user(3)]: 'throw',
       },
     });
-    const result = await h.run();
-    expect(h.members()).toEqual([user(2), user(3)]);
-    expect((await h.seats()).map(s => s.userEmail)).toEqual([user(2), user(3)]);
+    const result = await twice(h);
+    expect(h.members()).toContain(user(2));
+    expect(h.members()).not.toContain(user(1));
+    expect(await h.seats()).toHaveLength(11);
     expect(await h.findings()).toEqual(
       expect.arrayContaining([
         `unconfirmed_account ${user(2)}`,
@@ -466,13 +515,15 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
 
   it('writes nothing and fails when more would be removed than the ceiling', async () => {
     const h = await setup({
-      offboardDeparted: true,
-      directory: { [user(1)]: 'inactive', [user(2)]: 'inactive' },
+      moreSeats: 17,
+      directory: Object.fromEntries(
+        [1, 2, 3, 7].map(n => [user(n), 'inactive' as const]),
+      ),
     });
-    const result = await h.run();
+    const result = await twice(h);
     expect(result.error).toBe('removal_ceiling');
     expect(await h.store.listRequests({})).toEqual([]);
-    expect(h.members()).toHaveLength(3);
+    expect(h.members()).toHaveLength(20);
   });
 
   it('records its run, one at a time, and closes a run that died', async () => {
@@ -619,13 +670,16 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
         twoEnvs: true,
         offboardDeparted: true,
         maxRemovalShare: 0.5,
-        directory: inactive(1, 2, 3),
+        moreSeats: 1,
+        directory: inactive(1, 2, 3, 7),
       });
-      const result = await h.run();
+      const result = await twice(h);
       expect(result.error).toBe('removal_ceiling');
       expect(result.summary.offboarding).toMatchObject({
         removalsFiled: 0,
-        overCeiling: [{ env: 'env-a', departures: 3, ceiling: 1 }],
+        overCeiling: expect.arrayContaining([
+          { env: 'env-a', departures: 4, ceiling: 3 },
+        ]),
       });
       expect(await h.store.listRequests({})).toEqual([]);
       expect(String(h.logger.error.mock.calls[0]?.[0])).toContain(
@@ -639,13 +693,69 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
         twoEnvs: true,
         offboardDeparted: true,
         maxRemovalShare: 0.2,
-        directory: inactive(1, 4),
+        directory: inactive(1, 2, 4, 5),
       });
-      const result = await h.run();
+      const result = await twice(h);
       expect(result.summary.offboarding).toMatchObject({
         removalsFiled: 0,
-        overCeiling: [{ departures: 2, ceiling: 1 }],
+        overCeiling: [{ departures: 4, ceiling: 3 }],
       });
+    });
+
+    it('removes two departures of twelve seats: a small team loses people too', async () => {
+      const h = await setup({ moreSeats: 9, directory: inactive(1, 2) });
+      const first = await h.run();
+      expect(first.summary.offboarding).toMatchObject({ removalsFiled: 0 });
+      expect(envOf(first).seats.awaitingSecondReading).toBe(2);
+      expect(await h.seats()).toHaveLength(12);
+      const second = await h.run();
+      expect(second.summary.offboarding).toMatchObject({ removalsFiled: 2 });
+      expect(await h.seats()).toHaveLength(10);
+    });
+
+    it('asks two readings in a row: an unconfirmed one in between starts again', async () => {
+      const h = await setup({ moreSeats: 9, directory: inactive(1) });
+      await h.run();
+      h.directory[user(1)] = 'unknown';
+      await h.run();
+      h.directory[user(1)] = 'inactive';
+      await h.run();
+      expect(await h.seats()).toHaveLength(12);
+      await h.run();
+      expect(await h.seats()).toHaveLength(11);
+    });
+
+    it('counts the ceiling over a day, not a run', async () => {
+      const h = await setup({ moreSeats: 27 });
+      const gone = (...ns: number[]) =>
+        Object.assign(h.directory, inactive(...ns));
+      gone(7, 8);
+      await twice(h);
+      expect(await h.seats()).toHaveLength(28);
+      // Two more in the same day pass the three of the floor together.
+      gone(9, 10);
+      const result = await twice(h);
+      expect(result.error).toBe('removal_ceiling');
+      expect(await h.seats()).toHaveLength(28);
+      // A day later they are of another day.
+      h.clock.now += 25 * 3_600_000;
+      const next = await h.run();
+      expect(next.summary.offboarding).toMatchObject({ removalsFiled: 2 });
+    });
+
+    it('removes nobody while a large part of the directory is in error', async () => {
+      const h = await setup({
+        moreSeats: 9,
+        directory: {
+          ...inactive(1),
+          [user(7)]: 'throw',
+          [user(8)]: 'throw',
+          [user(9)]: 'unknown',
+        },
+      });
+      const result = await twice(h);
+      expect(result.error).toBe('directory_in_error');
+      expect(await h.seats()).toHaveLength(12);
     });
 
     it('a run that was cut removes nothing', async () => {
@@ -758,7 +868,10 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
     });
 
     it('keeps the findings of the people the directory was not asked about', async () => {
-      const h = await setup({ directory: { [user(3)]: 'inactive' } });
+      const h = await setup({
+        offboardDeparted: false,
+        directory: { [user(3)]: 'inactive' },
+      });
       await h.run();
       h.deps.activityOf = () => after(5000, 'active' as const);
       h.deps.deadline = Date.now() + 300;
@@ -810,7 +923,10 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
     });
 
     it('keeps a departure while the directory cannot confirm the account', async () => {
-      const h = await setup({ directory: { [user(1)]: 'inactive' } });
+      const h = await setup({
+        offboardDeparted: false,
+        directory: { [user(1)]: 'inactive' },
+      });
       await h.run();
       h.directory[user(1)] = 'unknown';
       await h.run();

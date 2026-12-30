@@ -48,11 +48,30 @@ export function runLines(run: JobRunDto, context: LookerContext): string[] {
   if (s.departed) {
     lines.push(`${plural(s.departed, 'account')} gone from the directory.`);
   }
+  const first = (s.environments ?? []).reduce(
+    (n: number, env: any) => n + (env.seats?.awaitingSecondReading ?? 0),
+    0,
+  );
+  if (s.offboarding?.enabled && first) {
+    lines.push(
+      `${plural(
+        first,
+        'account',
+      )} read as gone for the first time: removed if the next read says so again.`,
+    );
+  }
+  if (s.offboarding?.skipped === 'directory_in_error') {
+    lines.push(
+      'No removal filed: the directory did not confirm too many accounts.',
+    );
+  }
   if (s.offboarding?.removalsFiled) {
     lines.push(`${plural(s.offboarding.removalsFiled, 'removal')} filed.`);
   }
   if (s.offboarding?.overCeiling) {
-    lines.push('No removal filed: too many at once, look before acting.');
+    lines.push(
+      'No removal filed: too many departures in a day, look before acting.',
+    );
   }
   if (s.reason) lines.push(`Not run: ${s.reason}.`);
   if (s.error) lines.push(`Error: ${s.error}.`);

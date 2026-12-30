@@ -18,6 +18,8 @@ const NOTHING = 'Shadow mode: nothing is applied.';
 const OPEN = 'See "My open requests" for where it stands.';
 const CLOSED = 'See "Recently closed requests".';
 
+const NO_DATE = 'No date can be given: a seat comes when one is freed.';
+
 /** What became of a request just sent, and where the page shows it; it may have ended at once. */
 export function sentText(
   request: AccessRequestDto,
@@ -28,7 +30,7 @@ export function sentText(
     ? `, number ${request.queuePosition}`
     : '';
   const [first, ...rest]: Array<string | undefined> = {
-    queued: [`Sent: you are in the waiting list${place}.`, OPEN],
+    queued: [`Sent: you are in the waiting list${place}.`, OPEN, NO_DATE],
     pending_approval: ['Sent.', OPEN],
     approved: ['Sent.', OPEN],
     provisioned: ['Sent: access given.', 'See "My seats".'],
@@ -61,7 +63,7 @@ function expected(preview: PreviewResponse): string {
     return 'You would get access right away: no approval is needed and a seat is free.';
   }
   if (preview.outcome === 'queue') {
-    return `The group is full: you would be number ${preview.queuePosition} in the waiting list.`;
+    return `The group is full: you would be number ${preview.queuePosition} in the waiting list. ${NO_DATE}`;
   }
   if (preview.outcome === 'pending_approval') {
     return 'An approver would have to accept your request first.';

@@ -79,7 +79,9 @@ describe('My access', () => {
     await choose(/Environment/, 'Development');
     await choose(/Team and tier/, 'domain-alpha · Viewer');
     expect(
-      await screen.findByText(/you would be number 2 in the waiting list/),
+      await screen.findByText(
+        /you would be number 2 in the waiting list\. No date can be given/,
+      ),
     ).toBeInTheDocument();
     expect(createRequest).not.toHaveBeenCalled();
     await userEvent.type(
@@ -95,7 +97,9 @@ describe('My access', () => {
       justification: 'Dashboards',
     });
     expect(
-      await screen.findByText(/you are in the waiting list, number 2/),
+      await screen.findByText(
+        /you are in the waiting list, number 2\..*No date can be given/,
+      ),
     ).toBeInTheDocument();
   });
 

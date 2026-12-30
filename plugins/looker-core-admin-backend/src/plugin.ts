@@ -184,6 +184,8 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
             config: cfg,
             lookerFor,
             logger,
+            writesRefused,
+            activityOf: activityFor(cfg, deps.gcpCore, telemetry),
           }),
         });
         const activityOf = activityFor(cfg, deps.gcpCore, telemetry);

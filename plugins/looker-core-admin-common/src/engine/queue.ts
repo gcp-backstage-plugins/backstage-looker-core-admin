@@ -145,3 +145,75 @@ export function planPromotions(state: SeatState): string[] {
   }
   return promoted;
 }
+
+/** @public A seat that could be taken back for somebody who waits. */
+export interface ReclaimableSeat {
+  id: string;
+  groupId: string;
+}
+
+/** @public */
+export interface ReclaimPlan {
+  /** The seats to take back, in the order chosen. */
+  taken: string[];
+  /**
+   * The groups whose next waiting request is not served because a cap is already below the seats held: one removal
+   * would not let it in.
+   */
+  overCap: string[];
+}
+
+/**
+ * The seats to take back now so that who waits can be served (owner's decision on #21): only for a queued request a
+ * cap holds back, and only when one removal lets that request in, so that no seat is ever taken for nobody. None
+ * without a cap or a queue, none while the caps are already below the seats held. The queue is served in its own
+ * order; a full group needs a seat of that group, a full tier any seat of the tier. `candidates` are in the order of
+ * preference.
+ *
+ * @public
+ */
+export function planReclaim(
+  state: SeatState,
+  candidates: readonly ReclaimableSeat[],
+): ReclaimPlan {
+  const used = counts(state);
+  const tierOf = new Map(state.groups.map(g => [g.id, g.tierId]));
+  const add = (groupId: string, n: number) => {
+    used.byGroup.set(groupId, (used.byGroup.get(groupId) ?? 0) + n);
+    const tierId = tierOf.get(groupId);
+    if (tierId !== undefined) {
+      used.byTier.set(tierId, (used.byTier.get(tierId) ?? 0) + n);
+    }
+  };
+  const over = (groupId: string) => {
+    const group = state.groups.find(g => g.id === groupId);
+    const groupCap = capOf(group?.seatCap);
+    const tierCap = capOf(group && state.tierCaps[group.tierId]);
+    return (
+      (groupCap !== null && (used.byGroup.get(groupId) ?? 0) > groupCap) ||
+      (tierCap !== null && (used.byTier.get(group!.tierId) ?? 0) > tierCap)
+    );
+  };
+  const left = [...candidates];
+  const taken: string[] = [];
+  const overCap = new Set<string>();
+  for (const request of [...state.queue].sort(fifo)) {
+    if (!freeSeats(state, request.groupId, used).available) {
+      const found = left.findIndex(c => {
+        add(c.groupId, -1);
+        const lets = freeSeats(state, request.groupId, used).available;
+        add(c.groupId, 1);
+        return lets;
+      });
+      if (found < 0) {
+        if (over(request.groupId)) overCap.add(request.groupId);
+        continue;
+      }
+      const [seat] = left.splice(found, 1);
+      taken.push(seat.id);
+      add(seat.groupId, -1);
+    }
+    add(request.groupId, 1);
+  }
+  return { taken, overCap: [...overCap] };
+}
