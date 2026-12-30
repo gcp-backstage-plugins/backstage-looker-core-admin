@@ -32,6 +32,7 @@ import {
   lookerRequestReadPermission,
   lookerUserReplacePermission,
   normalizeEmail,
+  previewRequestBodySchema,
   rejectRequestBodySchema,
   replacementBodySchema,
   activityLabel,
@@ -282,6 +283,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
           displayName: t.displayName,
           licenceTier: t.licenceTier,
           requiresApproval: t.requireApproval,
+          managerApproves: t.managerCanApprove,
         })),
         permissions,
         decides:
@@ -370,6 +372,29 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       });
       const [dto] = await present([created], { credentials, email });
       res.status(201).json(dto);
+    }),
+  );
+
+  router.post(
+    '/v1/requests/preview',
+    route(async (req, res) => {
+      const { email } = await guard(req, lookerRequestCreatePermission);
+      const body = previewRequestBodySchema.parse(req.body);
+      res.json(await o.service.preview(email, body.groupId));
+    }),
+  );
+
+  router.post(
+    '/v1/requests/:id/withdraw',
+    route(async (req, res) => {
+      const { credentials, email } = await guard(
+        req,
+        lookerRequestCreatePermission,
+      );
+      writable();
+      const r = await o.service.withdraw(requestId(req), email);
+      const [dto] = await present([r], { credentials, email });
+      res.json(dto);
     }),
   );
 

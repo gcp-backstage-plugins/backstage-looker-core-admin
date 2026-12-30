@@ -195,6 +195,10 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       inactivityOff?: boolean;
       secondEnv?: boolean;
       inactive?: string[];
+      /** The viewer tier is not the group manager's to approve. */
+      notTheManagers?: boolean;
+      /** The first environment is in shadow mode by its own setting. */
+      shadowedEnv?: boolean;
     } = {},
   ) {
     for (const t of [
@@ -209,6 +213,8 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       await knex(t).del();
     }
     const cfg = config(opts.secondEnv);
+    if (opts.notTheManagers) cfg.tiers.viewer.managerCanApprove = false;
+    if (opts.shadowedEnv) cfg.environments[0].shadowMode = true;
     const store = new LookerStore(knex);
     await store.syncManagedGroups(cfg.governance.managedGroups);
     const groups = createSimulatedCloudIdentityGroupsClient({
@@ -929,6 +935,41 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect((await audit('system:')).status).toBe(400);
   });
 
+  it('previews and withdraws with looker.request.create only', async () => {
+    const none = await setup({ allowed: [] });
+    const call = (app: typeof none.app, path: string, body: object) =>
+      request(app)
+        .post(`/api/looker-core-admin${path}`)
+        .set(as('user-001'))
+        .send(body);
+    const id = '00000000-0000-4000-8000-000000000000';
+    expect(
+      (await call(none.app, '/v1/requests/preview', { groupId: DEV })).status,
+    ).toBe(403);
+    expect(
+      (await call(none.app, `/v1/requests/${id}/withdraw`, {})).status,
+    ).toBe(403);
+    const { app } = await setup({ allowed: ['looker.request.create'] });
+    const preview = await call(app, '/v1/requests/preview', { groupId: DEV });
+    expect([preview.status, preview.body]).toEqual([
+      200,
+      { outcome: 'pending_approval' },
+    ]);
+    const filed = await call(app, '/v1/requests', grant(DEV));
+    const gone = await call(app, `/v1/requests/${filed.body.id}/withdraw`, {});
+    expect([gone.status, gone.body.status, gone.body.reason]).toEqual([
+      200,
+      'withdrawn',
+      null,
+    ]);
+    const listed = await request(app)
+      .get('/api/looker-core-admin/v1/me')
+      .set(as('user-001'));
+    expect(listed.body.requests.map((r: any) => r.status)).toEqual([
+      'withdrawn',
+    ]);
+  });
+
   it('gives the screens their context: environments, tiers, permissions, never an address', async () => {
     const { app } = await setup({
       allowed: ['looker.request.create', 'looker.request.read'],
@@ -973,6 +1014,29 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     };
     expect(await context(false)).toEqual([false, false]);
     expect(await context(true)).toEqual([true, true]);
+  });
+
+  it('says which environment is in shadow mode by its own setting', async () => {
+    const { app } = await setup({ shadowedEnv: true });
+    const { body } = await request(app)
+      .get('/api/looker-core-admin/v1/context')
+      .set(as('user-001'));
+    expect([body.shadowMode, body.environments[0].shadowMode]).toEqual([
+      false,
+      true,
+    ]);
+  });
+
+  it('says for each tier whether a group manager decides', async () => {
+    const managers = async (notTheManagers: boolean) => {
+      const { app } = await setup({ notTheManagers });
+      const { body } = await request(app)
+        .get('/api/looker-core-admin/v1/context')
+        .set(as('user-001'));
+      return body.tiers.find((t: any) => t.id === 'viewer').managerApproves;
+    };
+    expect(await managers(false)).toBe(true);
+    expect(await managers(true)).toBe(false);
   });
 
   it('knows who decides: a default approver or the manager of an active group', async () => {
@@ -1113,6 +1177,8 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     );
     expect(mine.requests.length).toBeGreaterThan(0);
     await call('get', '/v1/context');
+    await call('post', '/v1/requests/preview', { body: { groupId: DEV } });
+    await act('withdraw', (await file('user-006', {}, DEV)).id, {}, 'user-006');
     await call('get', '/v1/admin/jobs', { as: 'manager' });
     await call('get', '/v1/admin/jobs/{id}', {
       as: 'manager',

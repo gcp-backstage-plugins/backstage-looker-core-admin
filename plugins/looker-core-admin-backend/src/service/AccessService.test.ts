@@ -1335,6 +1335,13 @@ describe.each(databases.eachSupportedId())(
         return h;
       }
 
+      it('says before sending that the removal is still pending', async () => {
+        const h = await pendingUndo();
+        await expect(
+          h.service.preview('user-001@example.com', VIEW),
+        ).resolves.toEqual({ outcome: 'refused', reason: 'REMOVAL_PENDING' });
+      });
+
       it('refuses a new grant until the removal is written, so no grant is undone', async () => {
         const h = await pendingUndo();
         const again = () =>
@@ -1808,6 +1815,196 @@ describe.each(databases.eachSupportedId())(
             code: 'DUPLICATE_REQUEST',
           });
         }
+      });
+    });
+
+    describe('the answer of the rules before a request is sent', () => {
+      const me = 'user-001@example.com';
+
+      it('lets a failure that is no answer of the rules through', async () => {
+        const h = await setup();
+        jest
+          .spyOn(h.store, 'transaction')
+          .mockRejectedValueOnce(new Error('database down'));
+        await expect(h.service.preview(me, VIEW)).rejects.toThrow(
+          'database down',
+        );
+      });
+
+      it('counts the waiting list of the group asked, not of its tier', async () => {
+        const h = await setup({ devSeatCap: 0, viewerTierCap: 1 });
+        await h.service.createRequest(me, grant(me));
+        // One waits in this group; the other group of the tier has its own list.
+        await h.service.createRequest(
+          'user-002@example.com',
+          grant('user-002@example.com'),
+        );
+        await expect(
+          h.service.preview('user-003@example.com', VIEW),
+        ).resolves.toEqual({ outcome: 'queue', queuePosition: 2 });
+        await expect(
+          h.service.preview('user-003@example.com', VIEW_B),
+        ).resolves.toEqual({ outcome: 'queue', queuePosition: 1 });
+      });
+
+      it('says what would happen and writes nothing', async () => {
+        const h = await setup();
+        await expect(h.service.preview(me, VIEW)).resolves.toEqual({
+          outcome: 'provision',
+        });
+        await expect(h.service.preview(me, DEV)).resolves.toEqual({
+          outcome: 'pending_approval',
+        });
+        expect(await h.store.listRequests({})).toEqual([]);
+        expect(await h.requestAudit()).toEqual([]);
+      });
+
+      it('says the place in the waiting list of a full group', async () => {
+        const h = await setup();
+        for (const u of ['user-002@example.com', 'user-003@example.com']) {
+          await h.service.createRequest(u, grant(u));
+        }
+        await expect(h.service.preview(me, VIEW)).resolves.toEqual({
+          outcome: 'queue',
+          queuePosition: 2,
+        });
+      });
+
+      it('counts the freed seat for the queue first, and a removal as no duplicate', async () => {
+        const h = await setup();
+        await h.service.createRequest(
+          'user-002@example.com',
+          grant('user-002@example.com'),
+        );
+        const waiting = await h.service.createRequest(
+          'user-003@example.com',
+          grant('user-003@example.com'),
+        );
+        // The seat is free but not yet served: the one waiting gets it before a new request.
+        const [seat] = await h.store.listSeats({ groupId: VIEW });
+        await h.store.updateMembership(seat.id, { status: 'reclaimed' });
+        expect(waiting.status).toBe('queued');
+        await expect(h.service.preview(me, VIEW)).resolves.toEqual({
+          outcome: 'queue',
+          queuePosition: 1,
+        });
+      });
+
+      it('refuses a second request while one is open, a removal not being one', async () => {
+        const h = await setup({ devSeatCap: 0, viewerTierCap: 1 });
+        await h.service.createRequest(
+          'user-007@example.com',
+          grant('user-007@example.com'),
+        );
+        await h.service.createRequest(me, grant(me));
+        await expect(h.service.preview(me, VIEW)).resolves.toEqual({
+          outcome: 'refused',
+          reason: 'DUPLICATE_REQUEST',
+        });
+        // An open removal is no duplicate of the access asked for.
+        await h.store.insertRequest({
+          requestType: 'revoke',
+          requesterEmail: 'user-008@example.com',
+          targetEmail: 'user-008@example.com',
+          groupId: VIEW,
+          justification: 'Done',
+          status: 'approved',
+          createdAt: '2026-01-10T00:00:00.000Z',
+        });
+        await expect(
+          h.service.preview('user-008@example.com', VIEW),
+        ).resolves.toMatchObject({ outcome: 'queue' });
+      });
+
+      it('gives the refusal the request would get, and a 503 stays a 503', async () => {
+        const h = await setup();
+        await h.service.createRequest(me, grant(me));
+        await expect(h.service.preview(me, VIEW)).resolves.toEqual({
+          outcome: 'refused',
+          reason: 'ALREADY_MEMBER',
+        });
+        await expect(h.service.preview(me, 'none')).resolves.toEqual({
+          outcome: 'refused',
+          reason: 'UNKNOWN_GROUP',
+        });
+        h.activity[me] = 'throw';
+        await expect(h.service.preview(me, DEV)).rejects.toMatchObject({
+          status: 503,
+        });
+      });
+    });
+
+    describe('withdrawing a request', () => {
+      const me = 'user-002@example.com';
+
+      it('closes a queued or pending request of one’s own, audited, and renumbers the queue', async () => {
+        const h = await setup();
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        const first = await h.service.createRequest(me, grant(me));
+        const second = await h.service.createRequest(
+          'user-003@example.com',
+          grant('user-003@example.com'),
+        );
+        const gone = await h.service.withdraw(first.id, me);
+        expect([gone.status, gone.decisionReason]).toEqual([
+          'withdrawn',
+          undefined,
+        ]);
+        expect((await h.store.getRequest(second.id))!.queuePosition).toBe(1);
+        expect(await h.requestAudit()).toContainEqual([
+          'looker.request.withdraw',
+          me,
+          'withdrawn',
+        ]);
+        await expect(h.service.withdraw(first.id, me)).rejects.toMatchObject({
+          code: 'NOT_PENDING',
+        });
+      });
+
+      it('forgets who had approved a request that waited for a seat', async () => {
+        const h = await setup({ devSeatCap: 0, viewerTierCap: 1 });
+        await h.service.createRequest(
+          'user-001@example.com',
+          grant('user-001@example.com'),
+        );
+        const filed = await h.service.createRequest(
+          'user-009@example.com',
+          grant(me),
+        );
+        const approved = await h.service.approve(
+          filed.id,
+          'manager@example.com',
+          { comment: 'Fine for me' },
+          { isAdmin: false },
+        );
+        expect(approved.decisionReason).toBe('Fine for me');
+        const gone = await h.service.withdraw(filed.id, me);
+        expect([gone.status, gone.approverEmail, gone.decisionReason]).toEqual([
+          'withdrawn',
+          undefined,
+          undefined,
+        ]);
+      });
+
+      it('is for the requester or the account asked for, and for a request still waiting', async () => {
+        const h = await setup();
+        const filed = await h.service.createRequest(
+          'user-009@example.com',
+          grant(me),
+        );
+        await expect(
+          h.service.withdraw(filed.id, 'user-005@example.com'),
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        await expect(h.service.withdraw(filed.id, me)).resolves.toMatchObject({
+          status: 'withdrawn',
+        });
+        const done = await h.service.createRequest(me, grant(me));
+        await expect(h.service.withdraw(done.id, me)).rejects.toMatchObject({
+          code: 'NOT_PENDING',
+        });
       });
     });
 

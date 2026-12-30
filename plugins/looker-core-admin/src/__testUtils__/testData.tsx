@@ -1,6 +1,11 @@
 /** Sample data of the tests: invented environments and accounts (`example.com`). */
 import { renderInTestApp, TestApiProvider } from '@backstage/test-utils';
-import type { LookerContext } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
+import type {
+  AccessRequestDto,
+  LookerContext,
+  ManagedGroup,
+  MeResponse,
+} from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
 import axe from 'axe-core';
 import { lookerApiRef, type LookerApi } from '../api';
 import { LookerCorePage } from '../components/LookerCorePage';
@@ -41,10 +46,46 @@ export const context = (
   ...extra,
 });
 
+export const groups: ManagedGroup[] = [
+  {
+    id: 'dev:alpha-viewers@example.com',
+    env: 'dev',
+    domain: 'domain-alpha',
+    roleTier: 'viewer',
+    groupEmail: 'alpha-viewers@example.com',
+    managerEmail: 'manager@example.com',
+    preApproved: true,
+    active: true,
+  },
+];
+export const VIEW = groups[0].id;
+
+export const me = (extra: Partial<MeResponse> = {}): MeResponse => ({
+  email: 'user-001@example.com',
+  seats: [],
+  requests: [],
+  ...extra,
+});
+
+export const accessRequest = (
+  extra: Partial<AccessRequestDto> = {},
+): AccessRequestDto => ({
+  id: '00000000-0000-4000-8000-000000000001',
+  requestType: 'grant',
+  requesterEmail: 'user-001@example.com',
+  targetEmail: 'user-001@example.com',
+  groupId: VIEW,
+  status: 'pending_approval',
+  createdAt: '2026-12-01T10:00:00.000Z',
+  ...extra,
+});
+
 /** A fake of the backend: every call a test does not give fails loudly. */
 export function fakeApi(calls: Partial<LookerApi> = {}): LookerApi {
   const given: Partial<LookerApi> = {
     getContext: async () => context(),
+    getMe: async () => me(),
+    listGroups: async () => groups,
     ...calls,
   };
   return new Proxy(given as LookerApi, {

@@ -316,6 +316,26 @@ describe('lookerCoreAdminPlugin', () => {
         expect(list).not.toHaveBeenCalled();
       });
 
+      it.each([
+        [true, true],
+        [false, false],
+      ])(
+        'tells the screens what gcpCore.shadowMode %s does to the writes',
+        async (core, expected) => {
+          const live = liveProviders(core);
+          const { server } = await start(
+            undefined,
+            [userEntity],
+            live.data,
+            live.features,
+          );
+          const res = await request(server)
+            .get('/api/looker-core-admin/v1/context')
+            .set(asUser);
+          expect(res.body.shadowMode).toBe(expected);
+        },
+      );
+
       it('runs the inactivity job on demand only when on, and writes nothing under gcpCore.shadowMode (#21)', async () => {
         const off = await start();
         const refused = await request(off.server)
