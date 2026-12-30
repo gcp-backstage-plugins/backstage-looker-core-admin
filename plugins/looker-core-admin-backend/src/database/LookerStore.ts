@@ -57,8 +57,6 @@ export type RequestPatch = Partial<
   Pick<
     StoredRequest,
     | 'status'
-    | 'approverEmail'
-    | 'decisionReason'
     | 'decidedAt'
     | 'provisionedAt'
     | 'queuedAt'
@@ -68,6 +66,10 @@ export type RequestPatch = Partial<
 > & {
   /** `null` clears the position (the request left the queue). */
   queuePosition?: number | null;
+  /** `null`: nobody decided the request any more. */
+  approverEmail?: string | null;
+  /** `null` forgets the reason of an earlier decision. */
+  decisionReason?: string | null;
   /** `null` forgets the attempt (the write was skipped). */
   addAttemptedAt?: string | null;
 };
@@ -243,7 +245,14 @@ function toRequest(r: any): StoredRequest {
 }
 
 const requestColumns = (
-  p: Partial<Omit<StoredRequest, 'queuePosition' | 'addAttemptedAt'>> & {
+  p: Partial<
+    Omit<
+      StoredRequest,
+      'queuePosition' | 'addAttemptedAt' | 'approverEmail' | 'decisionReason'
+    >
+  > & {
+    approverEmail?: string | null;
+    decisionReason?: string | null;
     queuePosition?: number | null;
     addAttemptedAt?: string | null;
   },
@@ -257,7 +266,10 @@ const requestColumns = (
     justification: p.justification,
     ticket_ref: p.ticketRef,
     status: p.status,
-    approver_email: p.approverEmail && normalizeEmail(p.approverEmail),
+    approver_email:
+      p.approverEmail === null
+        ? null
+        : p.approverEmail && normalizeEmail(p.approverEmail),
     decision_reason: p.decisionReason,
     queue_position: p.queuePosition,
     created_at: p.createdAt,
@@ -968,6 +980,21 @@ export class LookerStore {
         await open().whereIn('finding_key', some).update({ resolved_at: now });
       }
     });
+  }
+
+  /** Records on the open departures of these accounts whether the last reading said inactive. */
+  async markDepartureReadings(
+    env: string,
+    emails: readonly string[],
+    inactive: boolean,
+  ): Promise<void> {
+    for (const some of chunked(emails)) {
+      await this.db(T.drift)
+        .where({ env, finding_type: 'departed_user' })
+        .whereNull('resolved_at')
+        .whereIn('subject_email', some.map(normalizeEmail))
+        .update({ details_json: JSON.stringify({ inactive }) });
+    }
   }
 
   // --- Job runs ---

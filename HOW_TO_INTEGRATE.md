@@ -153,9 +153,17 @@ It writes nothing to Looker. What it could not read is "not read": a seat's acti
 days"), and no finding is resolved on the strength of a source not read. Direct IAM bindings are not read yet.
 
 Departed users are reported (`departed_user`) and their seats removed through the shadow boundary
-(`sync.offboardDeparted`, **default `true`**; `false` only reports them). A run over `sync.maxRemovalShare` of the seats of one environment, or of all seats (at least one),
-removes nothing, logs an error and is recorded as failed. A run cut by its time removes nothing either. An account the
-directory cannot confirm is never removed; gcp-core's `catalog` directory never reports anybody as inactive.
+(`sync.offboardDeparted`, **default `true`**; `false` only reports them).
+
+- **Two readings in a row.** A seat is removed when two runs in a row read its account as inactive: the first only
+  reports it. A reading the directory cannot confirm in between starts again.
+- **A ceiling per day.** The departures of the last 24 hours and of the run together may not pass
+  `sync.maxRemovalShare` of the seats of one environment, or of all seats; three a day always pass, so that a small
+  team loses its two departures. Over it, nothing is removed, an error is logged and the run is recorded as failed
+  (`removal_ceiling`).
+- **Not on a doubtful directory.** When it cannot confirm more than a fifth of the holders (and more than one), nobody
+  is removed and the run is recorded as failed (`directory_in_error`).
+- A run cut by its time removes nothing either. An account the directory cannot confirm is never removed; gcp-core's `catalog` directory never reports anybody as inactive.
 
 The reporting summary gives, beside the seats, the members of the managed groups who have none and what they would cost
 at their tier's unit cost.
@@ -183,7 +191,7 @@ DELETE FROM looker_knex_migrations WHERE name = '20261226000000_sync_reads';
 | `requestApproved` | approved, by a person or by the rules (a replacement too) | the requester and the account asked for |
 | `requestRejected` | rejected, cancelled by an administrator, or closed by the plugin | the requester and the account asked for |
 | `waitlistPlace` | a request leaves the waiting list | the requester and the account asked for |
-| `requestWithdrawn` | its requester withdraws it (needs the withdraw action, not on the page yet) | the requester and the account asked for |
+| `requestWithdrawn` | its requester withdraws it (from *My access*, or `POST /v1/requests/{id}/withdraw`) | the requester and the account asked for |
 | `accessFailed` | Google refuses the change for good | the requester and the account asked for |
 | `accessInPlace` | the access is there, for somebody last told "no access yet" | whoever was told so |
 | `seatRemoved` | the person is replaced, their seat is removed by somebody else, or for inactivity (whoever writes the removal, a retry included) | the person removed |
@@ -224,7 +232,8 @@ DELETE FROM looker_knex_migrations WHERE name = '20261226000001_notification_out
 ### A Looker already in use
 
 People who were in the groups before the plugin have no seat: caps, costs, activity and the inactivity leave them out.
-An administrator (`looker.admin.manage`) takes them over, through the API (there is no screen yet). Google is only
+An administrator (`looker.admin.manage`) takes them over, on the page (*Administration*, *Existing members*) or through
+the API. Google is only
 read, so **this works in shadow mode**; no e-mail is sent. Routes are under `/api/looker-core-admin/v1`.
 
 1. Wire the groups and their caps in `governance.managedGroups`, and start with `shadowMode: true` and
@@ -253,17 +262,26 @@ removes only with `inactivity.shadowMode: false` as well ("Switching it on" belo
 (`POST /api/looker-core-admin/v1/admin/activity`, `looker.admin.manage`; `409` while it is off).
 
 **Only for who waits.** The seat of somebody idle is taken back only while a cap holds a request back: the group's
-`seatCap` or the tier's `globalSeatCap` is reached **and** a request is in the waiting list. As many seats as there are
-waiting requests, never more; a full group needs a seat of that group, a full tier any seat of the tier; the longest
-idle first, after those already warned. **Without a cap, or with nobody waiting, nobody is warned nor removed.** When the
-need goes away (a seat freed otherwise, the request rejected), the warnings are taken back at the next run and the
-person is told; a later need never gives a date sooner than the one told.
+`seatCap` or the tier's `globalSeatCap` is reached **and** a request is in the waiting list. One seat for each request
+it lets in, never more; a full group needs a seat of that group, a full tier any seat of the tier; the longest idle
+first, after those already warned. **Without a cap, or with nobody waiting, nobody is warned nor removed.** While a cap
+is **below** the seats held (it was lowered), one removal would let nobody in, so **none is made**: the job run names
+those groups (`overCap`) and a warning is logged; the cap is reached again by departures and revokes. The need is looked
+at again right before each removal. When it goes away (a seat freed otherwise, the request rejected), the warnings are
+taken back at the next run and the person is told; a later need never gives a date sooner than the one told. A waiting
+request of an account no longer active does not count.
+
+**A seat that cannot be taken does not keep the turn.** An address no mail reaches, a warned seat not read for more
+than 7 days, or a removal filed more than 7 days ago and still not written: the next one is chosen. An account the
+directory does not confirm is warned only if nobody else can be. The job run names them (`notTakeable`, with
+`not_reached`, `not_read`, `unconfirmed` or `not_named`). A seat in an environment in shadow mode is chosen last.
 
 By each tier's `inactivityPolicy`, counted from the last sign-in or query (or from the day the seat was given), the job
 sends, once a seat is needed, a first warning at `warn1Days`, a final one at `warn2Days` (the group manager is told too,
 in one e-mail for all the seats a run warns, sent after it), and removes the seat at `reclaimDays`, never sooner than
 `reclaimDays - warn2Days` after the final warning. An account already idle past `warn2Days` gets the final warning at
-once. So a waiting request waits at least `reclaimDays - warn2Days` for such a seat; the e-mail that puts it in the
+once: **somebody back from a long leave is warned as soon as their seat is needed**, with `reclaimDays - warn2Days`
+days to sign in; put them in `inactivity.exceptions` beforehand if that is too short. So a waiting request waits at least `reclaimDays - warn2Days` for such a seat; the e-mail that puts it in the
 waiting list says so, and that no date can be given. The freed seat goes to the waiting list. The person removed and the
 group manager get one e-mail each, the `seatRemoved` event of "E-mails" (none if it is switched off), also when the
 removal is written by a retry.
@@ -354,8 +372,8 @@ Looker already in use"): the job never sees them before that.
    removes at most `maxReclaimShare` of the seats, at least one: with a few volunteers that is **one a run**, and the
    others wait in a run recorded as failed (`removal_ceiling`), which is expected here. **Stop** on a removal that was
    not announced, a mail that does not arrive, or another failure you cannot explain.
-5. **Wider.** Put back each tier's real delays, one tier at a time. Keep `maxReclaimShare` at 0.1, leave
-   set the `seatCap` and `globalSeatCap` you pay for, list the service accounts in `exceptions`. Read the job runs every day for a whole cycle
+5. **Wider.** Put back each tier's real delays, one tier at a time. Keep `maxReclaimShare` at 0.1, set the
+   `seatCap` and `globalSeatCap` you pay for, and list the service accounts in `exceptions`. Read the job runs every day for a whole cycle
    (`reclaimDays`): `removed`, `deferred`, `unconfirmed`, `unreadBeforeRemoval`, `notDelivered`; a failed run says why
    (`removal_ceiling`, `not_read_before_removal`, `removal_not_confirmed`). The pages do not show the removal date yet
    (#106): the mails, the export (`removalNotBefore`) and `GET /v1/me` do. **Stop** on a ceiling reached that you did not
@@ -428,9 +446,6 @@ install: the one of [README › Install](README.md#install), or the one of the p
         user: ${POSTGRES_USER}
         password: ${POSTGRES_PASSWORD}
   ```
-- **`ldapts` 9.3.11** (a dependency of gcp-core) was published on 2026-12-22. A Yarn that holds back young releases
-  (`npmMinimalAgeGate`; `create-app` sets `3d`) refuses it until that delay has passed (2026-12-25 with 3 days,
-  2026-12-29 with 7). Until then, add `'ldapts@9.3.11'` to `npmPreapprovedPackages` in `.yarnrc.yml`.
 
 1. In the **root** `package.json`, add these lines to `resolutions` (keep yours). The packages refer to each other by
    version numbers that no registry has; without these lines `yarn install` fails on the first missing one. The
@@ -472,7 +487,9 @@ install: the one of [README › Install](README.md#install), or the one of the p
 
    The frontend needs no code when `app.packages` is `all`, else see
    [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx). Its screens use `@backstage/ui`: check that your
-   app imports `@backstage/ui/css/styles.css` once. The page is served at `/looker-core`.
+   app imports `@backstage/ui/css/styles.css` once. The page is served at `/looker-core`. A catalog entity annotated
+   for a team (Phase 1.4) gets a Looker card and tab: nothing to wire in the new frontend system, see the template for
+   the legacy one. Member addresses are shown only to the group manager and administrators.
 5. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit the `package.json` files
    and `yarn.lock`; a CI that runs `yarn install --immutable` then installs the same commit.
 

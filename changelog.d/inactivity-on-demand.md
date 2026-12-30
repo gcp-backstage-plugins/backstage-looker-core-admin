@@ -1,9 +1,10 @@
 ### Changed
 
-- **The seat of an inactive person is taken back only while a seat cap is reached and a request waits for it** (as many
-  as wait, never more; no cap: never). Warnings start when the need appears, and are taken back and told when it goes
+- **The seat of an inactive person is taken back only while a seat cap is reached and a request waits for it** (one
+  seat for each request it lets in, never more; no cap, or a cap below the seats held: never). Warnings start when the need appears, and are taken back and told when it goes
   (#21).
-- **The seats of departed users are now removed by default** (`sync.offboardDeparted: true`) (#20).
+- **The seats of departed users are now removed by default** (`sync.offboardDeparted: true`), after two readings in a
+  row, within a ceiling per day (three always pass), and never on a directory that cannot confirm many accounts (#20).
 - Seats never used follow the same rule as idle ones, counted from the day they were given
   (`inactivity.reclaimNeverSignedIn: true` by default) (#21).
 - The e-mail of a request put in the waiting list says that no date can be given, and the notice an unused seat gets

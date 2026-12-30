@@ -70,6 +70,20 @@ export const createRequestBodySchema = createRequestBodySchemaWith(
 /** @public */
 export type CreateRequestBody = z.infer<typeof createRequestBodySchema>;
 
+/** Body of `POST /v1/requests/preview`: the group one would ask for, for oneself. @public */
+export const previewRequestBodySchema = z.strictObject({
+  groupId: nonBlank(320),
+});
+
+/** `POST /v1/requests/preview`: the answer of the rules, before anything is filed. @public */
+export const previewResponseSchema = z.looseObject({
+  outcome: z.string(),
+  reason: z.string().optional(),
+  queuePosition: z.number().int().positive().optional(),
+});
+/** @public */
+export type PreviewResponse = z.infer<typeof previewResponseSchema>;
+
 /** Body of `POST /v1/requests/{id}/approve`. @public */
 export const approveRequestBodySchema = z.strictObject({
   comment: nonBlank(2000).optional(),
@@ -125,6 +139,7 @@ const knownRequestStatuses = [
   'provisioned',
   'revoked',
   'failed',
+  'withdrawn',
 ] as const satisfies readonly RequestStatus[];
 // A status added to `RequestStatus` but not here fails to compile.
 const allRequestStatusesListed: Exclude<
@@ -329,6 +344,8 @@ export const healthResponseSchema = z.looseObject({
  */
 export const contextResponseSchema = z.looseObject({
   shadowMode: z.boolean(),
+  /** The label of the unit costs (`lookerCoreAdmin.currency`), when one is configured. */
+  currency: z.string().optional(),
   minJustificationLength: z.number().int(),
   environments: z.array(
     z.looseObject({
@@ -344,6 +361,8 @@ export const contextResponseSchema = z.looseObject({
       displayName: z.string(),
       licenceTier: z.string(),
       requiresApproval: z.boolean(),
+      /** The group manager may approve requests of this tier. */
+      managerApproves: z.boolean().optional(),
     }),
   ),
   permissions: z.looseObject({
@@ -361,12 +380,73 @@ export const contextResponseSchema = z.looseObject({
 /** @public */
 export type LookerContext = z.infer<typeof contextResponseSchema>;
 
+/**
+ * Body of `POST /v1/team-seats`: how a catalog entity names its team, by any of its domain, its groups' addresses or
+ * its entity reference.
+ *
+ * @public
+ */
+export const teamSeatsBodySchema = z
+  .strictObject({
+    entityRef: nonBlank(400).optional(),
+    domain: nonBlank(200).optional(),
+    groupEmails: z.array(email).max(100).optional(),
+  })
+  .refine(b => b.entityRef || b.domain || b.groupEmails?.length, {
+    message: 'Name the team',
+  });
+/** @public */
+export type TeamSeatsBody = z.infer<typeof teamSeatsBodySchema>;
+
+/** `POST /v1/team-seats`: the groups the caller may see; members only for who may know them. @public */
+export const teamSeatsResponseSchema = z.looseObject({
+  groups: z.array(
+    z.looseObject({
+      id: z.string(),
+      env: z.string(),
+      domain: z.string(),
+      roleTier: z.string(),
+      groupEmail: email,
+      seats: z.number().int(),
+      seatCap: z.number().int().optional(),
+      idleOver30: z.number().int(),
+      /** Seats whose activity was not read, or read too long ago: they are not counted as idle nor as active. */
+      activityNotRead: z.number().int().optional(),
+      monthlyCost: z.number().nullable(),
+      canReplace: z.boolean(),
+      members: z
+        .array(
+          z.looseObject({
+            userEmail: email,
+            provisionedAt: z.string(),
+            lastLoginAt: z.string().optional(),
+            lastQueryAt: z.string().optional(),
+            idleDays: z.number().optional(),
+            activity: z.string().optional(),
+            activityLabel: z.string().optional(),
+            lastQueryOlderThanHistory: z.boolean().optional(),
+          }),
+        )
+        .optional(),
+    }),
+  ),
+  /** Groups of the team the caller may not see. */
+  hidden: z.number().int(),
+});
+/** @public */
+export type TeamSeats = z.infer<typeof teamSeatsResponseSchema>;
+
 /** `GET /v1/me`: the caller's seats and requests with queue positions. @public */
 export const meResponseSchema = z.looseObject({
   email,
   seats: z.array(seatSchema),
   requests: z.array(accessRequestSchema),
 });
+
+/** @public */
+export type MeResponse = z.infer<typeof meResponseSchema>;
+/** @public */
+export type SeatDto = z.infer<typeof seatSchema>;
 
 /** `GET /v1/groups`. @public */
 export const groupsResponseSchema = z.looseObject({
@@ -391,6 +471,25 @@ const seatRowSchema = z.looseObject({
   annualCost: z.number().nullable(),
   unpricedSeats: z.number(),
 });
+
+/** `GET /v1/approvals`: what the caller may decide, with the seats taken against the caps. @public */
+export const approvalsResponseSchema = z.looseObject({
+  items: z.array(
+    z.looseObject({
+      request: accessRequestSchema,
+      group: managedGroupSchema,
+      seats: z.looseObject({
+        used: z.number().int(),
+        cap: z.number().int().optional(),
+        /** Absent for a group manager when the tier has no cap: the other groups are not theirs. */
+        tierUsed: z.number().int().optional(),
+        tierCap: z.number().int().optional(),
+      }),
+    }),
+  ),
+});
+/** @public */
+export type ApprovalsResponse = z.infer<typeof approvalsResponseSchema>;
 
 /** `GET /v1/reporting/summary` (the cost engine's `SeatSummary`). @public */
 export const reportingSummaryResponseSchema = z.looseObject({
@@ -417,6 +516,9 @@ export const reportingSummaryResponseSchema = z.looseObject({
   byEnvironment: z.array(seatRowSchema).optional(),
   totals: seatRowSchema,
 });
+
+/** @public */
+export type SummaryResponse = z.infer<typeof reportingSummaryResponseSchema>;
 
 /** `GET /v1/drift`: open findings. @public */
 export const driftResponseSchema = z.looseObject({
@@ -462,10 +564,16 @@ export const jobRunSchema = z.looseObject({
   /** What the run read, did and could not read; counts, never an address. */
   summary: z.record(z.string(), z.unknown()).optional(),
 });
+/** @public */
+export type JobRunDto = z.infer<typeof jobRunSchema>;
 /** `GET /v1/admin/jobs`: the latest runs. @public */
 export const jobRunsResponseSchema = z.looseObject({
   items: z.array(jobRunSchema),
 });
+/** @public */
+export type AuditPage = z.infer<typeof auditResponseSchema>;
+/** @public */
+export type DriftResponse = z.infer<typeof driftResponseSchema>;
 
 /** `POST /v1/admin/sync`: the job run started ("Run now", SUITE.md §5 Jobs). @public */
 export const syncResponseSchema = z.looseObject({ jobRunId: z.string() });

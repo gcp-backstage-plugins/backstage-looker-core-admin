@@ -1,5 +1,5 @@
 import { renderInTestApp, TestApiProvider } from '@backstage/test-utils';
-import { screen } from '@testing-library/react';
+import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { LookerApiError, lookerApiRef } from '../api';
 import {
@@ -28,7 +28,7 @@ describe('the page of the plugin', () => {
     screen.getByRole('button', { name: 'Retry' }).focus();
     await userEvent.keyboard('{Enter}');
     expect(
-      await screen.findByRole('heading', { name: 'Environments' }),
+      await screen.findByRole('heading', { name: 'My seats' }),
     ).toBeInTheDocument();
   });
 
@@ -169,5 +169,83 @@ describe('the page of the plugin', () => {
       </TestApiProvider>,
     );
     expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
+  });
+
+  it('links each view to its query, and leads back to the first', async () => {
+    const views = [
+      { id: '', label: 'First', allowed: () => true, render: () => <p>1</p> },
+      {
+        id: 'second',
+        label: 'Second',
+        allowed: () => true,
+        render: () => <p>2</p>,
+      },
+    ];
+    await renderInTestApp(
+      <TestApiProvider apis={[[lookerApiRef, fakeApi()]]}>
+        <LookerCorePage views={views} />
+      </TestApiProvider>,
+      { routeEntries: ['/looker-core?view=second'] },
+    );
+    expect(screen.getByRole('link', { name: 'First' })).toHaveAttribute(
+      'href',
+      '/looker-core',
+    );
+    expect(screen.getByRole('link', { name: 'Second' })).toHaveAttribute(
+      'href',
+      '/looker-core?view=second',
+    );
+  });
+
+  it('links each view by its query, on the address the page is at', async () => {
+    const view = (id: string, label: string) => ({
+      id,
+      label,
+      allowed: () => true,
+      render: () => <p>{label}</p>,
+    });
+    await renderInTestApp(
+      <TestApiProvider apis={[[lookerApiRef, fakeApi()]]}>
+        <LookerCorePage views={[view('', 'First'), view('second', 'Second')]} />
+      </TestApiProvider>,
+      { routeEntries: ['/looker-core'] },
+    );
+    expect(await screen.findByRole('link', { name: 'Second' })).toHaveAttribute(
+      'href',
+      '/looker-core?view=second',
+    );
+  });
+
+  it('offers no choice of view with a single one, unless another was asked for', async () => {
+    const view = await renderPage(fakeApi());
+    expect(
+      screen.queryByRole('navigation', { name: 'Looker pages' }),
+    ).not.toBeInTheDocument();
+    view.unmount();
+    await renderPage(fakeApi(), '/looker-core?view=nothing');
+    expect(
+      screen.getByRole('navigation', { name: 'Looker pages' }),
+    ).toBeInTheDocument();
+  });
+
+  it('leaves the focus where the person put it while Retry runs', async () => {
+    let answer!: (value: ReturnType<typeof context>) => void;
+    const getContext = jest
+      .fn()
+      .mockRejectedValueOnce(new LookerApiError('X', 'Down', 503))
+      .mockImplementation(
+        () =>
+          new Promise(resolve => {
+            answer = resolve;
+          }),
+      );
+    await renderPage(fakeApi({ getContext }));
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    const elsewhere = document.createElement('button');
+    document.body.appendChild(elsewhere);
+    elsewhere.focus();
+    await act(async () => answer(context()));
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
   });
 });

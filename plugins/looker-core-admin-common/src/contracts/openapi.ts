@@ -6,6 +6,7 @@ import {
   adoptionResponseSchema,
   adoptionScopeSchema,
   adoptionUndoResponseSchema,
+  approvalsResponseSchema,
   approveRequestBodySchema,
   auditQuerySchema,
   auditResponseSchema,
@@ -23,11 +24,15 @@ import {
   listGroupsQuerySchema,
   listRequestsQuerySchema,
   meResponseSchema,
+  previewRequestBodySchema,
+  previewResponseSchema,
   rejectRequestBodySchema,
   replacementBodySchema,
   reportingSummaryResponseSchema,
   requestsResponseSchema,
   syncResponseSchema,
+  teamSeatsBodySchema,
+  teamSeatsResponseSchema,
 } from './v1';
 
 // The OpenAPI 3.1 description of the REST API, generated from the Zod contracts (`yarn openapi:generate`) and
@@ -108,6 +113,25 @@ const routes: Array<['get' | 'post', string, Operation]> = [
   ],
   [
     'get',
+    '/v1/approvals',
+    {
+      summary: 'What the caller may decide, with the seats against the caps',
+      permission: 'looker.request.approve',
+      response: approvalsResponseSchema,
+    },
+  ],
+  [
+    'post',
+    '/v1/team-seats',
+    {
+      summary:
+        'The seats of a team, for its manager, administrators and reporting readers; members not for the latter',
+      body: teamSeatsBodySchema,
+      response: teamSeatsResponseSchema,
+    },
+  ],
+  [
+    'get',
     '/v1/me',
     { summary: "The caller's seats and requests", response: meResponseSchema },
   ],
@@ -139,6 +163,25 @@ const routes: Array<['get' | 'post', string, Operation]> = [
       permission: 'looker.request.create',
       body: createRequestBodySchema,
       status: 201,
+      response: accessRequestSchema,
+    },
+  ],
+  [
+    'post',
+    '/v1/requests/preview',
+    {
+      summary: 'What filing a request for oneself would give; writes nothing',
+      permission: 'looker.request.create',
+      body: previewRequestBodySchema,
+      response: previewResponseSchema,
+    },
+  ],
+  [
+    'post',
+    '/v1/requests/{id}/withdraw',
+    {
+      summary: 'Give up a request still waiting',
+      permission: 'looker.request.create',
       response: accessRequestSchema,
     },
   ],
@@ -268,6 +311,16 @@ const routes: Array<['get' | 'post', string, Operation]> = [
       summary: 'What one run did',
       permission: 'looker.admin.read',
       response: jobRunSchema,
+    },
+  ],
+  [
+    'post',
+    '/v1/audit/search',
+    {
+      summary: 'The same search, for who filters on an address',
+      permission: 'looker.admin.read',
+      body: auditQuerySchema,
+      response: auditResponseSchema,
     },
   ],
   [

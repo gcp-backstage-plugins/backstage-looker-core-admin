@@ -39,7 +39,7 @@ const ALL = [
   'looker.admin.manage',
 ];
 
-function config(secondEnv = false): LookerCoreAdminConfig {
+function config(secondEnv = false, viewerUnitCost = 30): LookerCoreAdminConfig {
   const r = readLookerCoreAdminConfig(
     {
       shadowMode: false,
@@ -63,7 +63,10 @@ function config(secondEnv = false): LookerCoreAdminConfig {
         cloudIdentity: { mode: 'google' },
         directory: { mode: 'gcp-core' },
       },
-      tiers: { viewer: { monthlyUnitCost: 30 }, developer: {} },
+      tiers: {
+        viewer: { monthlyUnitCost: viewerUnitCost },
+        developer: {},
+      },
       governance: {
         defaultApprovers: ['approver@example.com'],
         minJustificationLength: 5,
@@ -83,6 +86,7 @@ function config(secondEnv = false): LookerCoreAdminConfig {
             groupEmail: 'looker-alpha-viewers@example.com',
             managerEmail: 'manager@example.com',
             costCenter: '=cmd|calc',
+            catalogEntityRef: 'group:default/alpha-viewers',
             preApproved: true,
             seatCap: 5,
           },
@@ -196,6 +200,11 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       inactivityOff?: boolean;
       secondEnv?: boolean;
       inactive?: string[];
+      viewerUnitCost?: number;
+      /** The viewer tier is not the group manager's to approve. */
+      notTheManagers?: boolean;
+      /** The first environment is in shadow mode by its own setting. */
+      shadowedEnv?: boolean;
     } = {},
   ) {
     for (const t of [
@@ -209,7 +218,9 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     ]) {
       await knex(t).del();
     }
-    const cfg = config(opts.secondEnv);
+    const cfg = config(opts.secondEnv, opts.viewerUnitCost);
+    if (opts.notTheManagers) cfg.tiers.viewer.managerCanApprove = false;
+    if (opts.shadowedEnv) cfg.environments[0].shadowMode = true;
     const store = new LookerStore(knex);
     await store.syncManagedGroups(cfg.governance.managedGroups);
     const groups = createSimulatedCloudIdentityGroupsClient({
@@ -987,6 +998,210 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     expect((await audit('system:')).status).toBe(400);
   });
 
+  it('previews and withdraws with looker.request.create only', async () => {
+    const none = await setup({ allowed: [] });
+    const call = (app: typeof none.app, path: string, body: object) =>
+      request(app)
+        .post(`/api/looker-core-admin${path}`)
+        .set(as('user-001'))
+        .send(body);
+    const id = '00000000-0000-4000-8000-000000000000';
+    expect(
+      (await call(none.app, '/v1/requests/preview', { groupId: DEV })).status,
+    ).toBe(403);
+    expect(
+      (await call(none.app, `/v1/requests/${id}/withdraw`, {})).status,
+    ).toBe(403);
+    const { app } = await setup({ allowed: ['looker.request.create'] });
+    const preview = await call(app, '/v1/requests/preview', { groupId: DEV });
+    expect([preview.status, preview.body]).toEqual([
+      200,
+      { outcome: 'pending_approval' },
+    ]);
+    const filed = await call(app, '/v1/requests', grant(DEV));
+    const gone = await call(app, `/v1/requests/${filed.body.id}/withdraw`, {});
+    expect([gone.status, gone.body.status, gone.body.reason]).toEqual([
+      200,
+      'withdrawn',
+      null,
+    ]);
+    const listed = await request(app)
+      .get('/api/looker-core-admin/v1/me')
+      .set(as('user-001'));
+    expect(listed.body.requests.map((r: any) => r.status)).toEqual([
+      'withdrawn',
+    ]);
+  });
+
+  it('serves the approvals only with looker.request.approve', async () => {
+    const get = async (allowed: string[], user: string) => {
+      const { app } = await setup({ allowed });
+      await request(app)
+        .post('/api/looker-core-admin/v1/requests')
+        .set(as('user-001'))
+        .send(grant(DEV));
+      return request(app)
+        .get('/api/looker-core-admin/v1/approvals')
+        .set(as(user));
+    };
+    expect((await get(['looker.request.create'], 'approver')).status).toBe(403);
+    const res = await get(
+      ['looker.request.create', 'looker.request.approve'],
+      'approver',
+    );
+    expect(res.body.items.map((i: any) => i.request.targetEmail)).toEqual([
+      'user-001@example.com',
+    ]);
+    expect(res.body.items[0].seats).toEqual({ used: 0, tierUsed: 0 });
+  });
+
+  it('searches the audit log with the addresses in the body, for looker.admin.read only', async () => {
+    const search = async (allowed: string[]) => {
+      const { app, store } = await setup({ allowed });
+      await store.appendAudit({
+        actor: 'user-001@example.com',
+        action: 'looker.request.create',
+        target: 'user-002@example.com',
+        dryRun: false,
+      });
+      return request(app)
+        .post('/api/looker-core-admin/v1/audit/search')
+        .set(as('manager'))
+        .send({ target: 'User-002@example.com', limit: 10 });
+    };
+    expect((await search(['looker.request.read'])).status).toBe(403);
+    const res = await search(['looker.admin.read']);
+    expect([res.status, res.body.total]).toEqual([200, 1]);
+  });
+
+  describe('the seats of a team', () => {
+    async function team(user: string, allowed: string[], body: object) {
+      const { app, store } = await setup({ allowed });
+      await store.insertMembership({
+        userEmail: 'user-002@example.com',
+        groupId: VIEW,
+        source: 'portal',
+        provisionedAt: '2026-01-10T00:00:00.000Z',
+        status: 'active',
+      });
+      return request(app)
+        .post('/api/looker-core-admin/v1/team-seats')
+        .set(as(user))
+        .send(body);
+    }
+    const asked = { domain: 'domain-alpha' };
+
+    it('shows the manager the seats, the members and what may be replaced', async () => {
+      const res = await team('manager', ['looker.user.replace'], asked);
+      expect(res.status).toBe(200);
+      const view = res.body.groups.find((g: any) => g.id === VIEW);
+      expect(view).toMatchObject({
+        seats: 1,
+        seatCap: 5,
+        monthlyCost: 30,
+        canReplace: true,
+        members: [{ userEmail: 'user-002@example.com' }],
+      });
+      expect(res.body.hidden).toBe(0);
+    });
+
+    it('gives a reporting reader the figures without any member address', async () => {
+      const res = await team('user-001', ['looker.reporting.read'], asked);
+      const view = res.body.groups.find((g: any) => g.id === VIEW);
+      expect([view.seats, view.canReplace, view.members]).toEqual([
+        1,
+        false,
+        undefined,
+      ]);
+    });
+
+    it('shows nothing to anybody else, and says how many groups are hidden', async () => {
+      const res = await team('user-001', ['looker.user.replace'], asked);
+      expect([res.body.groups, res.body.hidden]).toEqual([[], 2]);
+    });
+
+    it('gives members to who reads or manages the administration, replacement to who may', async () => {
+      const views = async (user: string, allowed: string[]) => {
+        const res = await team(user, allowed, asked);
+        const view = res.body.groups.find((g: any) => g.id === VIEW);
+        return view && [!!view.members, view.canReplace];
+      };
+      await expect(views('user-001', ['looker.admin.read'])).resolves.toEqual([
+        true,
+        false,
+      ]);
+      await expect(
+        views('user-001', ['looker.admin.manage', 'looker.user.replace']),
+      ).resolves.toEqual([true, true]);
+      await expect(views('user-001', ['looker.admin.manage'])).resolves.toEqual(
+        [true, false],
+      );
+      await expect(views('manager', [])).resolves.toEqual([true, false]);
+      await expect(
+        views('user-001', ['looker.reporting.read', 'looker.user.replace']),
+      ).resolves.toEqual([false, false]);
+    });
+
+    it('rounds money like the report, and never counts an activity that was not read', async () => {
+      const { app, store } = await setup({
+        allowed: [],
+        viewerUnitCost: 120.1,
+      });
+      for (const n of [2, 3, 4]) {
+        await store.insertMembership({
+          userEmail: `user-00${n}@example.com`,
+          groupId: VIEW,
+          source: 'portal',
+          provisionedAt: '2026-01-10T00:00:00.000Z',
+          status: 'active',
+        });
+      }
+      const res = await request(app)
+        .post('/api/looker-core-admin/v1/team-seats')
+        .set(as('manager'))
+        .send(asked);
+      const view = res.body.groups.find((g: any) => g.id === VIEW);
+      expect(view).toMatchObject({
+        seats: 3,
+        monthlyCost: 360.3,
+        idleOver30: 0,
+        activityNotRead: 3,
+      });
+      expect(view.members[0]).toMatchObject({ activity: 'not_read' });
+    });
+
+    it('gives a group without a seat a cost of 0 when its tier is priced, and none otherwise', async () => {
+      const res = await team('manager', [], asked);
+      const byTier = (tier: string) =>
+        res.body.groups.find((g: any) => g.roleTier === tier && g.seats === 0);
+      expect(byTier('developer').monthlyCost).toBeNull();
+      const { app } = await setup({ allowed: [] });
+      const empty = await request(app)
+        .post('/api/looker-core-admin/v1/team-seats')
+        .set(as('manager'))
+        .send(asked);
+      expect(
+        empty.body.groups.find((g: any) => g.id === VIEW).monthlyCost,
+      ).toBe(0);
+    });
+
+    it('selects by group address or catalog entity, in the body', async () => {
+      const byGroup = await team('manager', [], {
+        groupEmails: ['Looker-Alpha-Viewers@example.com'],
+      });
+      expect(byGroup.body.groups.map((g: any) => g.id)).toEqual([VIEW]);
+      const none = await team('manager', [], {
+        entityRef: 'group:default/nobody',
+      });
+      expect(none.body.groups).toEqual([]);
+      const byEntity = await team('manager', [], {
+        entityRef: 'group:default/alpha-viewers',
+      });
+      expect(byEntity.body.groups.map((g: any) => g.id)).toEqual([VIEW]);
+      expect((await team('manager', [], {})).status).toBe(400);
+    });
+  });
+
   it('gives the screens their context: environments, tiers, permissions, never an address', async () => {
     const { app } = await setup({
       allowed: ['looker.request.create', 'looker.request.read'],
@@ -1031,6 +1246,29 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     };
     expect(await context(false)).toEqual([false, false]);
     expect(await context(true)).toEqual([true, true]);
+  });
+
+  it('says which environment is in shadow mode by its own setting', async () => {
+    const { app } = await setup({ shadowedEnv: true });
+    const { body } = await request(app)
+      .get('/api/looker-core-admin/v1/context')
+      .set(as('user-001'));
+    expect([body.shadowMode, body.environments[0].shadowMode]).toEqual([
+      false,
+      true,
+    ]);
+  });
+
+  it('says for each tier whether a group manager decides', async () => {
+    const managers = async (notTheManagers: boolean) => {
+      const { app } = await setup({ notTheManagers });
+      const { body } = await request(app)
+        .get('/api/looker-core-admin/v1/context')
+        .set(as('user-001'));
+      return body.tiers.find((t: any) => t.id === 'viewer').managerApproves;
+    };
+    expect(await managers(false)).toBe(true);
+    expect(await managers(true)).toBe(false);
   });
 
   it('knows who decides: a default approver or the manager of an active group', async () => {
@@ -1170,7 +1408,16 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       'system:looker-sync',
     );
     expect(mine.requests.length).toBeGreaterThan(0);
+    await file('user-007', {}, DEV);
+    await call('get', '/v1/approvals', { as: 'approver' });
+    await call('post', '/v1/audit/search', { as: 'manager', body: {} });
+    await call('post', '/v1/team-seats', {
+      as: 'manager',
+      body: { domain: 'domain-alpha' },
+    });
     await call('get', '/v1/context');
+    await call('post', '/v1/requests/preview', { body: { groupId: DEV } });
+    await act('withdraw', (await file('user-006', {}, DEV)).id, {}, 'user-006');
     await call('get', '/v1/admin/jobs', { as: 'manager' });
     await call('get', '/v1/admin/jobs/{id}', {
       as: 'manager',

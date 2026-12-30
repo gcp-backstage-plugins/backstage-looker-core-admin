@@ -26,7 +26,7 @@
 > [!IMPORTANT]
 > Pre-alpha: the backend REST API works, a scheduled job reads the groups, Looker and the directory, access requests
 > are told by e-mail through gcp-core ([playbook](HOW_TO_INTEGRATE.md#e-mails)), inactive seats can be warned and
-> reclaimed (off by default), and there is a page at `/looker-core`, its screens still being added. **Not built yet**:
+> reclaimed for who waits (off by default), and there is a page at `/looker-core` with a card and a tab on catalog entities. **Not built yet**:
 > no Scaffolder action. See [Progress](#progress).
 
 **TL;DR**: Looker (Google Cloud core) seats are expensive and handed out through tickets; nobody knows who holds
@@ -38,9 +38,16 @@ start in **shadow mode**. Status: **pre-alpha** (see [Progress](#progress)). Par
 
 ## Screens
 
-The plugin page is `/looker-core`. Screenshots with sample data.
+The plugin page is `/looker-core`; a catalog entity annotated for a team gets a Looker card and tab. Screenshots with
+sample data.
 
-<img src="docs/images/overview.png" width="100%" alt="The Looker access page: a banner saying that shadow mode is on, then one card per environment with a link to open Looker">
+<img src="docs/images/my-access.png" width="100%" alt="My access: a banner saying that shadow mode is on, my seat with its link to Looker and a button to give it up, a request waiting for an approver with a button to withdraw it, the form to ask for access, closed requests and the environments">
+
+<img src="docs/images/approvals.png" width="100%" alt="Approvals: the requests waiting for your decision, each with who asks and why, the seats taken against the cap, and buttons to approve or reject">
+
+<img src="docs/images/admin.png" width="100%" alt="Administration: seats by tier against their cap with the monthly cost, the members without a seat, then the seats and cost by team, cost centre and environment, with CSV and JSON exports; other parts show the waiting requests, drift and the audit log">
+
+<img src="docs/images/entity-tab.png" width="100%" alt="The Looker tab of a team's catalog page: for each of its groups, the seats against the cap with the monthly cost, the members, and a button to replace one">
 
 ## Install
 
@@ -73,15 +80,15 @@ All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it changes, concretely
 
-This table is the goal. Not built yet: the Scaffolder templates' actions and the dashboard. Inactivity reclamation is off,
-and in a shadow mode of its own, until you switch it on ([playbook](HOW_TO_INTEGRATE.md#inactive-seats)). A scheduled job reads the groups, Looker and the directory, and access requests are told by e-mail.
+This table is the goal. Not built yet: the Scaffolder templates' actions. Inactivity reclamation is off,
+and in a shadow mode of its own, until you switch it on ([playbook](HOW_TO_INTEGRATE.md#inactive-seats)). A scheduled job reads the groups, Looker and the directory, and access requests are told by e-mail. The dashboard is at `/looker-core`.
 
 | Without it | With it |
 |---|---|
 | Every access request, upgrade or replacement is a ticket chain between requester, approver, cloud and Looker admins | **Scaffolder templates**: request access, replace a user, onboard a team; approvals in one queue |
 | Seat tiers (Developer, Standard, Viewer) cost differently, with no per-team view | **FinOps dashboard**: seats per tier, domain and cost centre, estimated cost, CSV export |
 | Direct user grants and manual Looker roles bypass governance | **Google Groups only** (mirrored into Looker groups) and **drift findings** for anything else |
-| Departed or idle users keep paid seats | **Notice before reclaim**: reminders at configurable idle days, then removal (shadow mode first) |
+| Departed or idle users keep paid seats | Departed accounts lose their seat (after two readings). An idle seat is taken back only while a cap keeps somebody waiting, **after notice** (shadow mode first) |
 | A full tier means "rejected, try later" | **Seat caps with a FIFO waitlist**: visible queue position, automatic promotion when a seat frees |
 | Integrating a plugin is a week of reading | **Agent-ready**: [HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md), templates, least-privilege IAM |
 
@@ -116,9 +123,9 @@ The path of a request for a seat (grant). Pre-alpha: it goes through the REST AP
 
 | Part | Role today |
 |---|---|
-| `looker-core-admin-backend` | `src/service/`: REST API, access service, membership writer. `src/database/`: migrations, store and audit log on PostgreSQL. `src/looker/`: read-only Looker API client and simulator, **not connected yet** |
+| `looker-core-admin-backend` | `src/service/`: REST API, access service, membership writer. `src/database/`: migrations, store and audit log on PostgreSQL. `src/looker/`: read-only Looker API client and simulator |
 | `looker-core-admin-common` | Configuration reader, API contracts, permissions and pure engines, imported by the backend and the frontend |
-| `looker-core-admin` | Frontend plugin: the page at `/looker-core`, for both frontend systems |
+| `looker-core-admin` | Frontend plugin: the page at `/looker-core` (my access, approvals, administration) and the catalog card and tab, for both frontend systems |
 | `scaffolder-backend-module-looker-core-admin` | Scaffolder module: registered, **no action yet** |
 | `templates/` | Adopter kit, copied and adapted in the adopter's repositories: configuration, wiring, Terraform IAM, CI jobs, Scaffolder templates |
 | `.github/workflows/` | `ci.yml` checks the docs, types, lint, tests and build; `harness.yml` calls the Belayline workflows |

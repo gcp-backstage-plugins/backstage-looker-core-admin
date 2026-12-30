@@ -106,6 +106,8 @@ export interface LookerCoreAdminConfig {
     approvedGrantMaxAge: number;
     managedGroups: ManagedGroup[];
   };
+  /** A label said after the amounts; nothing is converted. */
+  currency?: string;
   schedule: { syncCron: string; activityCron: string };
   sync: SyncConfig;
   inactivity: InactivityConfig;
@@ -348,6 +350,7 @@ const schema = z.strictObject({
         .optional(),
     })
     .optional(),
+  currency: z.string().trim().min(1).max(12).optional(),
   providers: z
     .strictObject({
       cloudIdentity: z
@@ -712,6 +715,7 @@ export function readLookerCoreAdminConfig(
           c.notifications?.events?.[event] ?? true,
         ]),
       ) as Record<NotificationEvent, boolean>,
+      currency: c.currency,
       roleTierFallback,
       activityQuery,
       providers: {

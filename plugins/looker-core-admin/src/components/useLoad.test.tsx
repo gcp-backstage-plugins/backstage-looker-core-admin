@@ -52,4 +52,44 @@ describe('useLoad', () => {
     ]);
     await act(async () => again);
   });
+
+  it('keeps what it holds when the same question fails, never for another one', async () => {
+    let fail = false;
+    const a = async () => {
+      if (fail) throw new Error('lost');
+      return 'a';
+    };
+    const b = async () => {
+      throw new Error('lost');
+    };
+    const hook = renderHook(({ read }) => useLoad<string>(read), {
+      initialProps: { read: a as () => Promise<string> },
+    });
+    await act(async () => {});
+    fail = true;
+    await act(async () => hook.result.current.reload());
+    expect(hook.result.current.data).toBe('a');
+    expect(hook.result.current.error).toBeDefined();
+    expect(hook.result.current.stale).toBe(false);
+    await act(async () => hook.rerender({ read: b }));
+    expect(hook.result.current.data).toBeUndefined();
+  });
+
+  it('ignores the failure of an earlier read that answers after a later one', async () => {
+    let refuse!: (e: Error) => void;
+    const slow = new Promise<string>((_, reject) => {
+      refuse = reject;
+    });
+    const read = jest
+      .fn<Promise<string>, []>()
+      .mockReturnValueOnce(slow)
+      .mockResolvedValue('later');
+    const hook = renderHook(() => useLoad<string>(read));
+    await act(async () => hook.result.current.reload());
+    await act(async () => refuse(new Error('late')));
+    expect([hook.result.current.data, hook.result.current.error]).toEqual([
+      'later',
+      undefined,
+    ]);
+  });
 });

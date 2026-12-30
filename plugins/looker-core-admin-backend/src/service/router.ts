@@ -34,12 +34,14 @@ import {
   lookerRequestReadPermission,
   lookerUserReplacePermission,
   normalizeEmail,
+  previewRequestBodySchema,
   rejectRequestBodySchema,
   replacementBodySchema,
   activityLabel,
   activityState,
   queriesOlderThanHistory,
   summariseSeats,
+  teamSeatsBodySchema,
   summariseUnseated,
   unitCostOf,
   zodErrorDetails,
@@ -274,6 +276,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       res.json({
         // Either switch leaves Cloud Identity as it is: the screens must say so.
         shadowMode: o.config.shadowMode || !!o.writesRefused,
+        currency: o.config.currency,
         minJustificationLength: o.config.governance.minJustificationLength,
         environments: o.config.environments.map(e => ({
           id: e.id,
@@ -286,12 +289,101 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
           displayName: t.displayName,
           licenceTier: t.licenceTier,
           requiresApproval: t.requireApproval,
+          managerApproves: t.managerCanApprove,
         })),
         permissions,
         decides:
           o.config.governance.defaultApprovers.includes(email) ||
           groups.some(g => g.managerEmail === email),
       });
+    }),
+  );
+
+  router.get(
+    '/v1/approvals',
+    route(async (req, res) => {
+      const { credentials, email } = await guard(
+        req,
+        lookerRequestApprovePermission,
+      );
+      const items = await o.service.approvals(email, {
+        isAdmin: await isAdmin(credentials),
+      });
+      const requests = await present(
+        items.map(i => i.request),
+        { credentials, email },
+      );
+      res.json({
+        items: items.map((i, n) => ({ ...i, request: requests[n] })),
+      });
+    }),
+  );
+
+  // A read by `POST`: a team may be named by its group addresses, which are never put in a URL.
+  router.post(
+    '/v1/team-seats',
+    route(async (req, res) => {
+      const { credentials, email } = await guard(req);
+      const body = teamSeatsBodySchema.parse(req.body);
+      const [report, adminRead, manage, mayReplace] = [
+        await allowed(credentials, lookerReportingReadPermission),
+        await allowed(credentials, lookerAdminReadPermission),
+        await isAdmin(credentials),
+        await allowed(credentials, lookerUserReplacePermission),
+      ];
+      const selected = (await o.store.listGroups({ activeOnly: true })).filter(
+        g =>
+          g.domain === body.domain ||
+          (!!body.entityRef && g.catalogEntityRef === body.entityRef) ||
+          body.groupEmails?.includes(g.groupEmail),
+      );
+      const seats = await o.store.listSeats({});
+      const groups = selected.flatMap(g => {
+        const manager = g.managerEmail === email;
+        const members = manager || adminRead || manage;
+        if (!members && !report) return [];
+        const held = seats.filter(s => s.groupId === g.id).map(dated);
+        // The same figures as the report: money in cents, nothing counted from an activity that was not read.
+        const { totals } = summariseSeats(
+          held.map(s => ({ ...s, idleDays: s.idleDays ?? null })),
+          [g],
+          o.config.tiers,
+        );
+        return [
+          {
+            id: g.id,
+            env: g.env,
+            domain: g.domain,
+            roleTier: g.roleTier,
+            groupEmail: g.groupEmail,
+            seats: totals.seats,
+            // A cap of 0 is no cap.
+            seatCap: g.seatCap || undefined,
+            idleOver30: totals.idleOver30,
+            activityNotRead: totals.activityNotRead + totals.activityOld,
+            // No seat costs nothing, when the tier has a price.
+            monthlyCost:
+              totals.seats === 0 &&
+              unitCostOf(g.roleTier, o.config.tiers) !== null
+                ? 0
+                : totals.monthlyCost,
+            canReplace: mayReplace && (manager || manage),
+            members: members
+              ? held.map(s => ({
+                  userEmail: s.userEmail,
+                  provisionedAt: s.provisionedAt,
+                  lastLoginAt: s.lastLoginAt,
+                  lastQueryAt: s.lastQueryAt,
+                  idleDays: s.idleDays,
+                  activity: s.activity,
+                  activityLabel: s.activityLabel,
+                  lastQueryOlderThanHistory: s.lastQueryOlderThanHistory,
+                }))
+              : undefined,
+          },
+        ];
+      });
+      res.json({ groups, hidden: selected.length - groups.length });
     }),
   );
 
@@ -374,6 +466,29 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       });
       const [dto] = await present([created], { credentials, email });
       res.status(201).json(dto);
+    }),
+  );
+
+  router.post(
+    '/v1/requests/preview',
+    route(async (req, res) => {
+      const { email } = await guard(req, lookerRequestCreatePermission);
+      const body = previewRequestBodySchema.parse(req.body);
+      res.json(await o.service.preview(email, body.groupId));
+    }),
+  );
+
+  router.post(
+    '/v1/requests/:id/withdraw',
+    route(async (req, res) => {
+      const { credentials, email } = await guard(
+        req,
+        lookerRequestCreatePermission,
+      );
+      writable();
+      const r = await o.service.withdraw(requestId(req), email);
+      const [dto] = await present([r], { credentials, email });
+      res.json(dto);
     }),
   );
 
@@ -544,18 +659,24 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
     }),
   );
 
+  // The same search by two methods: a `POST` for who filters on an address, which is never put in a URL.
+  const searchAudit = async (req: Request, res: Response, input: unknown) => {
+    await guard(req, lookerAdminReadPermission);
+    const q = auditQuerySchema.parse(input);
+    const page = await o.audit.list({
+      ...q,
+      from: q.from ? new Date(q.from) : undefined,
+      to: q.to ? new Date(q.to) : undefined,
+    });
+    res.json(page);
+  };
   router.get(
     '/v1/audit',
-    route(async (req, res) => {
-      await guard(req, lookerAdminReadPermission);
-      const q = auditQuerySchema.parse(req.query);
-      const page = await o.audit.list({
-        ...q,
-        from: q.from ? new Date(q.from) : undefined,
-        to: q.to ? new Date(q.to) : undefined,
-      });
-      res.json(page);
-    }),
+    route((req, res) => searchAudit(req, res, req.query)),
+  );
+  router.post(
+    '/v1/audit/search',
+    route((req, res) => searchAudit(req, res, req.body ?? {})),
   );
 
   router.post(
