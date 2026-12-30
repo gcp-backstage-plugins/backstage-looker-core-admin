@@ -935,12 +935,28 @@ export class AccessService {
       email: request.targetEmail,
     });
     if (member === undefined) {
-      await this.sayHeld(request);
+      await this.toCheck(request, 'held');
       return request;
     }
     if (!member) {
       // Nobody to name the account to: it is out of the group, so the removal is done.
       if (seen === 'unnamed') return this.completeRevoke(request, actor);
+      const how = await this.foundOut(request);
+      if (how === 'unknown') {
+        await this.toCheck(request, 'held');
+        return request;
+      }
+      if (how !== 'put_back') {
+        // Gone from the directory, or taken out by somebody else: the removal is recorded, for that reason.
+        await store.setRemovalCause(
+          request.id,
+          how === 'left' ? 'departure' : 'removal',
+        );
+        if (how === 'not_ours') {
+          await this.toCheck(request, 'removed_by_other');
+        }
+        return this.recordRemoved(request, actor);
+      }
       // As a grant does: recorded before the add is sent, so that it can be taken back.
       const marked = await this.locked(request.groupId, async ({ tx }) => {
         const r = await tx.getRequest(request.id);
@@ -1142,19 +1158,30 @@ export class AccessService {
   ): Promise<StoredRequest> {
     const { store } = this.o;
     let added = false;
-    // Only held back by shadow mode, never sent: there is nothing to look for.
-    if (!(await store.onlyHeldByShadow(request.id))) {
-      const member = await this.o.writer.isMember({
-        groupId: request.groupId,
-        email: request.targetEmail,
-      });
-      if (member === undefined) {
-        await this.sayHeld(request);
+    const member = await this.o.writer.isMember({
+      groupId: request.groupId,
+      email: request.targetEmail,
+    });
+    if (member === undefined) {
+      // Only ever held back by shadow mode, never sent: nothing to repair, whoever reads the group.
+      if (!(await store.onlyHeldByShadow(request.id))) {
+        await this.toCheck(request, 'held');
         return request;
       }
+    } else if (!member) {
       const seat = await store.getSeat(request.groupId, request.targetEmail);
-      // Gone, and either holding a seat or a member before the plugin's add: put back.
-      if (!member && (seat || reason === 'MEMBER_KEPT')) {
+      // Out of the group, holding a seat or a member before the plugin's add.
+      if (seat || reason === 'MEMBER_KEPT') {
+        const how = await this.foundOut(request);
+        if (how === 'unknown') {
+          await this.toCheck(request, 'held');
+          return request;
+        }
+        if (how === 'left') return this.recordRemoved(request, actor);
+        if (how === 'not_ours' && seat) {
+          await this.toCheck(request, 'removed_by_other');
+          return this.recordRemoved(request, actor);
+        }
         if (seat) {
           const marked = await this.locked(request.groupId, async ({ tx }) => {
             const r = await tx.getRequest(request.id);
@@ -1174,7 +1201,7 @@ export class AccessService {
         // Google will not have this account any more: it is out for good.
         if (result === 'refused') return this.recordRemoved(request, actor);
         if (result !== 'executed') {
-          await this.sayHeld(request);
+          await this.toCheck(request, 'held');
           return request;
         }
         added = true;
@@ -1198,35 +1225,70 @@ export class AccessService {
     return done;
   }
 
-  /** Tells the administrators, once a day, of a removal that cannot be closed: the account may be out of its group. */
-  private async sayHeld(removal: StoredRequest) {
-    const action = 'looker.removal.held';
-    const since = new Date(this.now().getTime() - DAY_MS).toISOString();
-    if (
-      await this.o.store.countAudit(
-        action,
-        removal.targetEmail,
-        since,
-        removal.groupId,
-      )
-    ) {
-      return;
-    }
+  /**
+   * What an account found out of the group is, when its removal is about to be closed. `left`: the directory says so,
+   * it stays out (departure = taken back). `not_ours`: active, and the plugin never sent the removal, so somebody else
+   * took it out: not put back (proposed). `put_back`: active, and a write of ours may have done it.
+   */
+  private async foundOut(
+    removal: StoredRequest,
+  ): Promise<'left' | 'unknown' | 'not_ours' | 'put_back'> {
+    const activity = await this.o
+      .activityOf(removal.targetEmail)
+      .catch(() => 'unknown' as const);
+    if (activity === 'inactive') return 'left';
+    if (activity === 'unknown') return 'unknown';
+    return (await this.o.store.removalWasSent(removal.id))
+      ? 'put_back'
+      : 'not_ours';
+  }
+
+  /**
+   * Adds a removal to the list the administrators check, one run a day (`GET /v1/admin/jobs`, `looker-removals`):
+   * `held`, it stays open and the account may be out of its group; `removed_by_other`, it was recorded.
+   */
+  private async toCheck(
+    removal: StoredRequest,
+    why: 'held' | 'removed_by_other',
+  ) {
+    const { store } = this.o;
+    const [latest] = await store.listJobRuns(1, 'looker-removals');
+    const today =
+      latest && Date.now() - Date.parse(latest.startedAt) < DAY_MS
+        ? latest
+        : undefined;
+    const listed = (today?.summary?.removals ?? []) as Array<{
+      requestId: string;
+      why: string;
+    }>;
+    if (listed.some(r => r.requestId === removal.id && r.why === why)) return;
     this.o.logger.warn(
-      `Removal ${removal.id} stays open: check that the account is still in its group, a failed write may have removed it`,
+      why === 'held'
+        ? `Removal ${removal.id} stays open: check that the account is still in its group`
+        : `Removal ${removal.id} recorded: somebody else had taken the account out of its group`,
     );
-    await this.o.store.appendAudit({
+    await store.appendAudit({
       actor: 'system:revalidation',
-      action,
+      action: 'looker.removal.to_check',
       target: removal.targetEmail,
-      occurredAt: this.now(),
       dryRun: false,
-      details: { groupId: removal.groupId, requestId: removal.id },
+      details: { groupId: removal.groupId, requestId: removal.id, why },
     });
-    const run = await this.o.store.startJobRun('looker-removals', 'schedule');
-    await this.o.store.finishJobRun(run, 'failed', {
-      error: 'removal_may_have_landed',
-      requestId: removal.id,
+    const removals = [
+      ...listed,
+      {
+        account: removal.targetEmail,
+        group: removal.groupId,
+        requestId: removal.id,
+        why,
+      },
+    ];
+    const id =
+      today?.id ?? (await store.startJobRun('looker-removals', 'schedule'));
+    await store.finishJobRun(id, 'failed', {
+      error: 'removals_to_check',
+      count: removals.length,
+      removals,
     });
   }
 

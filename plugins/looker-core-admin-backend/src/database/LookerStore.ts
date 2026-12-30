@@ -459,6 +459,15 @@ export class LookerStore {
     return rows.length > 0 && rows.every(r => !!r.dry_run);
   }
 
+  /** Whether a removal write of this request was ever sent to Google, whatever it answered. */
+  async removalWasSent(requestId: string): Promise<boolean> {
+    const row = await this.db(T.audit)
+      .where({ action: 'looker.membership.remove', dry_run: false })
+      .whereRaw("details_json->>'requestId' = ?", [requestId])
+      .first();
+    return !!row;
+  }
+
   async appendAudit(entry: AuditEntry): Promise<void> {
     await createLookerAuditLog(this.db).append(entry);
   }

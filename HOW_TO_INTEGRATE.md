@@ -167,10 +167,14 @@ Departed users are reported (`departed_user`) and their seats removed through th
 - **Looked at again before every write**, the first as the retries: the setting, the environment's shadow mode, the
   directory and the two readings. What no longer holds is closed, never written (`DEPARTURE_NOT_CONFIRMED`); while the
   directory does not answer, it waits. In shadow mode nothing is filed: the run says `wouldRemove`.
-- **A write that failed may have gone through.** Before a waiting removal is closed, the membership is read at Google
-  and the account put back if it is gone. Where that cannot be done (shadow mode, a group that cannot be read), the
-  removal stays open and `GET /v1/admin/jobs` shows a failed run `looker-removals`, `removal_may_have_landed`, once a
-  day: check the account in its group.
+- **A write that failed may have gone through.** Before a waiting removal is closed, the membership is read at Google.
+  An account found out of the group **stays out if the directory says it has left**: the removal is recorded (the seat
+  ends, audited). If it is active and the plugin had sent a removal, it is put back; if the plugin never sent one,
+  somebody else took it out: it is not put back, the removal is recorded and said. While the directory, the group or
+  shadow mode leaves a doubt, the removal stays open.
+- **One list a day to check.** `GET /v1/admin/jobs` shows a failed run `looker-removals` (`removals_to_check`) with the
+  `count` and, in `removals`, the account, the group and why: `held` (stays open: check the account in its group) or
+  `removed_by_other` (recorded).
 - A run cut by its time removes nothing either. An account the directory cannot confirm is never removed; gcp-core's `catalog` directory never reports anybody as inactive.
 
 The reporting summary gives, beside the seats, the members of the managed groups who have none and what they would cost
