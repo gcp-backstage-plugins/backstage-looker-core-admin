@@ -9,6 +9,7 @@ import {
   accessRequest,
   context,
   fakeApi,
+  noEmail,
   VIEW,
   violations,
 } from '../__testUtils__/testData';
@@ -130,6 +131,39 @@ describe('the team of a catalog entity', () => {
     });
     expect(await screen.findByText(/not applied yet/)).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('keeps the dialog on a refusal whose details are no list', async () => {
+    await show(<EntityLookerCoreContent />, {
+      getTeamSeats: team,
+      replaceMember: async () => {
+        throw noEmail();
+      },
+    });
+    await userEvent.click(
+      screen.getByRole('button', { name: /^Replace a member:/ }),
+    );
+    const dialog = screen.getByRole('dialog');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: /Member who leaves/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole('option', { name: 'user-002@example.com' }),
+    );
+    await userEvent.type(
+      within(dialog).getByRole('textbox', { name: /new member/ }),
+      'user-005@example.com',
+    );
+    await userEvent.type(
+      within(dialog).getByRole('textbox', { name: /Reason/ }),
+      'Team change',
+    );
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: 'Replace' }),
+    );
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'has no e-mail in the catalog',
+    );
   });
 
   it('offers no replacement to who may not', async () => {
