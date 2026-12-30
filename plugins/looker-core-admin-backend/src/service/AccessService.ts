@@ -934,7 +934,10 @@ export class AccessService {
       groupId: request.groupId,
       email: request.targetEmail,
     });
-    if (member === undefined) return request;
+    if (member === undefined) {
+      await this.sayHeld(request);
+      return request;
+    }
     if (!member) {
       // Nobody to name the account to: it is out of the group, so the removal is done.
       if (seen === 'unnamed') return this.completeRevoke(request, actor);
@@ -1069,25 +1072,24 @@ export class AccessService {
         ? await this.o.departureStands?.(request)
         : undefined;
     if (departure === 'unknown') return request;
-    const check = await this.locked<BeforeAdd>(
+    const check = await this.locked<BeforeAdd & { close?: string }>(
       request.groupId,
       async ({ tx }) => {
         const r = await tx.getRequest(request.id);
         if (r?.status !== 'approved') return { done: r ?? request };
-        if (departure === 'not') {
-          return this.rejectBySystem(tx, r, 'DEPARTURE_NOT_CONFIRMED', actor);
-        }
+        if (departure === 'not') return { close: 'DEPARTURE_NOT_CONFIRMED' };
         // A removal that takes an add back never removes somebody who holds a seat by now (#41).
         if (r.undoes && (await tx.getSeat(r.groupId, r.targetEmail))) {
-          return this.rejectBySystem(tx, r, 'SUPERSEDED', actor);
+          return { close: 'SUPERSEDED' };
         }
         // A take-back filed before the look was recorded (#85).
         if (r.undoes && (await tx.getRequest(r.undoes))?.wasMember !== false) {
-          return this.rejectBySystem(tx, r, 'MEMBER_KEPT', actor);
+          return { close: 'MEMBER_KEPT' };
         }
         return { write: r };
       },
     );
+    if (check.close) return this.closeUnwritten(request, check.close, actor);
     if (!check.write) return check.done!;
     const removed = await this.write(
       'remove',
@@ -1097,6 +1099,14 @@ export class AccessService {
     );
     if (removed === 'refused') return this.failBySystem(request, actor);
     if (removed !== 'executed') return request;
+    return this.recordRemoved(request, actor);
+  }
+
+  /** Records that the removal is done: the request `revoked`, the seat freed and the queue served. */
+  private async recordRemoved(
+    request: StoredRequest,
+    actor: string,
+  ): Promise<StoredRequest> {
     const { done, promoted } = await this.locked(
       request.groupId,
       async ({ tx, tier }) => {
@@ -1118,6 +1128,106 @@ export class AccessService {
     );
     await this.completeAll(promoted, 'system:queue');
     return done;
+  }
+
+  /**
+   * Closes a removal that is not to be written any more. A write of it that answered an error may have gone through:
+   * the membership is read at Google first and the account put back if it is gone. Where that cannot be told or done
+   * (shadow mode, a group that cannot be read), the removal stays open and the administrators are told.
+   */
+  private async closeUnwritten(
+    request: StoredRequest,
+    reason: string,
+    actor: string,
+  ): Promise<StoredRequest> {
+    const { store } = this.o;
+    let added = false;
+    // Only held back by shadow mode, never sent: there is nothing to look for.
+    if (!(await store.onlyHeldByShadow(request.id))) {
+      const member = await this.o.writer.isMember({
+        groupId: request.groupId,
+        email: request.targetEmail,
+      });
+      if (member === undefined) {
+        await this.sayHeld(request);
+        return request;
+      }
+      const seat = await store.getSeat(request.groupId, request.targetEmail);
+      // Gone, and either holding a seat or a member before the plugin's add: put back.
+      if (!member && (seat || reason === 'MEMBER_KEPT')) {
+        if (seat) {
+          const marked = await this.locked(request.groupId, async ({ tx }) => {
+            const r = await tx.getRequest(request.id);
+            if (r?.status !== 'approved') return false;
+            await tx.recordMembershipBefore(r.id, false);
+            await this.markAddAttempt(tx, r);
+            return true;
+          });
+          if (!marked) return this.reload(request.id);
+        }
+        const result = await this.write(
+          'add',
+          request,
+          request.targetEmail,
+          actor,
+        );
+        // Google will not have this account any more: it is out for good.
+        if (result === 'refused') return this.recordRemoved(request, actor);
+        if (result !== 'executed') {
+          await this.sayHeld(request);
+          return request;
+        }
+        added = true;
+      }
+    }
+    const { done, closed } = await this.locked(
+      request.groupId,
+      async ({ tx }) => {
+        const r = await tx.getRequest(request.id);
+        if (r?.status !== 'approved') {
+          return { done: r ?? request, closed: false };
+        }
+        return {
+          ...(await this.rejectBySystem(tx, r, reason, actor)),
+          closed: true,
+        };
+      },
+    );
+    // Somebody else settled it between the add and the closing.
+    if (!closed && added) return this.takeAddBack(request, actor);
+    return done;
+  }
+
+  /** Tells the administrators, once a day, of a removal that cannot be closed: the account may be out of its group. */
+  private async sayHeld(removal: StoredRequest) {
+    const action = 'looker.removal.held';
+    const since = new Date(this.now().getTime() - DAY_MS).toISOString();
+    if (
+      await this.o.store.countAudit(
+        action,
+        removal.targetEmail,
+        since,
+        removal.groupId,
+      )
+    ) {
+      return;
+    }
+    this.o.logger.warn(
+      `Removal ${removal.id} stays open: check that the account is still in its group, a failed write may have removed it`,
+    );
+    await this.o.store.appendAudit({
+      actor: 'system:revalidation',
+      action,
+      target: removal.targetEmail,
+      occurredAt: this.now(),
+      dryRun: false,
+      details: { groupId: removal.groupId, requestId: removal.id },
+    });
+    const run = await this.o.store.startJobRun('looker-removals', 'schedule');
+    await this.o.store.finishJobRun(run, 'failed', {
+      error: 'removal_may_have_landed',
+      requestId: removal.id,
+    });
   }
 
   /**

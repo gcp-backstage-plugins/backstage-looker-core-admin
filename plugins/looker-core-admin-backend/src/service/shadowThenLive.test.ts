@@ -111,6 +111,11 @@ describe.each(databases.eachSupportedId())(
         ReturnType<NotificationProvider['send']>,
         Parameters<NotificationProvider['send']>
       >(async () => ({ status: 'sent', provider: 'test' }));
+      /** Google itself, for a test that lets a write through and still answers an error. */
+      const google = {
+        add: groups.addMember.bind(groups),
+        remove: groups.removeMember.bind(groups),
+      };
       const add = jest.spyOn(groups, 'addMember');
       const remove = jest.spyOn(groups, 'removeMember');
       const logger = mockServices.logger.mock();
@@ -206,6 +211,8 @@ describe.each(databases.eachSupportedId())(
         send,
         add,
         remove,
+        google,
+        now,
         started,
         seat,
         ask,
@@ -361,7 +368,6 @@ describe.each(databases.eachSupportedId())(
         { shadow: false, offboardDeparted: false },
         'inactive' as const,
       ],
-      ['shadow mode is back on', { shadow: true }, 'inactive' as const],
     ])(
       'closes at the retry a departure when %s',
       async (_, setting, activity) => {
@@ -374,6 +380,147 @@ describe.each(databases.eachSupportedId())(
         expect(await w.members()).toEqual([who(1)]);
       },
     );
+
+    /** As `waiting`, but the write went through at Google before it answered an error. */
+    async function landed(w: Awaited<ReturnType<typeof world>>) {
+      const live = await w.started({ shadow: false });
+      await w.seat(1);
+      w.directory[who(1)] = 'inactive';
+      w.remove.mockImplementationOnce(async (group, member) => {
+        await w.google.remove(group, member);
+        throw new Error('timeout');
+      });
+      await live.syncTwice();
+      expect(await w.members()).toEqual([]);
+      return live;
+    }
+
+    it.each([
+      ['the person is active again', { shadow: false }, 'active' as const],
+      [
+        'the setting was turned off',
+        { shadow: false, offboardDeparted: false },
+        'inactive' as const,
+      ],
+    ])(
+      'puts back who a failed write had removed, when %s',
+      async (_, setting, activity) => {
+        const w = await world();
+        await landed(w);
+        w.directory[who(1)] = activity;
+        await (await w.started(setting)).sync();
+        expect(await w.members()).toEqual([who(1)]);
+        expect((await w.removals()).map(r => r.status)).toEqual(['rejected']);
+        expect(await w.store.listSeats({})).toHaveLength(1);
+      },
+    );
+
+    it('keeps the removal open and says it while shadow mode hides the group', async () => {
+      const w = await world();
+      await landed(w);
+      w.directory[who(1)] = 'active';
+      const shadow = await w.started({ shadow: true });
+      await shadow.sync();
+      await shadow.sync();
+      expect((await w.removals())[0].status).toBe('approved');
+      const said = (await w.store.listJobRuns(20, 'looker-removals')).map(
+        r => r.summary?.error,
+      );
+      expect(said).toEqual(['removal_may_have_landed']);
+      // Writes on again: the group is read, the account put back.
+      await (await w.started({ shadow: false })).sync();
+      expect(await w.members()).toEqual([who(1)]);
+      expect((await w.removals())[0].status).toBe('rejected');
+    });
+
+    it('keeps the removal open while the group cannot be read', async () => {
+      const w = await world();
+      const live = await landed(w);
+      w.directory[who(1)] = 'active';
+      const list = jest
+        .spyOn(w.groups, 'listMembers')
+        .mockRejectedValue(new Error('down'));
+      const lookup = 'lookupMember' in w.groups
+        ? jest
+            .spyOn(w.groups, 'lookupMember')
+            .mockRejectedValue(new Error('down'))
+        : undefined;
+      await live.sync();
+      expect((await w.removals())[0].status).toBe('approved');
+      list.mockRestore();
+      lookup?.mockRestore();
+      await live.sync();
+      expect(await w.members()).toEqual([who(1)]);
+    });
+
+    it('holds on random failures, settings and directory answers: nobody out with a seat, nobody active removed', async () => {
+      let seed = 5;
+      const rand = (n: number) => {
+        seed = (seed * 48271) % 2147483647;
+        return seed % n;
+      };
+      const wrong: string[] = [];
+      for (let story = 0; story < 120; story += 1) {
+        const w = await world();
+        const people = [1, 2, 3];
+        await w.started({ shadow: false });
+        for (const n of people) await w.seat(n);
+        /** A write that answers well, fails before Google, or fails after it went through. */
+        const flaky =
+          (write: typeof w.google.add, removal: boolean) =>
+          async (group: string, member: string) => {
+            if (removal && (w.directory[member] ?? 'active') !== 'inactive') {
+              wrong.push(`story ${story}: ${member} removed while not gone`);
+            }
+            const how = rand(4);
+            if (how === 0) throw new Error('down');
+            await write(group, member);
+            if (how === 1) throw new Error('timeout');
+          };
+        w.add.mockImplementation(flaky(w.google.add, false) as never);
+        w.remove.mockImplementation(flaky(w.google.remove, true) as never);
+        /** Nobody out of the group holds a seat, but while a removal of theirs is still open. */
+        const check = async (at: string) => {
+          const open = new Set(
+            (await w.removals())
+              .filter(r => r.status === 'approved')
+              .map(r => r.targetEmail),
+          );
+          const members = new Set(await w.members());
+          for (const seat of await w.store.listSeats({})) {
+            if (!members.has(seat.userEmail) && !open.has(seat.userEmail)) {
+              wrong.push(`story ${story} ${at}: ${seat.userEmail} out`);
+            }
+          }
+        };
+        for (let step = 0; step < 12; step += 1) {
+          for (const n of people) {
+            const change = rand(5);
+            if (change === 0) w.directory[who(n)] = 'inactive';
+            if (change === 1) w.directory[who(n)] = 'active';
+            if (change === 2) w.directory[who(n)] = 'unknown';
+          }
+          const p = await w.started({
+            shadow: rand(5) === 0,
+            offboardDeparted: rand(5) !== 0,
+          });
+          w.clock.now += rand(4) * HOUR;
+          await p.sync();
+          await check(`step ${step}`);
+        }
+        // Everything answers again, writes on: whatever was left open ends.
+        w.add.mockImplementation(w.google.add as never);
+        w.remove.mockImplementation(w.google.remove as never);
+        for (const n of people) w.directory[who(n)] = 'active';
+        const settled = await w.started({ shadow: false });
+        await settled.sync();
+        await settled.sync();
+        const left = (await w.removals()).filter(r => r.status === 'approved');
+        if (left.length) wrong.push(`story ${story}: left open`);
+        await check('settled');
+      }
+      expect(wrong.slice(0, 8)).toEqual([]);
+    }, 300_000);
 
     it('leaves a departure waiting while the directory cannot answer', async () => {
       const w = await world();

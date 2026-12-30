@@ -450,6 +450,15 @@ export class LookerStore {
     return !!row;
   }
 
+  /** Whether every removal write of this request was held back by shadow mode: nothing was ever sent. */
+  async onlyHeldByShadow(requestId: string): Promise<boolean> {
+    const rows = await this.db(T.audit)
+      .where({ action: 'looker.membership.remove' })
+      .whereRaw("details_json->>'requestId' = ?", [requestId])
+      .select('dry_run');
+    return rows.length > 0 && rows.every(r => !!r.dry_run);
+  }
+
   async appendAudit(entry: AuditEntry): Promise<void> {
     await createLookerAuditLog(this.db).append(entry);
   }
