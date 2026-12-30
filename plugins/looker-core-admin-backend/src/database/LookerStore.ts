@@ -965,6 +965,21 @@ export class LookerStore {
     });
   }
 
+  /** Records on the open departures of these accounts whether the last reading said inactive. */
+  async markDepartureReadings(
+    env: string,
+    emails: readonly string[],
+    inactive: boolean,
+  ): Promise<void> {
+    for (const some of chunked(emails)) {
+      await this.db(T.drift)
+        .where({ env, finding_type: 'departed_user' })
+        .whereNull('resolved_at')
+        .whereIn('subject_email', some.map(normalizeEmail))
+        .update({ details_json: JSON.stringify({ inactive }) });
+    }
+  }
+
   // --- Job runs ---
 
   async startJobRun(

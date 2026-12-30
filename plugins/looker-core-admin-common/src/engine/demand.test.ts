@@ -29,7 +29,7 @@ function state(o: Partial<SeatState> = {}): SeatState {
 
 describe('planReclaim', () => {
   it('takes nothing while nobody waits, the cap reached or not', () => {
-    expect(planReclaim(state(), held('a', 'a'))).toEqual([]);
+    expect(planReclaim(state(), held('a', 'a')).taken).toEqual([]);
   });
 
   it('takes nothing without a cap', () => {
@@ -37,19 +37,19 @@ describe('planReclaim', () => {
       groups: [{ id: 'a', tierId: 't' }],
       queue: [queued('a', 1)],
     });
-    expect(planReclaim(s, held('a', 'a'))).toEqual([]);
+    expect(planReclaim(s, held('a', 'a')).taken).toEqual([]);
   });
 
   it('takes as many as wait, the first of the candidates first', () => {
     const one = state({ queue: [queued('a', 1)] });
-    expect(planReclaim(one, held('a', 'a'))).toEqual(['s0']);
+    expect(planReclaim(one, held('a', 'a')).taken).toEqual(['s0']);
     const three = state({ queue: [1, 2, 3].map(n => queued('a', n)) });
-    expect(planReclaim(three, held('a', 'a'))).toEqual(['s0', 's1']);
+    expect(planReclaim(three, held('a', 'a')).taken).toEqual(['s0', 's1']);
   });
 
   it('takes nothing for who has a free seat already', () => {
     const s = state({ activeSeats: seats('a'), queue: [queued('a', 1)] });
-    expect(planReclaim(s, held('a'))).toEqual([]);
+    expect(planReclaim(s, held('a')).taken).toEqual([]);
   });
 
   it('takes a seat of the full group, not of another', () => {
@@ -57,7 +57,7 @@ describe('planReclaim', () => {
       activeSeats: seats('b', 'a', 'a'),
       queue: [queued('a', 1)],
     });
-    expect(planReclaim(s, held('b', 'a', 'a'))).toEqual(['s1']);
+    expect(planReclaim(s, held('b', 'a', 'a')).taken).toEqual(['s1']);
   });
 
   it('takes any seat of a full tier', () => {
@@ -66,12 +66,12 @@ describe('planReclaim', () => {
       activeSeats: seats('b', 'a', 'a'),
       queue: [queued('b', 1)],
     });
-    expect(planReclaim(s, held('b', 'a', 'a'))).toEqual(['s0']);
+    expect(planReclaim(s, held('b', 'a', 'a')).taken).toEqual(['s0']);
     const other = state({
       tierCaps: { t: 2 },
       queue: [queued('b', 1)],
     });
-    expect(planReclaim(other, held('a', 'a'))).toEqual(['s0']);
+    expect(planReclaim(other, held('a', 'a')).taken).toEqual(['s0']);
   });
 
   it('holds on random states: never more than wait, each one serving a request', () => {
@@ -88,19 +88,14 @@ describe('planReclaim', () => {
         seatCap: rand(4),
       }));
       const caps = { t: rand(7), u: rand(3) };
-      // Seats within the caps: a lowered cap is another case, below.
-      const all: ReclaimableSeat[] = [];
-      for (let n = rand(10); n > 0; n--) {
-        const g = groups[rand(3)];
-        const inGroup = all.filter(s => s.groupId === g.id).length;
-        const inTier = all.filter(
-          s => groups.find(x => x.id === s.groupId)!.tierId === g.tierId,
-        ).length;
-        if (g.seatCap && inGroup >= g.seatCap) continue;
-        const cap = caps[g.tierId as 't' | 'u'];
-        if (cap && inTier >= cap) continue;
-        all.push({ id: `s${all.length}`, groupId: g.id });
-      }
+      // Any seats: the caps may have been lowered below them.
+      const all: ReclaimableSeat[] = Array.from(
+        { length: rand(10) },
+        (_, n) => ({
+          id: `s${n}`,
+          groupId: groups[rand(3)].id,
+        }),
+      );
       const s: SeatState = {
         groups,
         tierCaps: caps,
@@ -110,7 +105,7 @@ describe('planReclaim', () => {
         ),
       };
       const candidates = all.filter(() => rand(3) > 0);
-      const taken = planReclaim(s, candidates);
+      const { taken } = planReclaim(s, candidates);
       const promoted = (without: string[]) =>
         planPromotions({
           ...s,
@@ -125,12 +120,18 @@ describe('planReclaim', () => {
     expect(wrong).toEqual([]);
   });
 
-  it('never takes more than wait when a cap was lowered under the seats held', () => {
-    const s = state({
-      groups: [{ id: 'a', tierId: 't', seatCap: 1 }],
-      activeSeats: seats('a', 'a', 'a', 'a'),
-      queue: [queued('a', 1)],
-    });
-    expect(planReclaim(s, held('a', 'a', 'a', 'a'))).toEqual(['s0']);
-  });
+  it.each([1, 6, 20])(
+    'takes nothing from a group whose cap was lowered below its seats, %s waiting, and says so',
+    waiting => {
+      const s = state({
+        groups: [{ id: 'a', tierId: 't', seatCap: 5 }],
+        activeSeats: seats(...Array(10).fill('a')),
+        queue: Array.from({ length: waiting }, (_, n) => queued('a', n)),
+      });
+      expect(planReclaim(s, held(...Array(10).fill('a')))).toEqual({
+        taken: [],
+        overCap: ['a'],
+      });
+    },
+  );
 });

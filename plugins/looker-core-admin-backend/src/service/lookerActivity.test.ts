@@ -30,6 +30,7 @@ const realDemand = jest.requireActual('./demand').selectForDemand;
 const everybodyWaits: typeof selectForDemand = async (o, candidates) => ({
   taken: new Set(candidates.map(c => c.id)),
   waiting: new Set(Object.keys(o.config.tiers)),
+  overCap: [],
 });
 
 jest.setTimeout(60_000);
@@ -242,6 +243,7 @@ describe.each(databases.eachSupportedId())(
             config: config({ ...o, ...live.opts }),
             lookerFor,
             logger,
+            now,
           })(r),
         config: cfg,
         logger,
@@ -620,7 +622,7 @@ describe.each(databases.eachSupportedId())(
         expect(await warnedSeats(h)).toEqual([]);
       });
 
-      it('warns nobody else in the place of a warned seat it could not read', async () => {
+      it('warns nobody else in the place of a warned seat it could not read lately', async () => {
         const h = await setup({ seatCap: 3 });
         await h.seat(1, 120);
         await h.seat(2, 90);
@@ -630,11 +632,166 @@ describe.each(databases.eachSupportedId())(
         await h.later(1);
         await knex(LOOKER_TABLES.memberships)
           .where({ user_email: who(1) })
-          .update({ activity_read_at: ago(30) });
+          .update({ activity_read_at: ago(2) });
         expect((await h.run()).summary).toMatchObject({
           warned2: 0,
           warningsCancelled: 0,
         });
+      });
+
+      it('removes nobody for a request gone since the run began', async () => {
+        const h = await setup({ seatCap: 2 });
+        await h.seat(1, 120);
+        await h.seat(2, 1);
+        const asked = await asks(h, 901);
+        await h.run();
+        await h.later(15);
+        h.hooks.listUsers = async () => {
+          await gaveUp(asked.id);
+        };
+        expect((await h.run()).summary).toMatchObject({ removed: 0 });
+        expect(await h.members()).toEqual([who(1), who(2)]);
+      });
+
+      it.each([
+        ['has no address that can be reached', 'unreachable'],
+        ['could not be written to', 'failed'],
+      ])('gives the turn to the next when the first %s', async (_, how) => {
+        const h = await setup({ seatCap: 3 });
+        await h.seat(1, 120);
+        await h.seat(2, 90);
+        await h.seat(3, 1);
+        await asks(h, 901);
+        const answered =
+          how === 'failed'
+            ? { status: 'failed' as const, provider: 'test' }
+            : {
+                status: 'skipped' as const,
+                provider: 'test',
+                reason: 'no-recipient' as const,
+              };
+        h.send.mockImplementation(async message =>
+          message.to[0] === who(1)
+            ? answered
+            : { status: 'sent', provider: 'test' },
+        );
+        const { summary } = await h.run();
+        expect(summary).toMatchObject({
+          warned2: 1,
+          notDelivered: 1,
+          notTakeable: [{ account: who(1), group: ID, reason: 'not_reached' }],
+        });
+        expect(await warnedSeats(h)).toEqual([who(2)]);
+      });
+
+      it('gives the turn to the next when the directory does not confirm the first', async () => {
+        const h = await setup({ seatCap: 3 });
+        await h.seat(1, 120);
+        await h.seat(2, 90);
+        await h.seat(3, 1);
+        await asks(h, 901);
+        h.accounts[who(1)] = 'unknown';
+        expect((await h.run()).summary).toMatchObject({
+          warned2: 1,
+          notTakeable: [expect.objectContaining({ reason: 'unconfirmed' })],
+        });
+        expect(await warnedSeats(h)).toEqual([who(2)]);
+      });
+
+      it('gives the turn to the next when the warned seat has not been read for more than a week', async () => {
+        const h = await setup({ seatCap: 3 });
+        await h.seat(1, 120);
+        await h.seat(2, 90);
+        await h.seat(3, 1);
+        await asks(h, 901);
+        await h.run();
+        await h.later(1);
+        await knex(LOOKER_TABLES.memberships)
+          .where({ user_email: who(1) })
+          .update({ activity_read_at: ago(10) });
+        expect((await h.run()).summary).toMatchObject({
+          warned2: 1,
+          notTakeable: [expect.objectContaining({ reason: 'not_read' })],
+        });
+        expect(await warnedSeats(h)).toEqual([who(1), who(2)]);
+      });
+
+      it('gives the turn to a seat of an environment that writes, not of one in shadow mode', async () => {
+        const h = await setup({
+          secondEnv: true,
+          tierCap: 3,
+          envShadow: true,
+        });
+        await h.seat(1, 120);
+        await h.seat(2, 1);
+        await h.seat(3, 90, { groupId: OTHER_ID });
+        await asks(h, 901, OTHER_ID);
+        expect((await h.run()).summary).toMatchObject({
+          warned2: 1,
+          wouldWarn: 0,
+        });
+        expect(await warnedSeats(h)).toEqual([who(3)]);
+      });
+
+      it('takes nobody’s seat while the cap is below the seats held, and says so', async () => {
+        const h = await setup({ seatCap: 2 });
+        for (const n of [1, 2, 3, 4]) await h.seat(n, 120);
+        await asks(h, 901);
+        const { summary } = await h.run();
+        expect(summary).toMatchObject({
+          warned2: 0,
+          overCap: [{ tier: 'viewer', group: ID }],
+        });
+        expect(await warnedSeats(h)).toEqual([]);
+      });
+
+      it.each([
+        ['whose account is no longer active', 'inactive' as const, 0],
+        ['whose account is active', 'active' as const, 1],
+      ])('counts a waiting request %s', async (_, activity, warned2) => {
+        const h = await setup({ seatCap: 2 });
+        await h.seat(1, 120);
+        await h.seat(2, 1);
+        await asks(h, 901);
+        h.accounts[who(901)] = activity;
+        expect((await h.run()).summary).toMatchObject({ warned2 });
+      });
+
+      it.each([
+        ['a removal filed lately frees its seat', 1, 0],
+        ['a removal filed long ago and not written is not counted on', 30, 1],
+      ])('counts that %s', async (_, days, warned2) => {
+        const h = await setup({ seatCap: 2 });
+        await h.seat(1, 120);
+        await h.seat(2, 1);
+        await asks(h, 901);
+        await h.store.insertRequest({
+          requestType: 'revoke',
+          requesterEmail: who(2),
+          targetEmail: who(2),
+          groupId: ID,
+          justification: 'Leaving',
+          status: 'approved',
+          createdAt: ago(days),
+        });
+        expect((await h.run()).summary).toMatchObject({ warned2 });
+      });
+
+      it('counts no seat as freed by a removal whose seat is already gone', async () => {
+        const h = await setup({ seatCap: 2 });
+        await h.seat(1, 120);
+        await h.seat(2, 1);
+        await asks(h, 901);
+        await h.store.insertRequest({
+          requestType: 'revoke',
+          requesterEmail: who(9),
+          targetEmail: who(9),
+          groupId: ID,
+          justification: 'Leaving',
+          status: 'approved',
+          createdAt: ago(1),
+        });
+        expect((await h.run()).summary).toMatchObject({ warned2: 1 });
       });
 
       it('writes a removal being retried while somebody still waits', async () => {
@@ -775,7 +932,15 @@ describe.each(databases.eachSupportedId())(
             if (quiet && (summary.removed ?? 0) !== 0) {
               wrong.push(`${at} removed while quiet`);
             }
-            const holding = marked.filter(s => !s.warning?.blocked);
+            // A seat whose removal is filed and not yet written is judged again when it is written.
+            const filed = new Set(
+              (await h.store.listRequests({ statuses: ['approved'] }))
+                .filter(r => r.requestType === 'revoke')
+                .map(r => r.targetEmail),
+            );
+            const holding = marked.filter(
+              s => !s.warning?.blocked && !filed.has(s.userEmail),
+            );
             // Off, the job does nothing: taking the warnings back is then the sync's.
             if (
               settings.enabled !== false &&

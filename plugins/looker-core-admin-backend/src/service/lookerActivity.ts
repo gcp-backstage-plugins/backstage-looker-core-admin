@@ -6,8 +6,10 @@
  * - only on an activity read recently (`sync.maxReadAgeDays`), and, right before a removal, read again from Looker:
  *   not readable then, no removal;
  * - only for who waits: the seat of somebody idle is warned and taken back while a cap holds a queued request back,
- *   as many as wait and no more, who is warned already first, then the longest idle; when nobody waits any more the
- *   warnings are taken back and told (`demand.ts`);
+ *   one seat for each request it lets in, who is warned already first, then the longest idle; none while the caps are
+ *   below the seats held; the need is looked at again before each removal; when nobody waits any more the warnings are
+ *   taken back and told (`demand.ts`);
+ * - a seat that cannot be taken (no address, account not confirmed, activity not read for days) does not keep the turn;
  * - never somebody listed in `inactivity.exceptions`; a seat never used counts from the day it was given (unless
  *   `reclaimNeverSignedIn` is off);
  * - a warning is recorded only once delivered, with what it promised: never a removal before the date told, never one
@@ -86,6 +88,10 @@ interface Candidate {
 
 /** How many of those a shadow run would warn are named in its summary. */
 const WOULD_LISTED = 200;
+/** A warned seat not read for longer than this no longer keeps the turn. Proposed. */
+export const UNREAD_HOLD_DAYS = 7;
+/** Warnings that fail in a row before a run stops trying: the provider is down, not the addresses. */
+const WARNING_FAILURES = 20;
 
 /** A final warning this long past its date says nothing any more: a new one is needed. Proposed. */
 export const WARNING_EXPIRY_DAYS = 14;
@@ -228,6 +234,10 @@ const audited = (
     details: { groupId: p.group.id, warning, removalNotBefore },
   });
 
+/** What the directory says of an account; a failed lookup is `unknown`. */
+const confirmed = (o: Pick<ActivityDeps, 'activityOf'>, email: string) =>
+  o.activityOf(email).catch(() => 'unknown' as const);
+
 export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
   const now = o.now ?? (() => new Date());
   const counts = {
@@ -286,6 +296,17 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
   }> = [];
   const today = day(now().getTime());
   const look = freshLook(o, now);
+  /** Seats that cannot be taken for now: the next one has their turn, and the run names them. */
+  const notTakeable: Array<Record<string, unknown>> = [];
+  const named = (
+    seat: StoredMembership,
+    group: ManagedGroup,
+    reason: 'not_read' | 'unconfirmed' | 'not_named' | 'not_reached',
+  ) => {
+    if (notTakeable.length < WOULD_LISTED) {
+      notTakeable.push({ account: seat.userEmail, group: group.id, reason });
+    }
+  };
   // A removal already filed is the retries' work: until it ends, its seat is warned of nothing new.
   const filed = new Map(
     (await o.store.listRequests({ statuses: ['approved'] }))
@@ -325,10 +346,17 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     const last = lastUse(read);
     if (unread) {
       counts.notRead += 1;
-      // A failed read takes nothing back, and warns nobody else in its place.
+      // A failed read takes nothing back, and for some days warns nobody else in its place. Longer, the seat keeps
+      // its warning but no longer the turn.
       if (warned) {
-        standing.push({ seat: read, group });
-        pool.push({ seat: read, group, policy, last, action: 'wait' });
+        const lately =
+          !!read.activityReadAt &&
+          now().getTime() - Date.parse(read.activityReadAt) <
+            UNREAD_HOLD_DAYS * DAY_MS;
+        standing.push({ seat: read, group, held: !lately });
+        if (lately) {
+          pool.push({ seat: read, group, policy, last, action: 'wait' });
+        } else named(read, group, 'not_read');
       }
       continue;
     }
@@ -372,6 +400,11 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
       if (holds) {
         counts[holds] += 1;
         standing.push({ seat, group, held: true });
+        named(
+          seat,
+          group,
+          holds === 'unconfirmed' ? 'unconfirmed' : 'not_named',
+        );
         continue;
       }
     }
@@ -391,66 +424,111 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
     } else if (isWarned) pool.push({ ...candidate, action: 'wait' });
   }
 
-  // Who is warned already first, so that a date told is not swapped for another; then the longest idle.
+  // A seat of an environment that writes nothing comes last, as it frees nothing; then who is warned already, so that a
+  // date told is not swapped for another; then the longest idle.
+  /** Found unconfirmed when its turn came: warned only if nobody else can take that turn. */
+  const demoted = new Set<string>();
   const rank = (p: Candidate) =>
-    p.seat.warn1SentAt || p.seat.warn2SentAt ? 0 : 1;
-  pool.sort((a, b) => rank(a) - rank(b) || a.last - b.last);
-  const demand = await selectForDemand(
-    o,
-    pool.map(p => ({ id: p.seat.id, groupId: p.group.id })),
-  );
-  const toWarn: Array<Candidate & { warning: Warning }> = [];
-  const due: Candidate[] = [];
-  // In a shadow mode, also who is idle and nobody waits for: the accounts to check before it is switched on.
-  const idle: Array<Record<string, unknown>> = [];
-  for (const p of pool) {
-    if (!demand.taken.has(p.seat.id)) {
-      if (isShadow(o, p.group) && idle.length < WOULD_LISTED) {
-        idle.push({
-          account: p.seat.userEmail,
-          group: p.group.id,
-          idleDays: Math.floor((now().getTime() - p.last) / DAY_MS),
-        });
+    (demoted.has(p.seat.id) ? 4 : 0) +
+    (!o.config.inactivity.shadowMode && platformShadow(o, p.group) ? 2 : 0) +
+    (p.seat.warn1SentAt || p.seat.warn2SentAt ? 0 : 1);
+  /** Seats the run could not warn: left out, and the next one takes the turn. */
+  const unable = new Set<string>();
+  const settled = new Set<string>();
+  let failures = 0;
+  let demand: Awaited<ReturnType<typeof selectForDemand>>;
+  // In a shadow mode, the run says who and when; nothing of it counts as a warning.
+  const would: Array<Record<string, unknown>> = [];
+  for (;;) {
+    demand = await selectForDemand(
+      o,
+      pool
+        .filter(p => !unable.has(p.seat.id))
+        .sort((a, b) => rank(a) - rank(b) || a.last - b.last)
+        .map(p => ({ id: p.seat.id, groupId: p.group.id })),
+    );
+    const { taken } = demand;
+    const next = pool.filter(
+      p =>
+        taken.has(p.seat.id) &&
+        !settled.has(p.seat.id) &&
+        (p.action === 'warn1' || p.action === 'warn2'),
+    );
+    if (!next.length || late() || failures >= WARNING_FAILURES) break;
+    for (const p of next.sort((a, b) => a.last - b.last)) {
+      if (late() || failures >= WARNING_FAILURES) break;
+      const warning = p.action as Warning;
+      if (
+        !isShadow(o, p.group) &&
+        !demoted.has(p.seat.id) &&
+        (await confirmed(o, p.seat.userEmail)) !== 'active'
+      ) {
+        demoted.add(p.seat.id);
+        named(p.seat, p.group, 'unconfirmed');
+        // Chosen again, when nobody else is, on the next pass.
+        break;
       }
-      continue;
+      settled.add(p.seat.id);
+      if (isShadow(o, p.group)) {
+        counts.wouldWarn += 1;
+        if (would.length < WOULD_LISTED) {
+          would.push({
+            account: p.seat.userEmail,
+            group: p.group.id,
+            idleDays: Math.floor((now().getTime() - p.last) / DAY_MS),
+            wouldBeRemovedOnOrAfter: removalDate(
+              p.seat,
+              p.policy,
+              warning,
+              now().getTime(),
+            ),
+          });
+        }
+        continue;
+      }
+      const told = await warn(o, p, warning, now(), counts);
+      if (told === 'unreachable' || told === 'failed') {
+        unable.add(p.seat.id);
+        named(p.seat, p.group, 'not_reached');
+        // The mail provider down: not the whole list is tried.
+        if (told === 'failed') failures += 1;
+      } else failures = 0;
     }
-    if (p.action === 'remove') due.push(p);
-    else if (p.action !== 'wait') toWarn.push({ ...p, warning: p.action });
+  }
+  // Every warning of the run is recorded: the summaries of the managers can leave.
+  await o.store.releaseNotices(WARNING_FINAL_TEAM, now().toISOString());
+  const due: Candidate[] = pool.filter(
+    p => demand.taken.has(p.seat.id) && p.action === 'remove',
+  );
+  // In a shadow mode, also who is idle and nobody waits for: the accounts to check before it is switched on.
+  const idle: Array<Record<string, unknown>> = pool
+    .filter(p => !demand.taken.has(p.seat.id) && isShadow(o, p.group))
+    .slice(0, WOULD_LISTED)
+    .map(p => ({
+      account: p.seat.userEmail,
+      group: p.group.id,
+      idleDays: Math.floor((now().getTime() - p.last) / DAY_MS),
+    }));
+  if (demand.overCap.length) {
+    o.logger.warn(
+      `${ACTIVITY_JOB}: requests wait in ${demand.overCap.length} group(s) whose cap is below the seats held: no seat is taken back for them`,
+    );
   }
   // Nobody waits for these any more: their warnings are taken back and told, the date told remembered.
   for (const s of standing) {
     if (demand.taken.has(s.seat.id) || platformShadow(o, s.group)) continue;
     if (o.config.inactivity.shadowMode) continue;
-    if (s.held && demand.waiting.has(s.group.roleTier)) continue;
+    if (
+      (s.held || unable.has(s.seat.id)) &&
+      demand.waiting.has(s.group.roleTier)
+    ) {
+      continue;
+    }
     if (await takeBack(o, s.seat, s.group, { remember: true })) {
       counts.warningsCancelled += 1;
     } else counts.changedMeanwhile += 1;
   }
   await o.store.releaseNotices(WARNING_WITHDRAWN_TEAM, now().toISOString());
-
-  // In a shadow mode, the run says who and when; nothing of it counts as a warning.
-  const would: Array<Record<string, unknown>> = [];
-  for (const p of toWarn.sort((a, b) => a.last - b.last)) {
-    if (late()) break;
-    if (isShadow(o, p.group)) {
-      counts.wouldWarn += 1;
-      if (would.length < WOULD_LISTED) {
-        would.push({
-          account: p.seat.userEmail,
-          group: p.group.id,
-          idleDays: Math.floor((now().getTime() - p.last) / DAY_MS),
-          wouldBeRemovedOnOrAfter: removalDate(
-            p.seat,
-            p.policy,
-            p.warning,
-            now().getTime(),
-          ),
-        });
-      }
-    } else await warn(o, p, p.warning, now(), counts);
-  }
-  // Every warning of the run is recorded: the summaries of the managers can leave.
-  await o.store.releaseNotices(WARNING_FINAL_TEAM, now().toISOString());
 
   const ceilingOf = (seats: number) =>
     Math.max(1, Math.floor(seats * o.config.inactivity.maxReclaimShare));
@@ -518,6 +596,9 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
       ...(o.config.inactivity.shadowMode ? { inactivityShadow: true } : {}),
       ...(would.length ? { would } : {}),
       ...(idle.length ? { idle } : {}),
+      ...(notTakeable.length ? { notTakeable } : {}),
+      // Requests nobody can be served: the cap is below the seats held.
+      ...(demand.overCap.length ? { overCap: demand.overCap } : {}),
       ...(overCeiling.length ? { overCeiling } : {}),
       ...(unmatchedExceptions.length ? { unmatchedExceptions } : {}),
     },
@@ -560,13 +641,13 @@ const describe = (o: Pick<ActivityDeps, 'config'>, group: ManagedGroup) =>
     group.domain
   }, ${o.config.tiers[group.roleTier]?.displayName ?? group.roleTier}`;
 
-/** True only when the message was handed over; no address is logged. */
-async function send(
+/** `unreachable`: no address can be reached; `failed`: not handed over this time. No address is logged. */
+async function deliverTo(
   o: Pick<ActivityDeps, 'notifications' | 'link' | 'logger'>,
   to: string,
   subject: string,
   text: string,
-): Promise<boolean> {
+): Promise<'sent' | 'unreachable' | 'failed'> {
   try {
     const result = await o.notifications.send({
       to: [to],
@@ -575,16 +656,23 @@ async function send(
       link: o.link,
       topic: 'looker.inactivity',
     });
-    return result.status === 'sent';
+    if (result.status === 'sent') return 'sent';
+    return result.status === 'skipped' && result.reason === 'no-recipient'
+      ? 'unreachable'
+      : 'failed';
   } catch (e) {
     o.logger.warn(
       `${ACTIVITY_JOB}: a notification failed (${
         e instanceof Error ? e.name : 'unknown error'
       })`,
     );
-    return false;
+    return 'failed';
   }
 }
+
+/** True only when the message was handed over. */
+const send = async (...args: Parameters<typeof deliverTo>) =>
+  (await deliverTo(...args)) === 'sent';
 
 const SEEN =
   'Looker can take up to 12 hours to report it: do it at least one day before.';
@@ -721,10 +809,10 @@ async function warn(
     notDelivered: number;
     changedMeanwhile: number;
   },
-) {
+): Promise<'told' | 'unreachable' | 'failed' | 'changed'> {
   if (!(await stillThere(o, p.seat))) {
     counts.changedMeanwhile += 1;
-    return;
+    return 'changed';
   }
   const about = describe(o, p.group);
   // Never sooner than what an earlier warning of the same idleness told.
@@ -735,16 +823,16 @@ async function warn(
       ? earlier.removalNotBefore
       : undefined;
   const date = before && before > computed ? before : computed;
-  const told = await send(
+  const sent = await deliverTo(
     o,
     p.seat.userEmail,
     `Your Looker access may be removed on or after ${date}`,
     `No recent use of your Looker access (${about}) is recorded.\nSign in to Looker or run a query before ${date} to keep it; otherwise it is removed on or after that day. ${SEEN}\n`,
   );
-  if (!told) {
+  if (sent !== 'sent') {
     // Not told, not recorded: no removal follows a warning nobody got.
     counts.notDelivered += 1;
-    return;
+    return sent;
   }
   const manager = p.group.managerEmail;
   // The manager's word of a final warning is queued with it: one summary a run, sent by the outbox.
@@ -786,10 +874,11 @@ async function warn(
   });
   if (!written) {
     counts.changedMeanwhile += 1;
-    return;
+    return 'changed';
   }
   counts[warning === 'warn1' ? 'warned1' : 'warned2'] += 1;
   await audited(o, p, warning, date);
+  return 'told';
 }
 
 /** Who waits for the ceiling gets a later date: recorded first, so that it holds whatever happens to the mail. */
@@ -850,6 +939,8 @@ export function createRemovalRecheck(o: {
   config: LookerCoreAdminConfig;
   lookerFor: SyncDeps['lookerFor'];
   logger: LoggerService;
+  writesRefused?: boolean;
+  activityOf?: ActivityDeps['activityOf'];
   now?: () => Date;
 }) {
   // Shared by the retries of a run: Looker is read once a minute, not once a removal.
@@ -953,6 +1044,11 @@ async function reclaim(
     else counts.changedMeanwhile += 1;
     return 'kept';
   }
+  // Looked at again right before: the request may be gone, or a seat freed, since the run began.
+  const { taken } = await selectForDemand(o, [
+    { id: current.id, groupId: p.group.id },
+  ]);
+  if (!taken.has(current.id)) return 'kept';
   let status: string;
   try {
     ({ status } = await o.service.createRequest(

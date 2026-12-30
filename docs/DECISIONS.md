@@ -52,8 +52,10 @@ bind until the operator accepts them; the accepted one moves to the table above 
 table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 
 - `looker.sync.offboarding.guards` (#20, proposed 2026-12-26, amended 2026-12-30): `sync.offboardDeparted` is `true`
-  by default and can be turned off; a run over 10 % of the seats of one environment or of all seats (at least one), or
-  cut by its time, removes nothing. An account the directory cannot confirm, or does not know, is never removed.
+  by default and can be turned off; a seat is removed after two readings in a row, at two runs, say its account is
+  inactive; the departures of 24 hours may not pass 10 % of the seats of one environment or of all seats, three a day
+  always passing; nothing is removed on a run cut by its time, nor when the directory cannot confirm more than a fifth
+  of the holders (and more than one). An account the directory cannot confirm, or does not know, is never removed.
 - `looker.sync.members` (#20, proposed 2026-12-26): the sync creates no seat for a group member without one; it
   reports them, and the reporting summary gives their number and estimated cost beside the seats. Otherwise a member
   who was there before the plugin would become reclaimable.
@@ -67,9 +69,10 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   inactivity too, its only e-mail then), one's own removal, a take-back, the offboarding of a departed account and a failed removal to nobody;
   whoever was told "no access yet" is told when it is there; no justification and no system code in an e-mail; a
   message and its address are deleted after 30 days, once its request is closed.
-- `looker.inactivity` (#21, proposed 2026-12-27): off by default; what `looker.inactivity.reclaim` (in force) leaves open: as many
-  seats are taken back as requests wait, never more, those already warned first, then the longest idle; without a cap,
-  never; a seat never used counts from the day it was given (`reclaimNeverSignedIn`, `true`); warnings start when the
+- `looker.inactivity` (#21, proposed 2026-12-27): off by default; what `looker.inactivity.reclaim` (in force) leaves open: a seat
+  is taken back only when that removal lets a waiting request in (never more than wait; none while a cap is below the
+  seats held, which the job run says), those already warned first, then the longest idle; a seat that cannot be taken
+  does not keep the turn; without a cap, never; a seat never used counts from the day it was given (`reclaimNeverSignedIn`, `true`); warnings start when the
   need appears and are taken back and told when it goes; a warning counts only once delivered and its date is a promise; no removal without a fresh read of Looker; a final warning expires 14 days after its date; a run removes
   at most 10 % of the seats of an environment and of all (at least one), kept as a safety against a wrong reading, the longest idle first, tells the others their
   new date and is recorded as failed (the alert); the group manager is told of the final warning (#113: one summary per manager and run, through the outbox, after

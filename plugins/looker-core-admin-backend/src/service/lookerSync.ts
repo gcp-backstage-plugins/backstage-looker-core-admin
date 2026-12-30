@@ -426,7 +426,18 @@ async function syncEnvironment(
   );
   const unknown = new Set(holders.filter(e => directory.get(e) === 'unknown'));
   const notLookedUp = new Set(holders.filter(e => !directory.has(e)));
-  departed.push(...seats.filter(s => inactive.has(s.userEmail)));
+  // A departure counts at the second reading in a row, at another run: one wrong answer removes nobody.
+  const open = await o.store.listOpenFindings(env);
+  const readBefore = new Set(
+    open
+      .filter(f => f.type === 'departed_user' && f.details.inactive === true)
+      .map(f => f.subjectEmail),
+  );
+  departed.push(
+    ...seats.filter(
+      s => inactive.has(s.userEmail) && readBefore.has(s.userEmail),
+    ),
+  );
 
   // Findings: only what the sources read in full can say.
   const computed = new Set<DriftFindingType>([
@@ -502,7 +513,6 @@ async function syncEnvironment(
     ...[...inactive].map(e => account('departed_user', e)),
     ...[...unknown].map(e => account('unconfirmed_account', e)),
   );
-  const open = await o.store.listOpenFindings(env);
   // An account the directory could not confirm keeps the departure already seen; one it was not asked about keeps
   // whatever was said of it.
   drift.push(
@@ -522,6 +532,9 @@ async function syncEnvironment(
     now.getTime(),
   );
   await o.store.applyFindingsPlan(env, plan, at);
+  // What this run read: `unknown` breaks the row, an account not asked about leaves it as it was.
+  await o.store.markDepartureReadings(env, [...inactive], true);
+  await o.store.markDepartureReadings(env, [...unknown], false);
 
   const read = (ok: boolean): Read => {
     if (absent) return absent;
@@ -558,27 +571,78 @@ interface Departures {
 }
 
 /**
- * Removes the seats of departed users, unless the run was cut, or that would be more than the ceiling in one
- * environment or in all: then nothing is removed, and over the ceiling the run fails and says so, so that one bad read
- * of the directory never empties the groups.
+ * How many departures a day always passes, however few the seats: a team of twelve loses two people. Proposed.
  */
-async function offboard(o: SyncDeps, environments: Departures[], cut: boolean) {
+export const DEPARTURE_FLOOR = 3;
+/** Over this share of the holders unconfirmed by the directory, nobody is removed. Proposed. */
+export const DIRECTORY_DOUBT_SHARE = 0.2;
+
+/** The departures filed in the last day, by environment. */
+async function filedToday(o: SyncDeps) {
+  const since = (o.now?.() ?? new Date()).getTime() - DAY_MS;
+  const groups = new Map(
+    (await o.store.listGroups({})).map(g => [g.id, g.env]),
+  );
+  const filed: string[] = [];
+  for (const r of await o.store.listRequests({
+    statuses: ['approved', 'revoked', 'failed'],
+  })) {
+    if (
+      r.requestType === 'revoke' &&
+      r.requesterEmail === ACTOR &&
+      Date.parse(r.createdAt) >= since &&
+      ((await o.store.removalCause(r.id)) ?? 'departure') === 'departure'
+    ) {
+      filed.push(groups.get(r.groupId) ?? '');
+    }
+  }
+  return filed;
+}
+
+/**
+ * Removes the seats of departed users, unless the run was cut, a large part of the directory did not answer, or the
+ * departures of a day would pass the ceiling in one environment or in all: then nothing is removed, and the run fails
+ * and says so, so that a bad directory never empties the groups.
+ */
+async function offboard(
+  o: SyncDeps,
+  environments: Departures[],
+  cut: boolean,
+  directory: Map<string, DirectoryActivity>,
+) {
   if (cut) return { removals: 0, skipped: 'run_cut' as const };
+  const doubted = [...directory.values()].filter(a => a === 'unknown').length;
+  if (doubted > 1 && doubted > directory.size * DIRECTORY_DOUBT_SHARE) {
+    o.logger.error(
+      `${SYNC_JOB}: nothing removed, the directory did not confirm ${doubted} of ${directory.size} accounts`,
+    );
+    return { removals: 0, skipped: 'directory_in_error' as const };
+  }
   const share = o.config.sync.maxRemovalShare;
-  const ceilingOf = (seats: number) => Math.max(1, Math.floor(seats * share));
+  const ceilingOf = (seats: number) =>
+    Math.max(DEPARTURE_FLOOR, Math.floor(seats * share));
   const departed = environments.flatMap(e => e.departed);
-  const overCeiling = environments
-    .filter(e => e.departed.length > ceilingOf(e.seats))
-    .map(e => ({
-      env: e.env as string | undefined,
-      departures: e.departed.length,
-      ceiling: ceilingOf(e.seats),
-    }));
-  const inAll = ceilingOf((await o.store.listSeats({})).length);
-  if (departed.length > inAll) {
+  if (!departed.length) return { removals: 0 };
+  // The ceiling is of a day: what was filed in the last one counts, against the seats there were then.
+  const today = await filedToday(o);
+  const overCeiling: Array<{
+    env: string | undefined;
+    departures: number;
+    ceiling: number;
+  }> = [];
+  for (const e of environments) {
+    const done = today.filter(env => env === e.env).length;
+    const departures = e.departed.length + done;
+    const ceiling = ceilingOf(e.seats + done);
+    if (e.departed.length && departures > ceiling) {
+      overCeiling.push({ env: e.env, departures, ceiling });
+    }
+  }
+  const inAll = ceilingOf((await o.store.listSeats({})).length + today.length);
+  if (departed.length + today.length > inAll) {
     overCeiling.push({
       env: undefined,
-      departures: departed.length,
+      departures: departed.length + today.length,
       ceiling: inAll,
     });
   }
@@ -672,7 +736,7 @@ export async function runLookerSync(o: SyncDeps): Promise<JobResult> {
   }
   const cut = notReached.length > 0 || summaries.some(s => s.cut);
   const offboarding = o.config.sync.offboardDeparted
-    ? await offboard(o, departures, cut)
+    ? await offboard(o, departures, cut, directory)
     : { removals: 0 };
   const { removals, ...why } = offboarding;
   return {
@@ -688,6 +752,9 @@ export async function runLookerSync(o: SyncDeps): Promise<JobResult> {
       },
     },
     ...('overCeiling' in why ? { error: 'removal_ceiling' } : {}),
+    ...('skipped' in why && why.skipped === 'directory_in_error'
+      ? { error: 'directory_in_error' }
+      : {}),
   };
 }
 
