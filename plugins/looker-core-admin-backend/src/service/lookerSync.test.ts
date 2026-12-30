@@ -161,6 +161,7 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
       return a;
     };
     const service = new AccessService({
+      stillUnused: async () => 'unused',
       store,
       config,
       logger,
@@ -269,6 +270,56 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
       activity: 'read',
       seats: { total: 3, activityRead: 3, activityNotRead: 0 },
     });
+  });
+
+  it('takes back what must no longer stand before it retries anything', async () => {
+    const h = await setup();
+    const order: string[] = [];
+    const retry = h.deps.service.retryApproved.bind(h.deps.service);
+    jest
+      .spyOn(h.deps.service, 'retryApproved')
+      .mockImplementation(async (...args) => {
+        order.push('retry');
+        return retry(...args);
+      });
+    await runLookerSync({
+      ...h.deps,
+      beforeRetries: async () => {
+        order.push('withdraw');
+      },
+    });
+    expect(order).toEqual(['withdraw', 'retry']);
+  });
+
+  it('gives the retries of removals a time limit of their own', async () => {
+    const h = await setup();
+    const retried = jest.spyOn(h.deps.service, 'retryApproved');
+    await h.run();
+    expect(retried).toHaveBeenCalledWith(
+      'system:looker-sync',
+      expect.any(Number),
+    );
+    const [, deadline] = retried.mock.calls[0];
+    expect(deadline! - Date.now()).toBeLessThanOrEqual(5 * 60_000);
+  });
+
+  it('hands a large group to the database a thousand rows at a time', async () => {
+    const h = await setup();
+    const many = Array.from({ length: 2500 }, (_, i) => ({
+      email: `m${i}@example.com`,
+      type: 'USER' as const,
+    }));
+    jest
+      .spyOn(h.groups, 'listMembers')
+      .mockImplementation(async () => many as any);
+    const sizes: number[] = [];
+    const seen = (q: { bindings?: unknown[] }) =>
+      sizes.push(q.bindings?.length ?? 0);
+    knex.on('query', seen);
+    await h.run();
+    knex.removeListener('query', seen);
+    // At most eight values a row.
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(8000);
   });
 
   it.each([
@@ -520,6 +571,22 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
       expect((await h.seats())[0].activityReadAt).toBeUndefined();
     });
 
+    it('reads a query count that is not a number as not read, never zero', async () => {
+      const h = await setup({
+        activity: [
+          row(1, { 'simulated.query_count_30d': 7 }),
+          row(2, { 'simulated.query_count_30d': '12' }),
+          row(3, { 'simulated.query_count_30d': null }),
+        ],
+      });
+      await h.run();
+      expect((await h.seats()).map(s => s.queries30d)).toEqual([
+        7,
+        undefined,
+        undefined,
+      ]);
+    });
+
     it('counts the queries of 30 days with a filter of 30 days, or not at all', async () => {
       const h = await setup({
         activity: [row(1, { 'simulated.query_count_30d': 7 }), row(2)],
@@ -533,7 +600,8 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
         }),
       ]);
       const counts = async () => (await h.seats()).map(s => s.queries30d);
-      expect(await counts()).toEqual([7, 0, 0]);
+      // An account named without a count is not read; one not named made no query.
+      expect(await counts()).toEqual([7, undefined, 0]);
       h.query
         .mockResolvedValueOnce([row(1)])
         .mockRejectedValueOnce(new Error('unknown field'));
