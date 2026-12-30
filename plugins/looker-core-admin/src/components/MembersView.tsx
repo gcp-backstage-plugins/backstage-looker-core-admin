@@ -36,6 +36,7 @@ const WHY: Record<AdoptionLeftOut['reason'], string> = {
 };
 
 const FAILED: Record<string, string> = {
+  interrupted: 'The last run was interrupted. Read the list again.',
   ALREADY_IMPORTED:
     'Another administrator imported since this list was read. Read it again.',
 };
@@ -112,8 +113,8 @@ export function MembersView(props: { context: LookerContext }) {
           <Flex direction="column" gap="4">
             <Text as="p">
               People who were in the groups before the plugin have no seat: no
-              cap, cost or inactivity counts them. Giving them one changes
-              nothing in Google and e-mails nobody.
+              cap and no inactivity counts them. Giving them one changes nothing
+              in Google and e-mails nobody.
             </Text>
             {notice}
             {failed && (
@@ -275,8 +276,9 @@ export function MembersView(props: { context: LookerContext }) {
                   <Section title="Given no seat">
                     <Text as="p">
                       These keep their access in Google, people who left
-                      included, and are counted nowhere: no seat, no cap, no
-                      cost, no inactivity.
+                      included, and hold no seat: no cap and no inactivity count
+                      them. "Seats and cost" shows the user accounts among them
+                      as members without a seat.
                     </Text>
                     <PagedTable
                       label="Given no seat"

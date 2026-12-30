@@ -24,7 +24,7 @@ import { createLookerAuditLog } from './database/auditLog';
 import { LookerStore } from './database/LookerStore';
 import { LOOKER_TABLES, migrateLatest } from './database/migrations';
 import { AccessService, type DirectoryActivity } from './service/AccessService';
-import { createAdoption } from './service/adoption';
+import { ADOPTION_JOB, createAdoption, LIST_KEPT_MS } from './service/adoption';
 import { startJob } from './service/jobs';
 import { createLiveLookerApiClient } from './looker/liveClient';
 import {
@@ -146,6 +146,11 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           scope: 'global',
           fn: async () => {
             await telemetry.purge();
+            // The list of an adoption holds names: not kept past its day.
+            await store.forgetRunLists(
+              ADOPTION_JOB,
+              new Date(Date.now() - LIST_KEPT_MS),
+            );
             // The runs of the jobs may name people (the shadow mode of the inactivity): not kept without end.
             await store.purgeJobRuns(
               new Date(Date.now() - cfg.jobRunRetentionDays * 86_400_000),

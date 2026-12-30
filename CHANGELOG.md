@@ -3,6 +3,20 @@
 For adopters. There is no release yet: you install a commit of `master` (README › Install), so changes are listed by
 the date they reached `master` (UTC). Pending entries are in [changelog.d/](changelog.d/README.md).
 
+## What to check when you upgrade
+
+For the next recommended commit, on top of what each entry of [changelog.d/](changelog.d/README.md) says:
+
+- **Departures are now taken back by default.** The seat of an account your directory says inactive is removed after
+  two readings. To keep them only reported, as before, set `lookerCoreAdmin.sync.offboardDeparted: false` before you
+  upgrade.
+- **Seats never used now follow the idle rule**, counted from the day they were given, where the inactivity is on. To
+  leave them alone, as before, set `lookerCoreAdmin.inactivity.reclaimNeverSignedIn: false`.
+- **An idle seat is taken back only while a cap keeps a request waiting**: with no `seatCap` or `globalSeatCap`, none
+  is.
+- **Upgrade in shadow mode first** (`lookerCoreAdmin.shadowMode: true`): nothing is written to Google, and the job runs
+  and the drift page show what would be.
+
 ## 2026-12-25
 
 ### Added

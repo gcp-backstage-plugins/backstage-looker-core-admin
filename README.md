@@ -26,13 +26,14 @@
 > [!IMPORTANT]
 > Pre-alpha: the backend REST API works, a scheduled job reads the groups, Looker and the directory, access requests
 > are told by e-mail through gcp-core ([playbook](HOW_TO_INTEGRATE.md#e-mails)), inactive seats can be warned and
-> reclaimed for who waits (off by default), and there is a page at `/looker-core` with a card and a tab on catalog entities. **Not built yet**:
-> no Scaffolder action. See [Progress](#progress).
+> reclaimed for who waits (off by default), and there is a page at `/looker-core` (my access, approvals,
+> administration, with the dashboard and the takeover of the people who already have access) with a card and a tab on
+> catalog entities. **Not built yet**: no Scaffolder action. See [Progress](#progress).
 
 **TL;DR**: Looker (Google Cloud core) seats are expensive and handed out through tickets; nobody knows who holds
 which tier, idle seats stay paid for, and direct grants bypass governance. This plugin turns access into a
-Backstage self-service: request, approve, swap a seat, see your team's seats and their cost, and, once its jobs are
-built, reclaim idle seats and flag drift, all through managed Google Groups and a **read-only** Looker API user. Writes
+Backstage self-service: request, approve, swap a seat, see your team's seats and their cost, take back idle seats
+for who waits and flag drift, all through managed Google Groups and a **read-only** Looker API user. Writes
 start in **shadow mode**. Status: **pre-alpha** (see [Progress](#progress)). Part of the
 [GCP plugin suite for Backstage](https://github.com/gcp-backstage-plugins).
 
@@ -80,12 +81,13 @@ All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it changes, concretely
 
-This table is the goal. Not built yet: the Scaffolder templates' actions. Inactivity reclamation is off,
-and in a shadow mode of its own, until you switch it on ([playbook](HOW_TO_INTEGRATE.md#inactive-seats)). A scheduled job reads the groups, Looker and the directory, and access requests are told by e-mail. The dashboard is at `/looker-core`.
+Built, except the Scaffolder actions its templates call. Inactivity reclamation is off, and in a shadow mode of its
+own, until you switch it on ([playbook](HOW_TO_INTEGRATE.md#inactive-seats)). Seats that existed before the plugin are
+taken over by an administrator ([playbook](HOW_TO_INTEGRATE.md#a-looker-already-in-use)).
 
 | Without it | With it |
 |---|---|
-| Every access request, upgrade or replacement is a ticket chain between requester, approver, cloud and Looker admins | **Scaffolder templates**: request access, replace a user, onboard a team; approvals in one queue |
+| Every access request, upgrade or replacement is a ticket chain between requester, approver, cloud and Looker admins | **The plugin page**: request access, replace a user, approvals in one queue (Scaffolder actions not built yet) |
 | Seat tiers (Developer, Standard, Viewer) cost differently, with no per-team view | **FinOps dashboard**: seats per tier, domain and cost centre, estimated cost, CSV export |
 | Direct user grants and manual Looker roles bypass governance | **Google Groups only** (mirrored into Looker groups) and **drift findings** for anything else |
 | Departed or idle users keep paid seats | Departed accounts lose their seat (after two readings). An idle seat is taken back only while a cap keeps somebody waiting, **after notice** (shadow mode first) |
@@ -99,7 +101,7 @@ and in a shadow mode of its own, until you switch it on ([playbook](HOW_TO_INTEG
   <img src="docs/diagrams/functional.svg" width="100%" alt="How a seat request reaches Looker: the REST API, the account and group checks, then the approval policy; an approver when one is needed; seat caps with a waitlist when full; a write boundary that writes nothing in shadow mode and otherwise adds the member to the managed Google Group, which gives access to Looker">
 </picture>
 
-The path of a request for a seat (grant). Pre-alpha: it goes through the REST API.
+The path of a request for a seat (grant). The plugin page sends it to the REST API.
 
 1. **REST API**: `POST /api/looker-core-admin/v1/requests` checks the Backstage sign-in, the permission and the payload.
 2. **Account and group checks**: allowed e-mail domain and active managed group; then, for yourself, or when the
@@ -118,7 +120,7 @@ The path of a request for a seat (grant). Pre-alpha: it goes through the REST AP
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-dark.svg">
-  <img src="docs/diagrams/architecture.svg" width="100%" alt="What the plugin is made of: four packages in plugins/, loaded by the adopter's Backstage app; the backend uses PostgreSQL and the sibling gcp-core, which reaches Cloud Identity; the frontend, the Scaffolder module and the Looker API client are not active yet; templates/ is copied by adopters and the GitHub workflows check the code">
+  <img src="docs/diagrams/architecture.svg" width="100%" alt="What the plugin is made of: four packages in plugins/, loaded by the adopter's Backstage app; the backend uses PostgreSQL and the sibling gcp-core, which reaches Cloud Identity; the Scaffolder module has no action yet; templates/ is copied by adopters and the GitHub workflows check the code">
 </picture>
 
 | Part | Role today |
@@ -143,9 +145,9 @@ preview: `docs/assets/*.html`, rendered to PNG with Playwright.
 | Lot | State | Done | Issue / PR |
 |---|---|---|---|
 | LOT-001 — M1 Contracts and pure engines | 🟢 shipped | 11/11 | [#1](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/1) · [#37](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/37) |
-| LOT-002 — M2 Backend core and simulators | 🔵 in progress | 7/8 | [#2](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/2) |
-| LOT-003 — M3 Lifecycle jobs and Scaffolder | 🔴 blocked | 0/4 | [#3](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/3) |
-| LOT-004 — M4 Frontend, catalog and release kit | 🔴 blocked ⚠ #28: 2 status labels | 1/7 | [#4](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/4) |
+| LOT-002 — M2 Backend core and simulators | 🟢 shipped | 8/8 | [#2](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/2) · [#79](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/79) · [#102](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/102) |
+| LOT-003 — M3 Lifecycle jobs and Scaffolder | 🔴 blocked | 2/4 | [#3](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/3) · [#100](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/100) · [#103](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/103) · [#119](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/119) |
+| LOT-004 — M4 Frontend, catalog and release kit | 🔴 blocked ⚠ #28: 2 status labels | 5/7 | [#4](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/issues/4) · [#95](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/95) · [#96](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/96) · [#97](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/97) · [#98](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/98) · [#99](https://github.com/gcp-backstage-plugins/backstage-looker-core-admin/pull/99) |
 <!-- harness:end progress -->
 
 States: ⚪ to do · 🔵 in progress · 🟠 in review · 🔴 blocked · 🟢 shipped.

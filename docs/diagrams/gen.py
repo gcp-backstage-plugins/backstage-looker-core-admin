@@ -165,7 +165,7 @@ def functional(dark):
     """The path of one seat request, from the REST API to the Google Group."""
     s = Scene(dark)
     s.text(40, 20, "Looker Core admin: how a seat request reaches Looker", size=30)
-    s.note(40, 64, "solid: in this repository · dashed: outside it · pre-alpha: REST API only, no page yet")
+    s.note(40, 64, "solid: in this repository · dashed: outside it · pre-alpha: through the REST API, which the plugin page calls")
     left, mid, right = 40, 390, 770
     side, w = 260, 290
 
@@ -223,7 +223,7 @@ def architecture(dark):
     """The packages, what they talk to, the adopter kit and the CI."""
     s = Scene(dark)
     s.text(40, 20, "Looker Core admin: what it is made of", size=30)
-    s.note(40, 64, "solid: in this repository · dashed: outside it · pre-alpha: only the backend does something yet")
+    s.note(40, 64, "solid: in this repository · dashed: outside it · pre-alpha: no Scaffolder action yet")
     ext, ew = 800, 260
 
     app = s.box(40, 110, 690, 80, "Backstage app of the adopter\nsign-in, permissions, catalog, Scaffolder", fill="violet", dashed=True)
@@ -231,11 +231,11 @@ def architecture(dark):
 
     pkgs = s.frame(40, 260, 690, 670, "plugins/", width=3)
     s.box(60, 320, 270, 140, "scaffolder-backend-\nmodule-looker-core-admin\nregistered,\nno action yet", fill="gray", size=18)
-    front = s.box(60, 490, 270, 140, "looker-core-admin\n(frontend)\nregistered,\nno page yet", fill="gray", size=18)
+    front = s.box(60, 490, 270, 140, "looker-core-admin\n(frontend)\npage, catalog\ncard and tab", fill="blue", size=18)
     back = s.frame(360, 310, 350, 430, "looker-core-admin-backend", size=20)
     svc = s.box(380, 355, 310, 110, "src/service/\nREST API, access service,\nmembership writer", fill="blue", size=18)
     db = s.box(380, 485, 310, 110, "src/database/\nmigrations, store,\naudit log", fill="blue", size=18)
-    s.box(380, 615, 310, 110, "src/looker/\nread-only API client, simulator\nnot connected yet", fill="gray", size=18)
+    s.box(380, 615, 310, 110, "src/looker/\nread-only API client\nand simulator", fill="blue", size=18)
     common = s.box(60, 810, 650, 100, "looker-core-admin-common\nconfiguration, API contracts, permissions,\npure engines (policy, seats, waitlist, cost…)", fill="yellow", size=18)
 
     core = s.box(ext, 335, ew, 145, "gcp-core\n(sibling repository)\nidentity, directory,\ngroups client,\nshadow writes", fill="green", size=18, dashed=True)

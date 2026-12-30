@@ -232,7 +232,8 @@ DELETE FROM looker_knex_migrations WHERE name = '20261226000001_notification_out
 
 ### A Looker already in use
 
-People who were in the groups before the plugin have no seat: caps, costs, activity and the inactivity leave them out.
+People who were in the groups before the plugin have no seat: caps, activity and the inactivity leave them out, and
+costs only count them apart, as members without a seat.
 An administrator (`looker.admin.manage`) takes them over, on the page (*Administration*, *Existing members*) or through
 the API. Google is only
 read, so **this works in shadow mode**; no e-mail is sent. Routes are under `/api/looker-core-admin/v1`.
@@ -245,8 +246,10 @@ read, so **this works in shadow mode**; no e-mail is sent. Routes are under `/ap
    `allowedUserEmailDomains`, inactive or unknown in the directory, open request), `unreadGroups`, `severalGroups` (one
    person in several groups gets **a seat in each**, counted in each), and, per group and tier, `cap`, `held`,
    `toImport` and `over`. Only direct members are read. **Stop** on an unread group or a count that surprises you;
-   `over` above 0 removes nobody, and new requests wait. **Those left out keep their access in Google and are counted
-   nowhere**, departed people included: settle them there.
+   `over` above 0 removes nobody, and new requests wait. **Those left out keep their access in Google and hold no seat**, departed
+   people included: no cap and no inactivity count them (*Seats and cost* shows the user accounts among them as members
+   without a seat). Settle them in Google. The list, with its names, is kept for a day; after that, read it again. A run
+   cut by a restart is offered again after a minute.
 3. Confirm on the page, or `POST /admin/adoption` with the `digest` of that list and in `exclude` the service and shared
    accounts to leave out (an address that matches nobody is given back in `unmatched`). `409` when the list is not the
    one prepared, or another administrator imported since; a change in the groups meanwhile gives the new list

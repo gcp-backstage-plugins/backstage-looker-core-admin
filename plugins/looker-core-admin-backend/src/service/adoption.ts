@@ -6,7 +6,10 @@
 import { createHash } from 'node:crypto';
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import type { Knex } from 'knex';
-import type { CloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import {
+  withAdvisoryLock,
+  type CloudIdentityGroupsClient,
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   isAllowedUserEmail,
   normalizeEmail,
@@ -20,13 +23,15 @@ import {
 import type { JobRun, LookerStore } from '../database/LookerStore';
 import type { DirectoryActivity } from './AccessService';
 import { seatState } from './demand';
-import { startJob } from './jobs';
+import { jobLock, startJob } from './jobs';
 
 /** Accounts asked of the directory in one grouped call; the provider bounds how many at once. */
-export const LOOKUP_BATCH = 200;
+export const LOOKUP_BATCH = 100;
 export const ADOPTION_JOB = 'looker-adoption';
-/** A run still `running` after this died with its process. */
-const RUN_LOST_MS = 30 * 60_000;
+/** A run takes its lock at once: still `running` after this with the lock free, it died with its process. */
+const LOCK_GRACE_MS = 60_000;
+/** How long the list of a preparation, with its names, is kept. */
+export const LIST_KEPT_MS = 24 * 60 * 60_000;
 
 /** An import that cannot be started: the page reads the state again. */
 export class AdoptionRefused extends Error {
@@ -311,6 +316,7 @@ export function createAdoption(o: AdoptionDeps) {
         });
         removed += 1;
       }
+      if (removed) await tx.markRunsUndone(ADOPTION_JOB);
       return { removed, kept: kept.sort(byKey) };
     });
   }
@@ -321,18 +327,20 @@ export function createAdoption(o: AdoptionDeps) {
       r => r.outcome !== 'skipped',
     );
 
+  const expired = (run: JobRun) =>
+    !!run.finishedAt &&
+    now().getTime() - Date.parse(run.finishedAt) > LIST_KEPT_MS;
+
   const viewOf = (run: JobRun): AdoptionState => {
     const summary = (run.summary ?? {}) as Record<string, any>;
     const doing = summary.kind === 'import' ? 'import' : 'prepare';
     const base = { id: run.id, by: run.actor, finishedAt: run.finishedAt };
-    if (run.outcome === 'running') {
-      return now().getTime() - Date.parse(run.startedAt) > RUN_LOST_MS
-        ? { ...base, state: 'failed', error: 'interrupted' }
-        : { ...base, state: 'running' };
-    }
+    if (run.outcome === 'running') return { ...base, state: 'running' };
     if (run.outcome === 'failed') {
       return { ...base, state: 'failed', doing, error: summary.error };
     }
+    // Undone, or the list gone with its time: nothing to show, the page offers to read it.
+    if (summary.undone) return { state: 'none' };
     if (summary.kind === 'import' && !summary.changed) {
       return {
         ...base,
@@ -341,6 +349,7 @@ export function createAdoption(o: AdoptionDeps) {
         unmatched: summary.unmatched,
       };
     }
+    if (!summary.preview || expired(run)) return { state: 'none' };
     return {
       ...base,
       state: 'prepared',
@@ -351,7 +360,17 @@ export function createAdoption(o: AdoptionDeps) {
 
   /** Where the latest preparation or import stands: what the page reads, however long the work takes. */
   async function state(): Promise<AdoptionState> {
-    const [latest] = await runs();
+    let [latest] = await runs();
+    if (
+      latest?.outcome === 'running' &&
+      now().getTime() - Date.parse(latest.startedAt) > LOCK_GRACE_MS
+    ) {
+      // The lock is free while it says `running`: its process is gone, and the page may start again.
+      await withAdvisoryLock(o.knex, jobLock(ADOPTION_JOB), () =>
+        o.store.closeInterruptedRuns(ADOPTION_JOB),
+      );
+      [latest] = await runs();
+    }
     return latest ? viewOf(latest) : { state: 'none' };
   }
 
@@ -378,18 +397,17 @@ export function createAdoption(o: AdoptionDeps) {
     actor: string,
     body: AdoptionScope & { digest: string; exclude?: string[] },
   ) {
-    const [latest] = await runs();
-    const view = latest && viewOf(latest);
-    if (view?.state === 'running') {
+    const view = await state();
+    if (view.state === 'running') {
       throw new AdoptionRefused('ADOPTION_RUNNING', 'Another run is active');
     }
-    if (view?.state === 'done') {
+    if (view.state === 'done') {
       throw new AdoptionRefused(
         'ALREADY_IMPORTED',
         'An import was made since this list was read: read it again',
       );
     }
-    if (view?.state !== 'prepared' || view.preview?.digest !== body.digest) {
+    if (view.state !== 'prepared' || view.preview?.digest !== body.digest) {
       throw new AdoptionRefused(
         'LIST_CHANGED',
         'The list is no longer the one confirmed: nothing was imported',
