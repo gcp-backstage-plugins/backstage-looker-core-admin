@@ -196,6 +196,12 @@ export interface Config {
       /** @visibility backend */
       enabled?: boolean;
       /**
+       * The job only says who would be warned and removed, and records nothing. Default true: `enabled` alone removes
+       * nobody.
+       * @visibility backend
+       */
+      shadowMode?: boolean;
+      /**
        * A run removes at most this share of the seats (at least one), the longest idle first; the others are told a
        * later date and the run is recorded as failed. Default 0.1.
        * @visibility backend
@@ -209,6 +215,13 @@ export interface Config {
        */
       reclaimNeverSignedIn?: boolean;
     };
+
+    /**
+     * Days the runs of the jobs are kept: their summaries may name people. The last run of each job stays, without
+     * the names. Default 90.
+     * @visibility backend
+     */
+    jobRunRetentionDays?: number;
 
     /** Schedules of the lifecycle jobs (cron, UTC). */
     schedule?: {
