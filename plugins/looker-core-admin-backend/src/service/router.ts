@@ -25,6 +25,8 @@ import {
   listGroupsQuerySchema,
   listRequestsQuerySchema,
   lookerAdminManagePermission,
+  adoptionConfirmBodySchema,
+  adoptionScopeSchema,
   lookerAdminReadPermission,
   lookerReportingReadPermission,
   lookerRequestApprovePermission,
@@ -57,6 +59,7 @@ import {
   type StoredMembership,
   type StoredRequest,
 } from '../database/LookerStore';
+import type { Adoption } from './adoption';
 import { AccessError, type AccessService } from './AccessService';
 import { startJob } from './jobs';
 import { retryAndPromote, SYNC_JOB } from './lookerSync';
@@ -79,6 +82,7 @@ export interface RouterOptions {
   store: LookerStore;
   audit: LookerAuditLog;
   service: AccessService;
+  adoption: Adoption;
   knex: Knex;
   health: () => HealthStatus;
   /** gcp-core refuses every write to Cloud Identity (`gcpCore.shadowMode`). */
@@ -579,6 +583,46 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       }
       const { jobRunId } = await o.activity(email);
       res.status(202).json({ jobRunId });
+    }),
+  );
+
+  router.get(
+    '/v1/admin/adoption',
+    route(async (req, res) => {
+      await guard(req, lookerAdminManagePermission);
+      res.json(await o.adoption.preview(adoptionScopeSchema.parse(req.query)));
+    }),
+  );
+
+  router.post(
+    '/v1/admin/adoption',
+    route(async (req, res) => {
+      const { email } = await guard(req, lookerAdminManagePermission);
+      writable();
+      const body = adoptionConfirmBodySchema.parse(req.body);
+      const result = await o.adoption.confirm(email, body);
+      if (result.changed) {
+        res.status(409).json({
+          ...errorBody(
+            'LIST_CHANGED',
+            'The list is no longer the one confirmed: nothing was imported',
+          ),
+          preview: result.preview,
+        });
+        return;
+      }
+      const { changed: _, ...done } = result;
+      res.json(done);
+    }),
+  );
+
+  router.post(
+    '/v1/admin/adoption/undo',
+    route(async (req, res) => {
+      const { email } = await guard(req, lookerAdminManagePermission);
+      writable();
+      const scope = adoptionScopeSchema.parse(req.body ?? {});
+      res.json(await o.adoption.undo(email, scope));
     }),
   );
 

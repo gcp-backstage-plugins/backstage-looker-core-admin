@@ -65,6 +65,7 @@ answers 403 with the suite error envelope.
 | `looker.admin.read` | `GET /v1/drift`, `GET /v1/audit`, `GET /v1/requests?scope=all` | |
 | `looker.admin.read` | `GET /v1/admin/jobs`, `GET /v1/admin/jobs/{id}` | what each job run read and did. A run of the inactivity in its shadow mode names accounts (`would`, up to 200): runs are deleted after `jobRunRetentionDays` (90) |
 | `looker.admin.manage` | `POST /v1/admin/sync`, `POST /v1/admin/activity` | also lifts the approver and manager checks above |
+| `looker.admin.manage` | `GET`, `POST /v1/admin/adoption`, `POST /v1/admin/adoption/undo` | takes over the members who have no seat; the list names them; writes nothing at Google |
 
 **Warning**: with the permission framework disabled (`permission.enabled: false`) or an allow-all policy, every
 signed-in user holds `looker.admin.manage`, which lifts the approver and manager checks: enable the framework and

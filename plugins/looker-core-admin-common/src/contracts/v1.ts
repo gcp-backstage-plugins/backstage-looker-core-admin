@@ -168,6 +168,84 @@ export const auditQuerySchema = z.strictObject({
 /** @public */
 export type AuditQuery = z.infer<typeof auditQuerySchema>;
 
+/** Which groups an adoption covers: one environment, one tier, or everything. @public */
+export const adoptionScopeSchema = z.strictObject({
+  env: nonBlank(64).optional(),
+  tier: nonBlank(64).optional(),
+});
+/** @public */
+export type AdoptionScope = z.infer<typeof adoptionScopeSchema>;
+
+/** Body of `POST /v1/admin/adoption`: the digest of the list read, and the accounts to leave out. @public */
+export const adoptionConfirmBodySchema = z.strictObject({
+  env: nonBlank(64).optional(),
+  tier: nonBlank(64).optional(),
+  digest: z.string().regex(/^[0-9a-f]{64}$/),
+  exclude: z.array(nonBlank(320)).max(1000).optional(),
+});
+/** @public */
+export type AdoptionConfirmBody = z.infer<typeof adoptionConfirmBodySchema>;
+
+const adoptionMember = { groupId: z.string(), email: z.string() };
+const adoptionFigures = z.looseObject({
+  id: z.string(),
+  cap: z.number().nullable(),
+  held: z.number(),
+  toImport: z.number(),
+  over: z.number(),
+});
+
+/** A member who is given no seat, and why. @public */
+export const adoptionLeftOutSchema = z.looseObject({
+  ...adoptionMember,
+  reason: z.enum([
+    'nested_group',
+    'service_account',
+    'not_a_user',
+    'external_domain',
+    'inactive_in_directory',
+    'unknown_to_directory',
+    'request_open',
+    'removal_pending',
+  ]),
+});
+/** @public */
+export type AdoptionLeftOut = z.infer<typeof adoptionLeftOutSchema>;
+
+/** Answer of `GET /v1/admin/adoption`. @public */
+export const adoptionPreviewSchema = z.looseObject({
+  digest: z.string(),
+  members: z.array(z.looseObject(adoptionMember)),
+  leftOut: z.array(adoptionLeftOutSchema),
+  alreadySeated: z.number(),
+  unreadGroups: z.array(z.string()),
+  severalGroups: z.array(
+    z.looseObject({ email: z.string(), groupIds: z.array(z.string()) }),
+  ),
+  groups: z.array(adoptionFigures),
+  tiers: z.array(adoptionFigures),
+});
+/** @public */
+export type AdoptionPreview = z.infer<typeof adoptionPreviewSchema>;
+
+/** Answer of `POST /v1/admin/adoption`. @public */
+export const adoptionResponseSchema = z.looseObject({
+  imported: z.number(),
+  groups: z.array(adoptionFigures),
+  tiers: z.array(adoptionFigures),
+});
+
+/** Answer of `POST /v1/admin/adoption/undo`. @public */
+export const adoptionUndoResponseSchema = z.looseObject({
+  removed: z.number(),
+  kept: z.array(
+    z.looseObject({
+      ...adoptionMember,
+      reason: z.enum(['warned', 'request_open']),
+    }),
+  ),
+});
+
 /** Query of `GET /v1/drift`. @public */
 export const driftQuerySchema = z.strictObject({
   env: nonBlank(64).optional(),

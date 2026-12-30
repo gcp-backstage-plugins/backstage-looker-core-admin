@@ -80,7 +80,7 @@ export interface StoredMembership {
   requestId?: string;
   lookerUserId?: string;
   effectiveTier?: string;
-  source: 'portal' | 'sync' | 'drift';
+  source: 'portal' | 'sync' | 'drift' | 'import';
   provisionedAt: string;
   lastLoginAt?: string;
   lastQueryAt?: string;
@@ -572,6 +572,11 @@ export class LookerStore {
       .returning('*');
     if (!row) throw new ConflictError('membership not found');
     return toMembership(row);
+  }
+
+  /** Forgets a seat that should not have been recorded (an import undone). */
+  async deleteMembership(id: string): Promise<void> {
+    await this.db(T.memberships).where({ id }).delete();
   }
 
   /** The seat the user holds in the group, if any. */

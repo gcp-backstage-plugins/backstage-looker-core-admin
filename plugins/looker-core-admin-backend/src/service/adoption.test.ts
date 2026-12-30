@@ -1,0 +1,333 @@
+import { mockServices, TestDatabases } from '@backstage/backend-test-utils';
+import {
+  createSimulatedCloudIdentityGroupsClient,
+  type CloudIdentityGroupsClient,
+} from '@gcp-backstage/backstage-plugin-gcp-core-node';
+import {
+  evaluateInactivity,
+  readLookerCoreAdminConfig,
+} from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
+import type { Knex } from 'knex';
+import { LookerStore } from '../database/LookerStore';
+import { LOOKER_TABLES, migrateLatest } from '../database/migrations';
+import type { DirectoryActivity } from './AccessService';
+import { createAdoption } from './adoption';
+
+jest.setTimeout(60_000);
+const databases = TestDatabases.create({ ids: ['POSTGRES_16'] });
+const DAY = 86_400_000;
+const NOW = Date.parse('2026-06-01T06:00:00.000Z');
+const VIEWERS = 'looker-alpha-viewers@example.com';
+const DEVELOPERS = 'looker-alpha-developers@example.com';
+const VIEW = `env-a:${VIEWERS}`;
+const DEV = `env-a:${DEVELOPERS}`;
+const ADMIN = 'admin@example.com';
+const who = (n: number) => `user-00${n}@example.com`;
+
+function config(shadowMode = false) {
+  const r = readLookerCoreAdminConfig(
+    {
+      shadowMode,
+      environments: [
+        {
+          id: 'env-a',
+          lookerBaseUrl: 'https://looker-a.example.test',
+          authentication: 'google-oauth',
+        },
+      ],
+      providers: {
+        cloudIdentity: { mode: 'google' },
+        directory: { mode: 'gcp-core' },
+      },
+      tiers: { viewer: { globalSeatCap: 10 }, developer: {} },
+      governance: {
+        defaultApprovers: ['approver@example.com'],
+        allowedUserEmailDomains: ['example.com'],
+        managedGroups: [
+          {
+            env: 'env-a',
+            domain: 'domain-alpha',
+            roleTier: 'viewer',
+            groupEmail: VIEWERS,
+            seatCap: 1,
+          },
+          {
+            env: 'env-a',
+            domain: 'domain-alpha',
+            roleTier: 'developer',
+            groupEmail: DEVELOPERS,
+          },
+        ],
+      },
+    },
+    { production: false },
+  );
+  if (!r.configured || !r.config) throw new Error(JSON.stringify(r));
+  return r.config;
+}
+
+describe.each(databases.eachSupportedId())(
+  'taking over who already has access, on %p (#112)',
+  databaseId => {
+    let knex: Knex;
+    beforeAll(async () => {
+      knex = await databases.init(databaseId);
+      await migrateLatest(knex);
+    });
+
+    async function setup(shadowMode = false) {
+      for (const t of [
+        LOOKER_TABLES.outbox,
+        LOOKER_TABLES.memberships,
+        LOOKER_TABLES.requests,
+        LOOKER_TABLES.groups,
+        LOOKER_TABLES.audit,
+      ]) {
+        await knex(t).del();
+      }
+      const cfg = config(shadowMode);
+      const store = new LookerStore(knex);
+      await store.syncManagedGroups(cfg.governance.managedGroups);
+      const groups = createSimulatedCloudIdentityGroupsClient({
+        [VIEWERS]: [],
+        [DEVELOPERS]: [],
+      });
+      for (const n of [1, 2]) await groups.addMember(VIEWERS, who(n));
+      await groups.addMember(DEVELOPERS, who(1));
+      /** What Google answers, beside the plain members: a test adds the odd ones. */
+      const extra: Record<string, unknown[]> = {};
+      const down = new Set<string>();
+      const writes = jest.fn();
+      const client: Pick<CloudIdentityGroupsClient, 'listMembers'> = {
+        listMembers: async group => {
+          if (down.has(group)) throw new Error('down');
+          return [
+            ...(await groups.listMembers(group)),
+            ...((extra[group] ?? []) as []),
+          ];
+        },
+      };
+      const accounts: Record<string, DirectoryActivity> = {};
+      const adoption = createAdoption({
+        store,
+        config: cfg,
+        groupsClient: client,
+        activityOf: async email => accounts[email] ?? 'active',
+        logger: mockServices.logger.mock(),
+        now: () => new Date(NOW),
+      });
+      const seats = async () =>
+        (await store.listSeats({}))
+          .map(s => `${s.groupId} ${s.userEmail}`)
+          .sort();
+      const confirm = async (exclude?: string[]) => {
+        const { digest } = await adoption.preview({});
+        return adoption.confirm(ADMIN, { digest, exclude });
+      };
+      return {
+        adoption,
+        store,
+        groups,
+        extra,
+        down,
+        accounts,
+        seats,
+        confirm,
+        writes,
+      };
+    }
+
+    it('lists who has no seat, against the caps, and changes nothing', async () => {
+      const h = await setup();
+      const preview = await h.adoption.preview({});
+      expect(preview.members).toEqual([
+        { groupId: DEV, email: who(1) },
+        { groupId: VIEW, email: who(1) },
+        { groupId: VIEW, email: who(2) },
+      ]);
+      expect(preview.severalGroups).toEqual([
+        { email: who(1), groupIds: [DEV, VIEW] },
+      ]);
+      expect(preview.groups).toContainEqual({
+        id: VIEW,
+        cap: 1,
+        held: 0,
+        toImport: 2,
+        over: 1,
+      });
+      expect(preview.tiers).toContainEqual({
+        id: 'viewer',
+        cap: 10,
+        held: 0,
+        toImport: 2,
+        over: 0,
+      });
+      expect(await h.seats()).toEqual([]);
+    });
+
+    it('lists apart, and gives no seat to, who is not a person of the organisation', async () => {
+      const h = await setup();
+      const odd = (email: string, type = 'USER') => ({
+        email,
+        type,
+        roles: ['MEMBER'],
+      });
+      h.extra[VIEWERS] = [
+        odd('nested@example.com', 'GROUP'),
+        odd('robot@example.com', 'SERVICE_ACCOUNT'),
+        odd('bot@<gcp-project-id>.iam.gserviceaccount.com'),
+        odd('partner@partner.test'),
+        odd('gone@example.com'),
+        odd('nobody@example.com'),
+      ];
+      h.accounts['gone@example.com'] = 'inactive';
+      h.accounts['nobody@example.com'] = 'unknown';
+      const preview = await h.adoption.preview({ tier: 'viewer' });
+      expect(preview.members.map(m => m.email)).toEqual([who(1), who(2)]);
+      expect(
+        Object.fromEntries(preview.leftOut.map(m => [m.email, m.reason])),
+      ).toEqual({
+        'nested@example.com': 'nested_group',
+        'robot@example.com': 'service_account',
+        'bot@<gcp-project-id>.iam.gserviceaccount.com': 'service_account',
+        'partner@partner.test': 'external_domain',
+        'gone@example.com': 'inactive_in_directory',
+        'nobody@example.com': 'unknown_to_directory',
+      });
+      await h.confirm();
+      expect((await h.seats()).filter(s => s.includes('gone'))).toEqual([]);
+      expect(await h.seats()).toHaveLength(3);
+    });
+
+    it('leaves to its request who has one open', async () => {
+      const h = await setup();
+      await h.store.insertRequest({
+        requestType: 'grant',
+        requesterEmail: who(2),
+        targetEmail: who(2),
+        groupId: VIEW,
+        justification: 'Dashboards',
+        status: 'queued',
+        createdAt: new Date(NOW).toISOString(),
+      });
+      const preview = await h.adoption.preview({ env: 'env-a' });
+      expect(preview.leftOut).toContainEqual({
+        groupId: VIEW,
+        email: who(2),
+        reason: 'request_open',
+      });
+    });
+
+    it.each([false, true])(
+      'gives each the seat of today, writes nothing elsewhere, audited (shadow mode: %s)',
+      async shadowMode => {
+        const h = await setup(shadowMode);
+        const add = jest.spyOn(h.groups, 'addMember');
+        const remove = jest.spyOn(h.groups, 'removeMember');
+        expect(await h.confirm()).toMatchObject({
+          changed: false,
+          imported: 3,
+        });
+        const seats = await h.store.listSeats({});
+        for (const seat of seats) {
+          expect(seat).toMatchObject({
+            source: 'import',
+            status: 'active',
+            provisionedAt: new Date(NOW).toISOString(),
+          });
+        }
+        expect(add).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+        expect(await knex(LOOKER_TABLES.outbox)).toEqual([]);
+        expect(await knex(LOOKER_TABLES.requests)).toEqual([]);
+        const audit = await knex(LOOKER_TABLES.audit).where({
+          action: 'looker.seat.import',
+        });
+        expect(audit).toHaveLength(3);
+        expect(audit[0].actor).toBe(ADMIN);
+        // Long unused before the import: nothing is said the day after.
+        const [seat] = seats;
+        expect(
+          evaluateInactivity(
+            {
+              ...seat,
+              lastLoginAt: new Date(NOW - 400 * DAY).toISOString(),
+              departed: false,
+            },
+            { graceDays: 0, warn1Days: 30, warn2Days: 45, reclaimDays: 60 },
+            NOW + DAY,
+          ).action,
+        ).toBe('none');
+      },
+    );
+
+    it('imports nothing when the list is no longer the one confirmed, and shows it again', async () => {
+      const h = await setup();
+      const { digest } = await h.adoption.preview({});
+      await h.groups.addMember(VIEWERS, who(3));
+      const result = await h.adoption.confirm(ADMIN, { digest });
+      expect(result).toMatchObject({ changed: true });
+      expect((result as any).preview.members).toHaveLength(4);
+      expect(await h.seats()).toEqual([]);
+    });
+
+    it('doubles nothing when run again', async () => {
+      const h = await setup();
+      const { digest } = await h.adoption.preview({});
+      const [a, b] = await Promise.all([
+        h.adoption.confirm(ADMIN, { digest }),
+        h.adoption.confirm(ADMIN, { digest }),
+      ]);
+      expect([a.changed, b.changed].sort()).toEqual([false, true]);
+      expect(await h.seats()).toHaveLength(3);
+      expect((await h.adoption.preview({})).members).toEqual([]);
+      expect(await h.confirm()).toMatchObject({ imported: 0 });
+      expect(await h.seats()).toHaveLength(3);
+    });
+
+    it('leaves out the accounts the administrator names', async () => {
+      const h = await setup();
+      expect(await h.confirm([who(1).toUpperCase()])).toMatchObject({
+        imported: 1,
+      });
+      expect(await h.seats()).toEqual([`${VIEW} ${who(2)}`]);
+    });
+
+    it('says which group could not be read, and imports the others', async () => {
+      const h = await setup();
+      h.down.add(DEVELOPERS);
+      expect((await h.adoption.preview({})).unreadGroups).toEqual([DEV]);
+      expect(await h.confirm()).toMatchObject({ imported: 2 });
+    });
+
+    it('undoes an import, but not what was requested or is being warned', async () => {
+      const h = await setup();
+      await h.confirm();
+      const warned = (await h.store.getSeat(VIEW, who(2)))!;
+      await h.store.updateMembership(warned.id, {
+        warn1SentAt: new Date(NOW).toISOString(),
+        status: 'idle_warned',
+      });
+      await h.store.insertMembership({
+        userEmail: who(3),
+        groupId: VIEW,
+        source: 'portal',
+        provisionedAt: new Date(NOW).toISOString(),
+        status: 'active',
+      });
+      expect(await h.adoption.undo(ADMIN, {})).toEqual({
+        removed: 2,
+        kept: [{ groupId: VIEW, email: who(2), reason: 'warned' }],
+      });
+      expect(await h.seats()).toEqual([
+        `${VIEW} ${who(2)}`,
+        `${VIEW} ${who(3)}`,
+      ]);
+      expect(
+        await knex(LOOKER_TABLES.audit).where({
+          action: 'looker.seat.import_undone',
+        }),
+      ).toHaveLength(2);
+    });
+  },
+);

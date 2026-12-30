@@ -24,6 +24,7 @@ import { createLookerAuditLog } from './database/auditLog';
 import { LookerStore } from './database/LookerStore';
 import { LOOKER_TABLES, migrateLatest } from './database/migrations';
 import { AccessService, type DirectoryActivity } from './service/AccessService';
+import { createAdoption } from './service/adoption';
 import { startJob } from './service/jobs';
 import { createLiveLookerApiClient } from './looker/liveClient';
 import {
@@ -306,6 +307,19 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
             store,
             audit,
             service,
+            adoption: createAdoption({
+              store,
+              config: cfg,
+              groupsClient: listedIn(
+                groupsClient,
+                cfg.providers.cloudIdentity === 'google' &&
+                  deps.gcpCore.settings.clientsMode !== 'simulated'
+                  ? telemetry
+                  : undefined,
+              ),
+              activityOf,
+              logger,
+            }),
             knex,
             health: () => health,
             writesRefused,

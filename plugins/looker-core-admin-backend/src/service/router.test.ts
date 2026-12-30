@@ -21,6 +21,7 @@ import { LookerStore } from '../database/LookerStore';
 import { LOOKER_TABLES, migrateLatest } from '../database/migrations';
 import { AccessService } from './AccessService';
 import { createMembershipWriter } from './membershipWriter';
+import { createAdoption } from './adoption';
 import { createRouter } from './router';
 
 jest.setTimeout(60_000);
@@ -259,6 +260,13 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       store,
       audit,
       service,
+      adoption: createAdoption({
+        store,
+        config: cfg,
+        groupsClient: groups,
+        activityOf: async () => 'active',
+        logger,
+      }),
       knex,
       health: () => opts.health ?? 'ok',
       ...(opts.inactivityOff
@@ -273,6 +281,56 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     const app = express().use('/api/looker-core-admin', router);
     return { app, router, store, groups, permissions, knex };
   }
+
+  it('takes over the members on the list confirmed, for an administrator only (#112)', async () => {
+    const refused = await setup({
+      allowed: ALL.filter(p => p !== 'looker.admin.manage'),
+    });
+    const path = '/api/looker-core-admin/v1/admin/adoption';
+    for (const res of [
+      await request(refused.app).get(path).set(as('user-009')),
+      await request(refused.app).post(path).set(as('user-009')).send({}),
+      await request(refused.app)
+        .post(`${path}/undo`)
+        .set(as('user-009'))
+        .send({}),
+    ]) {
+      expect(res.status).toBe(403);
+    }
+
+    const h = await setup();
+    await h.groups.addMember(
+      'looker-alpha-viewers@example.com',
+      'user-001@example.com',
+    );
+    const preview = await request(h.app).get(path).set(as('user-009'));
+    expect(preview.status).toBe(200);
+    expect(preview.body.members).toEqual([
+      { groupId: VIEW, email: 'user-001@example.com' },
+    ]);
+    const stale = await request(h.app)
+      .post(path)
+      .set(as('user-009'))
+      .send({ digest: '0'.repeat(64) });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error.code).toBe('LIST_CHANGED');
+    expect(stale.body.preview.members).toHaveLength(1);
+    const done = await request(h.app)
+      .post(path)
+      .set(as('user-009'))
+      .send({ digest: preview.body.digest });
+    expect([done.status, done.body.imported]).toEqual([200, 1]);
+    const undone = await request(h.app)
+      .post(`${path}/undo`)
+      .set(as('user-009'))
+      .send({});
+    expect(undone.body).toEqual({ removed: 1, kept: [] });
+    const bad = await request(h.app)
+      .post(path)
+      .set(as('user-009'))
+      .send({ digest: 'x' });
+    expect(bad.status).toBe(400);
+  });
 
   it('gives a warned person the date they were told, and not the rest of the record', async () => {
     const { app, store } = await setup();
@@ -1129,6 +1187,22 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       app: (await setup({ health: 'degraded' })).app,
     });
     await call('post', '/v1/requests', { body: {} });
+    await h.groups.addMember(
+      'looker-alpha-developers@example.com',
+      'user-008@example.com',
+    );
+    await h.groups.addMember(
+      'looker-alpha-developers@example.com',
+      'partner@partner.test',
+    );
+    const read = await call('get', '/v1/admin/adoption');
+    await call('post', '/v1/admin/adoption', {
+      body: { digest: '0'.repeat(64) },
+    });
+    await call('post', '/v1/admin/adoption', {
+      body: { digest: read.digest },
+    });
+    await call('post', '/v1/admin/adoption/undo', { body: {} });
 
     expect([...seen].sort()).toEqual(
       Object.entries(openapi.paths)

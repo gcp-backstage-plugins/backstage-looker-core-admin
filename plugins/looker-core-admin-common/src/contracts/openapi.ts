@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import {
   accessRequestSchema,
+  adoptionConfirmBodySchema,
+  adoptionPreviewSchema,
+  adoptionResponseSchema,
+  adoptionScopeSchema,
+  adoptionUndoResponseSchema,
   approveRequestBodySchema,
   auditQuerySchema,
   auditResponseSchema,
@@ -166,6 +171,36 @@ const routes: Array<['get' | 'post', string, Operation]> = [
       permission: 'looker.admin.manage',
       body: cancelRequestBodySchema,
       response: accessRequestSchema,
+    },
+  ],
+  [
+    'get',
+    '/v1/admin/adoption',
+    {
+      summary: 'Who already has access and no seat',
+      permission: 'looker.admin.manage',
+      query: adoptionScopeSchema,
+      response: adoptionPreviewSchema,
+    },
+  ],
+  [
+    'post',
+    '/v1/admin/adoption',
+    {
+      summary: 'Give a seat to the members of the list confirmed',
+      permission: 'looker.admin.manage',
+      body: adoptionConfirmBodySchema,
+      response: adoptionResponseSchema,
+    },
+  ],
+  [
+    'post',
+    '/v1/admin/adoption/undo',
+    {
+      summary: 'Forget the imported seats',
+      permission: 'looker.admin.manage',
+      body: adoptionScopeSchema,
+      response: adoptionUndoResponseSchema,
     },
   ],
   [
