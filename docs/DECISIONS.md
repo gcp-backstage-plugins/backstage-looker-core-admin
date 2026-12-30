@@ -69,7 +69,8 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   by default and can be turned off; a seat is removed after two readings in a row, at two runs, say its account is
   inactive, the second at least an hour after the first; the departures of 24 hours may not pass 10 % of the seats of one environment or of all seats, three a day
   always passing; nothing is removed on a run cut by its time, nor when the directory cannot confirm more than a fifth
-  of the holders (and more than one). An account the directory cannot confirm, or does not know, is never removed.
+  of the holders (and more than one). An account the directory cannot confirm, or does not know, is never removed. In shadow mode nothing is filed, and all of
+  this is looked at again before every write of a departure.
 - `looker.adopt.choices` (#112, proposed 2026-12-30): direct members only; nested groups, service accounts, accounts
   outside the domains, inactive or unknown in the directory, or with an open request are listed and get no seat; one
   person in several groups gets a seat in each; a cap already passed removes nobody; idle days count from the day of the

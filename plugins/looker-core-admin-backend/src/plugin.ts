@@ -31,7 +31,12 @@ import {
   createLookerSimulation,
   createSimulatedLookerApiClient,
 } from './looker/simulator';
-import { runLookerSync, SYNC_JOB, type SyncDeps } from './service/lookerSync';
+import {
+  createDepartureCheck,
+  runLookerSync,
+  SYNC_JOB,
+  type SyncDeps,
+} from './service/lookerSync';
 import {
   ACTIVITY_JOB,
   runLookerActivity,
@@ -185,6 +190,12 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           activityOf: activityFor(cfg, deps.gcpCore, telemetry),
           logger,
           notify: createNoticeWriter(cfg),
+          departureStands: createDepartureCheck({
+            store,
+            config: cfg,
+            activityOf: activityFor(cfg, deps.gcpCore, telemetry),
+            writesRefused,
+          }),
           stillUnused: createRemovalRecheck({
             store,
             config: cfg,
@@ -199,6 +210,7 @@ export const lookerCoreAdminPlugin = createBackendPlugin({
           startJob({ knex, store, logger }, SYNC_JOB, trigger, actor, () =>
             runLookerSync({
               store,
+              writesRefused,
               service,
               config: cfg,
               groupsClient: listedIn(

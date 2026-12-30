@@ -8,7 +8,12 @@ import { LOOKER_TABLES, migrateLatest } from '../database/migrations';
 import type { LookerApiClient, LookerUser } from '../looker/types';
 import { AccessService, type DirectoryActivity } from './AccessService';
 import { startJob } from './jobs';
-import { ACTIVITY_ROW_LIMIT, runLookerSync, type SyncDeps } from './lookerSync';
+import {
+  ACTIVITY_ROW_LIMIT,
+  createDepartureCheck,
+  runLookerSync,
+  type SyncDeps,
+} from './lookerSync';
 import { createMembershipWriter } from './membershipWriter';
 
 jest.setTimeout(60_000);
@@ -179,6 +184,12 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
       config,
       logger,
       activityOf,
+      departureStands: createDepartureCheck({
+        store,
+        config,
+        activityOf,
+        now: () => new Date(clock.now),
+      }),
       now: () => new Date(clock.now),
       writer: createMembershipWriter({
         groupsClient: groups,
@@ -508,9 +519,8 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
     await twice(h);
     expect(removed).not.toHaveBeenCalled();
     expect(await h.seats()).toHaveLength(3);
-    expect(await h.store.listRequests({ statuses: ['approved'] })).toHaveLength(
-      1,
-    );
+    // Nothing waits to be written when shadow mode goes off.
+    expect(await h.store.listRequests({})).toEqual([]);
   });
 
   it('writes nothing and fails when more would be removed than the ceiling', async () => {

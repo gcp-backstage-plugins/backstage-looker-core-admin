@@ -82,6 +82,13 @@ export interface AccessServiceOptions {
    * number of times.
    */
   stillUnused: (removal: StoredRequest, deadline?: number) => Promise<SeatUse>;
+  /**
+   * Looked at before every write of a departure, the first as the retries: `stands` writes it, `unknown` leaves it
+   * for a later retry, `not` closes it without writing.
+   */
+  departureStands?: (
+    removal: StoredRequest,
+  ) => Promise<'stands' | 'unknown' | 'not'>;
   /** Tells people of a change, inside its transaction. */
   notify?: (
     tx: LookerStore,
@@ -1056,11 +1063,20 @@ export class AccessService {
     request: StoredRequest,
     actor: string,
   ): Promise<StoredRequest> {
+    const departure =
+      !request.undoes &&
+      (await this.o.store.removalCause(request.id)) === 'departure'
+        ? await this.o.departureStands?.(request)
+        : undefined;
+    if (departure === 'unknown') return request;
     const check = await this.locked<BeforeAdd>(
       request.groupId,
       async ({ tx }) => {
         const r = await tx.getRequest(request.id);
         if (r?.status !== 'approved') return { done: r ?? request };
+        if (departure === 'not') {
+          return this.rejectBySystem(tx, r, 'DEPARTURE_NOT_CONFIRMED', actor);
+        }
         // A removal that takes an add back never removes somebody who holds a seat by now (#41).
         if (r.undoes && (await tx.getSeat(r.groupId, r.targetEmail))) {
           return this.rejectBySystem(tx, r, 'SUPERSEDED', actor);

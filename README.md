@@ -59,6 +59,9 @@ come from GitHub (nothing is on npm yet), pinned to this commit, the one recomme
 c2c5829c428a22cd9897a4a33234a96141fa3b48
 ```
 
+**This commit is older than what this page describes**: it has neither the plugin page nor the scheduled jobs, the
+e-mails or the takeover of existing members, which come with the next recommended commit.
+
 It is the `<sha>` of [Install from GitHub](HOW_TO_INTEGRATE.md#install-from-github); the whole playbook is
 [HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md). The plugin starts in **shadow mode**: it changes nothing in Google Groups until you
 switch it off.

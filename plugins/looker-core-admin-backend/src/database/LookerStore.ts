@@ -432,6 +432,24 @@ export class LookerStore {
     return Number(row?.n ?? 0);
   }
 
+  /** Whether a removal of this account from this group was held back by shadow mode since `since`. */
+  async wasHeldByShadow(
+    target: string,
+    groupId: string,
+    since: string,
+  ): Promise<boolean> {
+    const row = await this.db(T.audit)
+      .where({
+        action: 'looker.membership.remove',
+        target: normalizeEmail(target),
+        group_id: groupId,
+        dry_run: true,
+      })
+      .where('occurred_at', '>=', since)
+      .first();
+    return !!row;
+  }
+
   async appendAudit(entry: AuditEntry): Promise<void> {
     await createLookerAuditLog(this.db).append(entry);
   }

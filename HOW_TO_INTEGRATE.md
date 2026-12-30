@@ -164,6 +164,9 @@ Departed users are reported (`departed_user`) and their seats removed through th
   (`removal_ceiling`).
 - **Not on a doubtful directory.** When it cannot confirm more than a fifth of the holders (and more than one), nobody
   is removed and the run is recorded as failed (`directory_in_error`).
+- **Looked at again before every write**, the first as the retries: the setting, the environment's shadow mode, the
+  directory and the two readings. What no longer holds is closed, never written (`DEPARTURE_NOT_CONFIRMED`); while the
+  directory does not answer, it waits. In shadow mode nothing is filed: the run says `wouldRemove`.
 - A run cut by its time removes nothing either. An account the directory cannot confirm is never removed; gcp-core's `catalog` directory never reports anybody as inactive.
 
 The reporting summary gives, beside the seats, the members of the managed groups who have none and what they would cost
@@ -229,6 +232,22 @@ DROP TABLE looker_notification_outbox;
 ALTER TABLE looker_access_requests DROP COLUMN removal_cause;
 DELETE FROM looker_knex_migrations WHERE name = '20261226000001_notification_outbox';
 ```
+
+### When shadow mode goes off
+
+In shadow mode (the plugin's, gcp-core's or an environment's) nothing is written to Google and no e-mail is queued. What
+is recorded meanwhile, and what happens to it once writes are on:
+
+| Recorded in shadow mode | Once shadow mode is off |
+|---|---|
+| An access asked and approved (`approved`, "Approved, not applied") | **Written** by the next sync: somebody asked for it. Its account is checked again |
+| A request in the waiting list | Stays there, served when a seat frees |
+| A removal somebody asked for (their own seat, a manager, an administrator) | **Written** by the next sync. It cannot be cancelled: do not ask for a removal you do not want |
+| A replacement | **Written** by the next sync: the incoming account is added, then the outgoing one removed |
+| A departure | **Nothing is filed**: the job run says `wouldRemove`. One filed in shadow mode by an earlier version is closed (`DEPARTURE_NOT_CONFIRMED`), never written |
+| Inactivity | No warning is recorded and nobody is removed; the delays start once writes are on |
+| Seats imported ("A Looker already in use") | Nothing is written for them; from then on they are seats like any other |
+| E-mails | None is queued, so none leaves later |
 
 ### A Looker already in use
 

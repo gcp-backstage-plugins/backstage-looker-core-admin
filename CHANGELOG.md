@@ -7,15 +7,25 @@ the date they reached `master` (UTC). Pending entries are in [changelog.d/](chan
 
 For the next recommended commit, on top of what each entry of [changelog.d/](changelog.d/README.md) says:
 
+**New configuration keys go in the same deployment as the upgrade, never before**: the former version refuses a key it
+does not know and does not start.
+
 - **Departures are now taken back by default.** The seat of an account your directory says inactive is removed after
-  two readings. To keep them only reported, as before, set `lookerCoreAdmin.sync.offboardDeparted: false` before you
-  upgrade.
+  two readings. To keep them only reported, as before, set `lookerCoreAdmin.sync.offboardDeparted: false`.
 - **Seats never used now follow the idle rule**, counted from the day they were given, where the inactivity is on. To
   leave them alone, as before, set `lookerCoreAdmin.inactivity.reclaimNeverSignedIn: false`.
 - **An idle seat is taken back only while a cap keeps a request waiting**: with no `seatCap` or `globalSeatCap`, none
   is.
 - **Upgrade in shadow mode first** (`lookerCoreAdmin.shadowMode: true`): nothing is written to Google, and the job runs
-  and the drift page show what would be.
+  and the drift page show what would be. Read what shadow mode records and what is written once it is off
+  ([guide](HOW_TO_INTEGRATE.md#when-shadow-mode-goes-off)).
+- **E-mails about requests are on** once `gcpCore.notifications` is configured and shadow mode is off.
+- **Three database migrations.** Going back to the former version needs the statements of the guide
+  ([sync reads](HOW_TO_INTEGRATE.md#the-scheduled-sync), [e-mails](HOW_TO_INTEGRATE.md#e-mails),
+  [inactivity](HOW_TO_INTEGRATE.md#inactive-seats)).
+- **The pages use `@backstage/ui`**: your app imports `@backstage/ui/css/styles.css` once.
+- **Taking over the people who already have access is offered, never automatic.**
+- **No new permission.**
 
 ## 2026-12-25
 
