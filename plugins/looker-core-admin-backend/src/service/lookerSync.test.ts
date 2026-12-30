@@ -706,6 +706,7 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
       const h = await setup({ moreSeats: 9, directory: inactive(1, 2) });
       const first = await h.run();
       expect(first.summary.offboarding).toMatchObject({ removalsFiled: 0 });
+      expect(envOf(first).seats.awaitingSecondReading).toBe(2);
       expect(await h.seats()).toHaveLength(12);
       const second = await h.run();
       expect(second.summary.offboarding).toMatchObject({ removalsFiled: 2 });

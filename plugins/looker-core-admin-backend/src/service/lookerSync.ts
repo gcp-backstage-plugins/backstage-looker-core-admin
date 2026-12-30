@@ -299,6 +299,8 @@ export interface EnvironmentSummary {
     activityRead: number;
     activityNotRead: number;
     departed: number;
+    /** Accounts read as inactive for the first time: nothing is removed on one reading. */
+    awaitingSecondReading: number;
     unconfirmed: number;
     /** Holders the directory was not asked about, for lack of time. */
     notLookedUp: number;
@@ -433,6 +435,7 @@ async function syncEnvironment(
       .filter(f => f.type === 'departed_user' && f.details.inactive === true)
       .map(f => f.subjectEmail),
   );
+  const first = [...inactive].filter(e => !readBefore.has(e)).length;
   departed.push(
     ...seats.filter(
       s => inactive.has(s.userEmail) && readBefore.has(s.userEmail),
@@ -553,6 +556,7 @@ async function syncEnvironment(
       activityRead,
       activityNotRead: seats.length - activityRead,
       departed: inactive.size,
+      awaitingSecondReading: first,
       unconfirmed: unknown.size,
       notLookedUp: notLookedUp.size,
     },

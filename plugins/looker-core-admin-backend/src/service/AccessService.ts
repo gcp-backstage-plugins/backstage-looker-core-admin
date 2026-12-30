@@ -10,6 +10,7 @@ import {
   planPromotions,
   planReplacement,
   seatAvailability,
+  type SeatState,
   type CreateRequestBody,
   type LookerCoreAdminConfig,
   type ManagedGroup,

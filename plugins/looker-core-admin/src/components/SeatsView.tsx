@@ -202,8 +202,9 @@ export function SeatsView(props: { context: LookerContext }) {
             </>
           )}
           <Text as="p">
-            For a seat warned for inactivity, the CSV export gives the first day
-            it may be removed.
+            An unused seat is taken back only while a seat cap keeps a request
+            waiting. For a seat warned for that, the CSV export gives the first
+            day it may be removed.
           </Text>
           <Flex gap="3" style={{ flexWrap: 'wrap' }}>
             <CsvExportButton

@@ -8,6 +8,7 @@ import {
   renderPage,
   violations,
 } from '../__testUtils__/testData';
+import { runLines } from './RunResult';
 
 const row = (key: string, seats: number) => ({
   key,
@@ -173,6 +174,31 @@ describe('Administration', () => {
     expect(result).toHaveTextContent('prod: not reached');
     expect(result).toHaveTextContent('3 accounts gone from the directory');
     expect(result).toHaveTextContent('6 removals filed');
+    expect(
+      screen.getByText(/takes back the seats of the accounts gone/),
+    ).toBeInTheDocument();
+  });
+
+  it('says why departed accounts still hold their seats', () => {
+    const lines = runLines(
+      run({
+        summary: {
+          environments: [{ env: 'dev', seats: { awaitingSecondReading: 2 } }],
+          offboarding: {
+            enabled: true,
+            removalsFiled: 0,
+            skipped: 'directory_in_error',
+          },
+        },
+      }),
+      context(),
+    );
+    expect(lines).toContain(
+      'No removal filed: the directory did not confirm too many accounts.',
+    );
+    expect(lines).toContain(
+      '2 accounts read as gone for the first time: removed if the next read says so again.',
+    );
   });
 
   it('says that an empty drift list proves nothing before anything was read', async () => {
