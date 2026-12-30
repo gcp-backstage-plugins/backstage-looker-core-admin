@@ -44,6 +44,8 @@ The plugin page is `/looker-core`. Screenshots with sample data.
 
 <img src="docs/images/approvals.png" width="100%" alt="Approvals: the requests waiting for your decision, each with who asks and why, the seats taken against the cap, and buttons to approve or reject">
 
+<img src="docs/images/admin.png" width="100%" alt="Administration: seats by tier against their cap with the monthly cost, the members without a seat, then the seats and cost by team, cost centre and environment, with CSV and JSON exports; other parts show the waiting requests, drift and the audit log">
+
 ## Install
 
 **Needs** Backstage 1.58 (1.57 with one more line), PostgreSQL, Yarn 4 and Node `^24.15.0 || ^26.13.0`. The packages
@@ -75,8 +77,8 @@ All changes and what to do when you upgrade: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it changes, concretely
 
-This table is the goal. Not built yet: the Scaffolder templates' actions and the dashboard. Inactivity reclamation is off,
-and in a shadow mode of its own, until you switch it on ([playbook](HOW_TO_INTEGRATE.md#inactive-seats)). A scheduled job reads the groups, Looker and the directory, and access requests are told by e-mail.
+This table is the goal. Not built yet: the Scaffolder templates' actions. Inactivity reclamation is off,
+and in a shadow mode of its own, until you switch it on ([playbook](HOW_TO_INTEGRATE.md#inactive-seats)). A scheduled job reads the groups, Looker and the directory, and access requests are told by e-mail. The dashboard is at `/looker-core`.
 
 | Without it | With it |
 |---|---|
@@ -118,7 +120,7 @@ The path of a request for a seat (grant). Pre-alpha: it goes through the REST AP
 
 | Part | Role today |
 |---|---|
-| `looker-core-admin-backend` | `src/service/`: REST API, access service, membership writer. `src/database/`: migrations, store and audit log on PostgreSQL. `src/looker/`: read-only Looker API client and simulator, **not connected yet** |
+| `looker-core-admin-backend` | `src/service/`: REST API, access service, membership writer. `src/database/`: migrations, store and audit log on PostgreSQL. `src/looker/`: read-only Looker API client and simulator |
 | `looker-core-admin-common` | Configuration reader, API contracts, permissions and pure engines, imported by the backend and the frontend |
 | `looker-core-admin` | Frontend plugin: the page at `/looker-core`, for both frontend systems |
 | `scaffolder-backend-module-looker-core-admin` | Scaffolder module: registered, **no action yet** |

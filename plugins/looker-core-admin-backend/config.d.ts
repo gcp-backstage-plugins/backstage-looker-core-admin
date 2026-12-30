@@ -166,6 +166,12 @@ export interface Config {
       orphanGraceDays?: number;
     };
 
+    /**
+     * The currency of the unit costs, said after the amounts (for example `EUR`). Nothing is converted.
+     * @visibility backend
+     */
+    currency?: string;
+
     /** Which events are told by e-mail, through `gcpCore.notifications`; all by default. */
     notifications?: {
       events?: {

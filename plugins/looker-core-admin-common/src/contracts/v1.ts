@@ -266,6 +266,8 @@ export const healthResponseSchema = z.looseObject({
  */
 export const contextResponseSchema = z.looseObject({
   shadowMode: z.boolean(),
+  /** The label of the unit costs (`lookerCoreAdmin.currency`), when one is configured. */
+  currency: z.string().optional(),
   minJustificationLength: z.number().int(),
   environments: z.array(
     z.looseObject({
@@ -381,6 +383,9 @@ export const reportingSummaryResponseSchema = z.looseObject({
   totals: seatRowSchema,
 });
 
+/** @public */
+export type SummaryResponse = z.infer<typeof reportingSummaryResponseSchema>;
+
 /** `GET /v1/drift`: open findings. @public */
 export const driftResponseSchema = z.looseObject({
   items: z.array(
@@ -425,10 +430,16 @@ export const jobRunSchema = z.looseObject({
   /** What the run read, did and could not read; counts, never an address. */
   summary: z.record(z.string(), z.unknown()).optional(),
 });
+/** @public */
+export type JobRunDto = z.infer<typeof jobRunSchema>;
 /** `GET /v1/admin/jobs`: the latest runs. @public */
 export const jobRunsResponseSchema = z.looseObject({
   items: z.array(jobRunSchema),
 });
+/** @public */
+export type AuditPage = z.infer<typeof auditResponseSchema>;
+/** @public */
+export type DriftResponse = z.infer<typeof driftResponseSchema>;
 
 /** `POST /v1/admin/sync`: the job run started ("Run now", SUITE.md §5 Jobs). @public */
 export const syncResponseSchema = z.looseObject({ jobRunId: z.string() });
