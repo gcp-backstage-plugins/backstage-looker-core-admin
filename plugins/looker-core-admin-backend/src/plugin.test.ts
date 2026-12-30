@@ -164,6 +164,36 @@ describe('lookerCoreAdminPlugin', () => {
         expect(me.body.email).toBe('user-001@example.com');
       });
 
+      it('says why a signed-in person without a catalog e-mail is refused, unlike an expired session', async () => {
+        const nameless = {
+          ...userEntity,
+          metadata: { name: 'nameless', namespace: 'default' },
+          spec: { memberOf: [] },
+        };
+        const { server } = await start(undefined, [userEntity, nameless]);
+        const me = () => request(server).get('/api/looker-core-admin/v1/me');
+        const res = await me().set(
+          'Authorization',
+          mockCredentials.user.header('user:default/nameless'),
+        );
+        expect([
+          res.status,
+          res.body.error.code,
+          res.body.error.message,
+        ]).toEqual([
+          401,
+          'UNAUTHENTICATED',
+          'The signed-in user has no e-mail in the catalog (spec.profile.email)',
+        ]);
+        // An object, not the list of refused fields that other answers carry.
+        expect(res.body.error.details).toEqual({
+          userEntityRef: 'user:default/nameless',
+        });
+        const refused = await me().set('Authorization', 'Bearer expired');
+        expect(refused.status).toBe(401);
+        expect(refused.body.error.message).not.toContain('spec.profile.email');
+      });
+
       it('creates a request end to end in shadow mode: approved, nothing written', async () => {
         const { server } = await start();
         const res = await request(server)

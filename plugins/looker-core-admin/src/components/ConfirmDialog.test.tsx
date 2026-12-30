@@ -1,6 +1,7 @@
 import { renderInTestApp } from '@backstage/test-utils';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { noEmail } from '../__testUtils__/testData';
 import { ConfirmDialog } from './ConfirmDialog';
 
 jest.setTimeout(30_000);
@@ -46,5 +47,15 @@ describe('ConfirmDialog', () => {
     expect(within(h.dialog).getByRole('alert')).toHaveTextContent('lost');
     await userEvent.click(h.button('Cancel'));
     expect(h.onClose).toHaveBeenCalledWith(true);
+  });
+
+  it('shows the message of an answer whose details are no list', async () => {
+    const h = await open(async () => {
+      throw noEmail();
+    });
+    await userEvent.click(h.button('Do it'));
+    expect(within(h.dialog).getByRole('alert')).toHaveTextContent(
+      'has no e-mail in the catalog',
+    );
   });
 });
