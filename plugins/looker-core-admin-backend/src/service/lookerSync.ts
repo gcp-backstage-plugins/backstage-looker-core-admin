@@ -37,6 +37,8 @@ import type { JobResult } from './jobs';
 
 export const SYNC_JOB = 'looker-sync';
 const ACTOR = `system:${SYNC_JOB}`;
+/** How long after the first reading the second one counts. Proposed. */
+export const DEPARTURE_READING_GAP_MS = 3_600_000;
 /** The time the retries of one run have to look again at Looker. */
 const RETRY_BUDGET_MS = 5 * 60_000;
 const DAY_MS = 86_400_000;
@@ -591,8 +593,6 @@ interface Departures {
  * How many departures a day always passes, however few the seats: a team of twelve loses two people. Proposed.
  */
 export const DEPARTURE_FLOOR = 3;
-/** How long after the first reading the second one counts. Proposed. */
-export const DEPARTURE_READING_GAP_MS = 3_600_000;
 /** Over this share of the holders unconfirmed by the directory, nobody is removed. Proposed. */
 export const DIRECTORY_DOUBT_SHARE = 0.2;
 

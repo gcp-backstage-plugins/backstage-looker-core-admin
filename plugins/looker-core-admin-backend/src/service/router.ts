@@ -404,7 +404,9 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
         const groups = await o.store.listGroups({});
         const behind = (groupId: string) => {
           const tier = groups.find(g => g.id === groupId)?.roleTier;
-          return over.some(c => c.id === (c.scope === 'group' ? groupId : tier));
+          return over.some(
+            c => c.id === (c.scope === 'group' ? groupId : tier),
+          );
         };
         presented = presented.map(r =>
           r.status === 'queued' && behind(r.groupId)
