@@ -275,7 +275,9 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
         store,
         config: cfg,
         groupsClient: groups,
-        activityOf: async () => 'active',
+        activitiesOf: async emails =>
+          new Map(emails.map(e => [e, 'active' as const])),
+        knex,
         logger,
       }),
       knex,
@@ -300,6 +302,10 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
     const path = '/api/looker-core-admin/v1/admin/adoption';
     for (const res of [
       await request(refused.app).get(path).set(as('user-009')),
+      await request(refused.app)
+        .post(`${path}/prepare`)
+        .set(as('user-009'))
+        .send({}),
       await request(refused.app).post(path).set(as('user-009')).send({}),
       await request(refused.app)
         .post(`${path}/undo`)
@@ -314,23 +320,46 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       'looker-alpha-viewers@example.com',
       'user-001@example.com',
     );
-    const preview = await request(h.app).get(path).set(as('user-009'));
-    expect(preview.status).toBe(200);
-    expect(preview.body.members).toEqual([
+    const settled = async () => {
+      for (let i = 0; i < 200; i += 1) {
+        const res = await request(h.app).get(path).set(as('user-009'));
+        if (res.body.state !== 'running') return res.body;
+        await new Promise(r => setTimeout(r, 50));
+      }
+      throw new Error('the run did not end');
+    };
+    const started = await request(h.app)
+      .post(`${path}/prepare`)
+      .set(as('user-009'))
+      .send({});
+    expect(started.status).toBe(202);
+    const { preview } = await settled();
+    expect(preview.members).toEqual([
       { groupId: VIEW, email: 'user-001@example.com' },
     ]);
+    // The list holds names: not for who reads the job runs.
+    const runs = await request(h.app)
+      .get('/api/looker-core-admin/v1/admin/jobs')
+      .set(as('user-009'));
+    expect(JSON.stringify(runs.body)).not.toContain('user-001@example.com');
+    const one = await request(h.app)
+      .get(`/api/looker-core-admin/v1/admin/jobs/${started.body.id}`)
+      .set(as('user-009'));
+    expect(one.body.summary.preview).toBeUndefined();
     const stale = await request(h.app)
       .post(path)
       .set(as('user-009'))
       .send({ digest: '0'.repeat(64) });
-    expect(stale.status).toBe(409);
-    expect(stale.body.error.code).toBe('LIST_CHANGED');
-    expect(stale.body.preview.members).toHaveLength(1);
+    expect([stale.status, stale.body.error.code]).toEqual([
+      409,
+      'LIST_CHANGED',
+    ]);
     const done = await request(h.app)
       .post(path)
       .set(as('user-009'))
-      .send({ digest: preview.body.digest });
-    expect([done.status, done.body.imported]).toEqual([200, 1]);
+      .send({ digest: preview.digest });
+    expect(done.status).toBe(202);
+    expect(await settled()).toMatchObject({ state: 'done', imported: 1 });
     const undone = await request(h.app)
       .post(`${path}/undo`)
       .set(as('user-009'))
@@ -1442,12 +1471,18 @@ describe.each(databases.eachSupportedId())('REST v1 on %p', databaseId => {
       'looker-alpha-developers@example.com',
       'partner@partner.test',
     );
-    const read = await call('get', '/v1/admin/adoption');
+    await call('get', '/v1/admin/adoption');
     await call('post', '/v1/admin/adoption', {
       body: { digest: '0'.repeat(64) },
     });
+    await call('post', '/v1/admin/adoption/prepare', { body: {} });
+    let read: any;
+    for (let i = 0; i < 200 && read?.state !== 'prepared'; i += 1) {
+      await new Promise(r => setTimeout(r, 50));
+      read = await call('get', '/v1/admin/adoption');
+    }
     await call('post', '/v1/admin/adoption', {
-      body: { digest: read.digest },
+      body: { digest: read.preview.digest },
     });
     await call('post', '/v1/admin/adoption/undo', { body: {} });
 

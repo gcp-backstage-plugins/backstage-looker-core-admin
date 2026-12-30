@@ -5,6 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { LoggerService } from '@backstage/backend-plugin-api';
+import type { Knex } from 'knex';
 import type { CloudIdentityGroupsClient } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
   isAllowedUserEmail,
@@ -12,21 +13,40 @@ import {
   type AdoptionLeftOut,
   type AdoptionPreview,
   type AdoptionScope,
+  type AdoptionState,
   type LookerCoreAdminConfig,
   type ManagedGroup,
 } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
-import type { LookerStore } from '../database/LookerStore';
+import type { JobRun, LookerStore } from '../database/LookerStore';
 import type { DirectoryActivity } from './AccessService';
 import { seatState } from './demand';
+import { startJob } from './jobs';
 
-/** Accounts asked of the directory at the same time. */
-const LOOKUPS_IN_PARALLEL = 10;
+/** Accounts asked of the directory in one grouped call; the provider bounds how many at once. */
+export const LOOKUP_BATCH = 200;
+export const ADOPTION_JOB = 'looker-adoption';
+/** A run still `running` after this died with its process. */
+const RUN_LOST_MS = 30 * 60_000;
+
+/** An import that cannot be started: the page reads the state again. */
+export class AdoptionRefused extends Error {
+  constructor(
+    readonly code: 'LIST_CHANGED' | 'ALREADY_IMPORTED' | 'ADOPTION_RUNNING',
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 export interface AdoptionDeps {
   store: LookerStore;
   config: LookerCoreAdminConfig;
   groupsClient: Pick<CloudIdentityGroupsClient, 'listMembers'>;
-  activityOf: (email: string) => Promise<DirectoryActivity>;
+  /** The directory, asked about many accounts at once; an account it does not answer for is unconfirmed. */
+  activitiesOf: (
+    emails: string[],
+  ) => Promise<ReadonlyMap<string, DirectoryActivity>>;
+  knex: Knex;
   logger: LoggerService;
   now?: () => Date;
 }
@@ -71,14 +91,17 @@ export function createAdoption(o: AdoptionDeps) {
       .sort((a, b) => (a.id < b.id ? -1 : 1));
 
   async function directory(emails: string[]) {
-    const queue = [...new Set(emails)];
+    const all = [...new Set(emails)];
     const known = new Map<string, DirectoryActivity>();
-    const worker = async () => {
-      for (let e = queue.pop(); e; e = queue.pop()) {
-        known.set(e, await o.activityOf(e).catch(() => 'unknown' as const));
+    for (let i = 0; i < all.length; i += LOOKUP_BATCH) {
+      const some = all.slice(i, i + LOOKUP_BATCH);
+      const answers = await o
+        .activitiesOf(some)
+        .catch(() => new Map<string, DirectoryActivity>());
+      for (const email of some) {
+        known.set(email, answers.get(email) ?? 'unknown');
       }
-    };
-    await Promise.all(Array.from({ length: LOOKUPS_IN_PARALLEL }, worker));
+    }
     return known;
   }
 
@@ -107,9 +130,9 @@ export function createAdoption(o: AdoptionDeps) {
     for (const tier of Object.values(o.config.tiers)) {
       const inTier = groups.filter(g => g.roleTier === tier.id);
       if (!inTier.length) continue;
-      const state = await seatState(o.store, tier);
+      const seats = await seatState(o.store, tier);
       const held = (id: string) =>
-        state.activeSeats.filter(s => s.groupId === id).length;
+        seats.activeSeats.filter(s => s.groupId === id).length;
       for (const g of inTier) {
         out.groups.push(line(g.id, g.seatCap, held(g.id), [g.id]));
       }
@@ -117,7 +140,7 @@ export function createAdoption(o: AdoptionDeps) {
         line(
           tier.id,
           tier.globalSeatCap,
-          state.activeSeats.length,
+          seats.activeSeats.length,
           inTier.map(g => g.id),
         ),
       );
@@ -292,7 +315,115 @@ export function createAdoption(o: AdoptionDeps) {
     });
   }
 
-  return { preview, confirm, undo };
+  /** The runs that did something, newest first; one skipped for another says nothing. */
+  const runs = async () =>
+    (await o.store.listJobRuns(10, ADOPTION_JOB)).filter(
+      r => r.outcome !== 'skipped',
+    );
+
+  const viewOf = (run: JobRun): AdoptionState => {
+    const summary = (run.summary ?? {}) as Record<string, any>;
+    const doing = summary.kind === 'import' ? 'import' : 'prepare';
+    const base = { id: run.id, by: run.actor, finishedAt: run.finishedAt };
+    if (run.outcome === 'running') {
+      return now().getTime() - Date.parse(run.startedAt) > RUN_LOST_MS
+        ? { ...base, state: 'failed', error: 'interrupted' }
+        : { ...base, state: 'running' };
+    }
+    if (run.outcome === 'failed') {
+      return { ...base, state: 'failed', doing, error: summary.error };
+    }
+    if (summary.kind === 'import' && !summary.changed) {
+      return {
+        ...base,
+        state: 'done',
+        imported: summary.imported,
+        unmatched: summary.unmatched,
+      };
+    }
+    return {
+      ...base,
+      state: 'prepared',
+      changed: !!summary.changed,
+      preview: summary.preview,
+    };
+  };
+
+  /** Where the latest preparation or import stands: what the page reads, however long the work takes. */
+  async function state(): Promise<AdoptionState> {
+    const [latest] = await runs();
+    return latest ? viewOf(latest) : { state: 'none' };
+  }
+
+  const start = (actor: string, work: () => Promise<Record<string, unknown>>) =>
+    startJob(o, ADOPTION_JOB, 'manual', actor, async () => {
+      // One list is kept: the one of this run. The older ones only held names.
+      await o.store.forgetRunLists(ADOPTION_JOB);
+      const summary = await work();
+      return {
+        summary,
+        ...(summary.error ? { error: String(summary.error) } : {}),
+      };
+    });
+
+  /** Reads the list in the background. */
+  const prepare = (actor: string, scope: AdoptionScope) =>
+    start(actor, async () => {
+      const read = await preview(scope);
+      return { kind: 'prepare', digest: read.digest, preview: read };
+    });
+
+  /** Imports the list prepared, in the background; refused at once when it is no longer the one prepared. */
+  async function requestImport(
+    actor: string,
+    body: AdoptionScope & { digest: string; exclude?: string[] },
+  ) {
+    const [latest] = await runs();
+    const view = latest && viewOf(latest);
+    if (view?.state === 'running') {
+      throw new AdoptionRefused('ADOPTION_RUNNING', 'Another run is active');
+    }
+    if (view?.state === 'done') {
+      throw new AdoptionRefused(
+        'ALREADY_IMPORTED',
+        'An import was made since this list was read: read it again',
+      );
+    }
+    if (view?.state !== 'prepared' || view.preview?.digest !== body.digest) {
+      throw new AdoptionRefused(
+        'LIST_CHANGED',
+        'The list is no longer the one confirmed: nothing was imported',
+      );
+    }
+    return start(actor, async () => {
+      // Under the lock of the job: an import that ran since the list was read is said, whatever it left out.
+      const imported = (await runs()).some(
+        r =>
+          r.summary?.imported !== undefined &&
+          Date.parse(r.startedAt) >= Date.parse(view.finishedAt!),
+      );
+      if (imported) return { kind: 'import', error: 'ALREADY_IMPORTED' };
+      const result = await confirm(actor, body);
+      if (result.changed) {
+        return {
+          kind: 'import',
+          changed: true,
+          digest: result.preview.digest,
+          preview: result.preview,
+        };
+      }
+      const listed = new Set(view.preview!.members.map(m => m.email));
+      return {
+        kind: 'import',
+        imported: result.imported,
+        unmatched: (body.exclude ?? [])
+          .map(normalizeEmail)
+          .filter(e => !listed.has(e)),
+      };
+    });
+  }
+
+  return { preview, confirm, undo, state, prepare, requestImport };
 }
 
 export type Adoption = ReturnType<typeof createAdoption>;

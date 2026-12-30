@@ -28,6 +28,8 @@ const GONE = [
   'DUPLICATE_REQUEST',
   'ALREADY_MEMBER',
   'LIST_CHANGED',
+  'ALREADY_IMPORTED',
+  'ADOPTION_RUNNING',
 ];
 
 export function ConfirmDialog(props: {

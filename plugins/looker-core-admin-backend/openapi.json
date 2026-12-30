@@ -1923,30 +1923,8 @@
     },
     "/v1/admin/adoption": {
       "get": {
-        "summary": "Who already has access and no seat",
+        "summary": "Where the preparation or import of the existing members stands",
         "description": "Permission `looker.admin.manage`.",
-        "parameters": [
-          {
-            "name": "env",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 64
-            }
-          },
-          {
-            "name": "tier",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 64
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -1955,170 +1933,226 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "digest": {
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "running",
+                        "prepared",
+                        "done",
+                        "failed"
+                      ]
+                    },
+                    "id": {
                       "type": "string"
                     },
-                    "members": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "groupId": {
-                            "type": "string"
-                          },
-                          "email": {
+                    "by": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "finishedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "doing": {
+                      "type": "string",
+                      "enum": [
+                        "prepare",
+                        "import"
+                      ]
+                    },
+                    "preview": {
+                      "type": "object",
+                      "properties": {
+                        "digest": {
+                          "type": "string"
+                        },
+                        "members": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "groupId": {
+                                "type": "string"
+                              },
+                              "email": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "groupId",
+                              "email"
+                            ],
+                            "additionalProperties": {}
+                          }
+                        },
+                        "leftOut": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "groupId": {
+                                "type": "string"
+                              },
+                              "email": {
+                                "type": "string"
+                              },
+                              "reason": {
+                                "type": "string",
+                                "enum": [
+                                  "nested_group",
+                                  "service_account",
+                                  "not_a_user",
+                                  "external_domain",
+                                  "inactive_in_directory",
+                                  "unknown_to_directory",
+                                  "request_open",
+                                  "removal_pending"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "groupId",
+                              "email",
+                              "reason"
+                            ],
+                            "additionalProperties": {}
+                          }
+                        },
+                        "alreadySeated": {
+                          "type": "number"
+                        },
+                        "unreadGroups": {
+                          "type": "array",
+                          "items": {
                             "type": "string"
                           }
                         },
-                        "required": [
-                          "groupId",
-                          "email"
-                        ],
-                        "additionalProperties": {}
-                      }
-                    },
-                    "leftOut": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "groupId": {
-                            "type": "string"
-                          },
-                          "email": {
-                            "type": "string"
-                          },
-                          "reason": {
-                            "type": "string",
-                            "enum": [
-                              "nested_group",
-                              "service_account",
-                              "not_a_user",
-                              "external_domain",
-                              "inactive_in_directory",
-                              "unknown_to_directory",
-                              "request_open",
-                              "removal_pending"
-                            ]
+                        "severalGroups": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "email": {
+                                "type": "string"
+                              },
+                              "groupIds": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "required": [
+                              "email",
+                              "groupIds"
+                            ],
+                            "additionalProperties": {}
                           }
                         },
-                        "required": [
-                          "groupId",
-                          "email",
-                          "reason"
-                        ],
-                        "additionalProperties": {}
-                      }
+                        "groups": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "cap": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "held": {
+                                "type": "number"
+                              },
+                              "toImport": {
+                                "type": "number"
+                              },
+                              "over": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "cap",
+                              "held",
+                              "toImport",
+                              "over"
+                            ],
+                            "additionalProperties": {}
+                          }
+                        },
+                        "tiers": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "cap": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "held": {
+                                "type": "number"
+                              },
+                              "toImport": {
+                                "type": "number"
+                              },
+                              "over": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "cap",
+                              "held",
+                              "toImport",
+                              "over"
+                            ],
+                            "additionalProperties": {}
+                          }
+                        }
+                      },
+                      "required": [
+                        "digest",
+                        "members",
+                        "leftOut",
+                        "alreadySeated",
+                        "unreadGroups",
+                        "severalGroups",
+                        "groups",
+                        "tiers"
+                      ],
+                      "additionalProperties": {}
                     },
-                    "alreadySeated": {
+                    "changed": {
+                      "type": "boolean"
+                    },
+                    "imported": {
                       "type": "number"
                     },
-                    "unreadGroups": {
+                    "unmatched": {
                       "type": "array",
                       "items": {
                         "type": "string"
                       }
-                    },
-                    "severalGroups": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "email": {
-                            "type": "string"
-                          },
-                          "groupIds": {
-                            "type": "array",
-                            "items": {
-                              "type": "string"
-                            }
-                          }
-                        },
-                        "required": [
-                          "email",
-                          "groupIds"
-                        ],
-                        "additionalProperties": {}
-                      }
-                    },
-                    "groups": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "cap": {
-                            "type": [
-                              "number",
-                              "null"
-                            ]
-                          },
-                          "held": {
-                            "type": "number"
-                          },
-                          "toImport": {
-                            "type": "number"
-                          },
-                          "over": {
-                            "type": "number"
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "cap",
-                          "held",
-                          "toImport",
-                          "over"
-                        ],
-                        "additionalProperties": {}
-                      }
-                    },
-                    "tiers": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "cap": {
-                            "type": [
-                              "number",
-                              "null"
-                            ]
-                          },
-                          "held": {
-                            "type": "number"
-                          },
-                          "toImport": {
-                            "type": "number"
-                          },
-                          "over": {
-                            "type": "number"
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "cap",
-                          "held",
-                          "toImport",
-                          "over"
-                        ],
-                        "additionalProperties": {}
-                      }
                     }
                   },
                   "required": [
-                    "digest",
-                    "members",
-                    "leftOut",
-                    "alreadySeated",
-                    "unreadGroups",
-                    "severalGroups",
-                    "groups",
-                    "tiers"
+                    "state"
                   ],
                   "additionalProperties": {}
                 }
@@ -2131,7 +2165,7 @@
         }
       },
       "post": {
-        "summary": "Give a seat to the members of the list confirmed",
+        "summary": "Give a seat to the members of the list prepared, in the background",
         "description": "Permission `looker.admin.manage`.",
         "requestBody": {
           "required": true,
@@ -2173,89 +2207,72 @@
           }
         },
         "responses": {
-          "200": {
+          "202": {
             "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "imported": {
-                      "type": "number"
-                    },
-                    "groups": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "cap": {
-                            "type": [
-                              "number",
-                              "null"
-                            ]
-                          },
-                          "held": {
-                            "type": "number"
-                          },
-                          "toImport": {
-                            "type": "number"
-                          },
-                          "over": {
-                            "type": "number"
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "cap",
-                          "held",
-                          "toImport",
-                          "over"
-                        ],
-                        "additionalProperties": {}
-                      }
-                    },
-                    "tiers": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "cap": {
-                            "type": [
-                              "number",
-                              "null"
-                            ]
-                          },
-                          "held": {
-                            "type": "number"
-                          },
-                          "toImport": {
-                            "type": "number"
-                          },
-                          "over": {
-                            "type": "number"
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "cap",
-                          "held",
-                          "toImport",
-                          "over"
-                        ],
-                        "additionalProperties": {}
-                      }
+                    "id": {
+                      "type": "string"
                     }
                   },
                   "required": [
-                    "imported",
-                    "groups",
-                    "tiers"
+                    "id"
+                  ],
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/adoption/prepare": {
+      "post": {
+        "summary": "Read who already has access and no seat, in the background",
+        "description": "Permission `looker.admin.manage`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "env": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "tier": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
                   ],
                   "additionalProperties": {}
                 }

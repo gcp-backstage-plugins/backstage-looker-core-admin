@@ -2,9 +2,9 @@ import { z } from 'zod';
 import {
   accessRequestSchema,
   adoptionConfirmBodySchema,
-  adoptionPreviewSchema,
-  adoptionResponseSchema,
   adoptionScopeSchema,
+  adoptionStartedSchema,
+  adoptionStateSchema,
   adoptionUndoResponseSchema,
   approvalsResponseSchema,
   approveRequestBodySchema,
@@ -220,20 +220,32 @@ const routes: Array<['get' | 'post', string, Operation]> = [
     'get',
     '/v1/admin/adoption',
     {
-      summary: 'Who already has access and no seat',
+      summary: 'Where the preparation or import of the existing members stands',
       permission: 'looker.admin.manage',
-      query: adoptionScopeSchema,
-      response: adoptionPreviewSchema,
+      response: adoptionStateSchema,
+    },
+  ],
+  [
+    'post',
+    '/v1/admin/adoption/prepare',
+    {
+      summary: 'Read who already has access and no seat, in the background',
+      permission: 'looker.admin.manage',
+      body: adoptionScopeSchema,
+      status: 202,
+      response: adoptionStartedSchema,
     },
   ],
   [
     'post',
     '/v1/admin/adoption',
     {
-      summary: 'Give a seat to the members of the list confirmed',
+      summary:
+        'Give a seat to the members of the list prepared, in the background',
       permission: 'looker.admin.manage',
       body: adoptionConfirmBodySchema,
-      response: adoptionResponseSchema,
+      status: 202,
+      response: adoptionStartedSchema,
     },
   ],
   [

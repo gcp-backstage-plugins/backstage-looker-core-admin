@@ -82,6 +82,7 @@ describe.each(databases.eachSupportedId())(
         LOOKER_TABLES.requests,
         LOOKER_TABLES.groups,
         LOOKER_TABLES.audit,
+        LOOKER_TABLES.jobRuns,
       ]) {
         await knex(t).del();
       }
@@ -108,11 +109,17 @@ describe.each(databases.eachSupportedId())(
         },
       };
       const accounts: Record<string, DirectoryActivity> = {};
+      /** How many accounts each call of the directory asked about. */
+      const batches: number[] = [];
       const adoption = createAdoption({
         store,
         config: cfg,
         groupsClient: client,
-        activityOf: async email => accounts[email] ?? 'active',
+        activitiesOf: async emails => {
+          batches.push(emails.length);
+          return new Map(emails.map(e => [e, accounts[e] ?? 'active']));
+        },
+        knex,
         logger: mockServices.logger.mock(),
         now: () => new Date(NOW),
       });
@@ -134,6 +141,7 @@ describe.each(databases.eachSupportedId())(
         seats,
         confirm,
         writes,
+        batches,
       };
     }
 
@@ -329,6 +337,79 @@ describe.each(databases.eachSupportedId())(
           action: 'looker.seat.import_undone',
         }),
       ).toHaveLength(2);
+    });
+
+    it('asks the directory in groups, not one account at a time', async () => {
+      const h = await setup();
+      h.extra[VIEWERS] = Array.from({ length: 450 }, (_, n) => ({
+        email: `member-${n}@example.com`,
+        type: 'USER',
+        roles: ['MEMBER'],
+      }));
+      expect((await h.adoption.preview({})).members).toHaveLength(453);
+      expect(h.batches).toEqual([200, 200, 52]);
+    });
+
+    it('prepares and imports in the background, and says where it stands', async () => {
+      const h = await setup();
+      expect(await h.adoption.state()).toEqual({ state: 'none' });
+      await (
+        await h.adoption.prepare(ADMIN, {})
+      ).done;
+      const prepared = await h.adoption.state();
+      expect(prepared).toMatchObject({ state: 'prepared', by: ADMIN });
+      expect(prepared.preview!.members).toHaveLength(3);
+      const run = await h.adoption.requestImport(ADMIN, {
+        digest: prepared.preview!.digest,
+        exclude: [who(2), 'typo@example.com'],
+      });
+      await run.done;
+      expect(await h.adoption.state()).toMatchObject({
+        state: 'done',
+        imported: 2,
+        unmatched: ['typo@example.com'],
+      });
+      // Another administrator, on the list read before: told, and nothing more is imported.
+      await expect(
+        h.adoption.requestImport('other-admin@example.com', {
+          digest: prepared.preview!.digest,
+        }),
+      ).rejects.toMatchObject({ code: 'ALREADY_IMPORTED' });
+      expect(await h.seats()).toHaveLength(2);
+    });
+
+    it('refuses an import of a list that is not the one prepared, and shows the new one when it changed', async () => {
+      const h = await setup();
+      await expect(
+        h.adoption.requestImport(ADMIN, { digest: 'a'.repeat(64) }),
+      ).rejects.toMatchObject({ code: 'LIST_CHANGED' });
+      await (
+        await h.adoption.prepare(ADMIN, {})
+      ).done;
+      const { digest } = (await h.adoption.state()).preview!;
+      await h.groups.addMember(VIEWERS, who(3));
+      await (
+        await h.adoption.requestImport(ADMIN, { digest })
+      ).done;
+      const again = await h.adoption.state();
+      expect(again).toMatchObject({ state: 'prepared', changed: true });
+      expect(again.preview!.members).toHaveLength(4);
+      expect(await h.seats()).toEqual([]);
+    });
+
+    it('keeps the names of one list only, and says when a run failed', async () => {
+      const h = await setup();
+      await (
+        await h.adoption.prepare(ADMIN, {})
+      ).done;
+      jest
+        .spyOn(h.store, 'listGroups')
+        .mockRejectedValueOnce(new Error('down'));
+      await (
+        await h.adoption.prepare(ADMIN, {})
+      ).done;
+      expect(await h.adoption.state()).toMatchObject({ state: 'failed' });
+      expect(JSON.stringify(await h.store.listJobRuns())).not.toContain(who(1));
     });
   },
 );

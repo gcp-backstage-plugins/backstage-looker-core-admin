@@ -11,8 +11,8 @@ import {
 } from '@backstage/core-plugin-api';
 import {
   accessRequestSchema,
-  adoptionPreviewSchema,
-  adoptionResponseSchema,
+  adoptionStartedSchema,
+  adoptionStateSchema,
   adoptionUndoResponseSchema,
   auditResponseSchema,
   driftResponseSchema,
@@ -31,7 +31,7 @@ import {
   LOOKER_CORE_ADMIN_PLUGIN_ID,
   type AccessRequestDto,
   type AdoptionConfirmBody,
-  type AdoptionPreview,
+  type AdoptionState,
   type ApprovalsResponse,
   type AuditPage,
   type DriftResponse,
@@ -72,10 +72,12 @@ export interface LookerApi {
   /** The audit log, newest first; the filters travel in the body. */
   searchAudit(filters: AuditFilters): Promise<AuditPage>;
   runSync(): Promise<{ jobRunId: string }>;
-  /** Who is in the managed groups without a seat; nothing is written. */
-  previewAdoption(): Promise<AdoptionPreview>;
-  /** Gives a seat to the members of the list read, named by its digest. */
-  adopt(body: AdoptionConfirmBody): Promise<{ imported: number }>;
+  /** Where the reading or import of the members without a seat stands. */
+  getAdoption(): Promise<AdoptionState>;
+  /** Starts reading who is in the managed groups without a seat; nothing is written. */
+  prepareAdoption(): Promise<{ id: string }>;
+  /** Starts giving a seat to the members of the list read, named by its digest. */
+  adopt(body: AdoptionConfirmBody): Promise<{ id: string }>;
   /** Forgets the imported seats. */
   undoAdoption(): Promise<{ removed: number; kept: Array<{ email: string }> }>;
   /** The seats of a team named by a catalog entity; the selection travels in the body. */
@@ -217,15 +219,19 @@ export class LookerCoreAdminClient implements LookerApi {
     return this.post('/v1/admin/sync', syncResponseSchema, {});
   }
 
-  previewAdoption(): Promise<AdoptionPreview> {
+  getAdoption(): Promise<AdoptionState> {
     return this.call(
       '/v1/admin/adoption',
-      adoptionPreviewSchema,
-    ) as Promise<AdoptionPreview>;
+      adoptionStateSchema,
+    ) as Promise<AdoptionState>;
   }
 
-  adopt(body: AdoptionConfirmBody): Promise<{ imported: number }> {
-    return this.post('/v1/admin/adoption', adoptionResponseSchema, body);
+  prepareAdoption(): Promise<{ id: string }> {
+    return this.post('/v1/admin/adoption/prepare', adoptionStartedSchema, {});
+  }
+
+  adopt(body: AdoptionConfirmBody): Promise<{ id: string }> {
+    return this.post('/v1/admin/adoption', adoptionStartedSchema, body);
   }
 
   undoAdoption(): Promise<{

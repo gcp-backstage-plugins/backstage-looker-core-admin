@@ -744,6 +744,34 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
       expect(await h.seats()).toHaveLength(11);
     });
 
+    it('removes at the second reading a departure the former version had read once, undated', async () => {
+      const h = await setup({ moreSeats: 9, directory: inactive(1) });
+      await h.run();
+      // As the version before the dates left it: read once, nothing says when.
+      await knex(LOOKER_TABLES.drift)
+        .where({ finding_type: 'departed_user', subject_email: user(1) })
+        .update({ details_json: JSON.stringify({ inactive: true }) });
+      h.clock.now += 3 * 3_600_000;
+      await h.run();
+      expect(await h.seats()).toHaveLength(11);
+    });
+
+    it('dates an undated reading from when it was made, not from each run', async () => {
+      const h = await setup({ moreSeats: 9, directory: inactive(1) });
+      await h.run();
+      await knex(LOOKER_TABLES.drift)
+        .where({ finding_type: 'departed_user', subject_email: user(1) })
+        .update({ details_json: JSON.stringify({ inactive: true }) });
+      for (const minutes of [1, 30]) {
+        h.clock.now += minutes * 60_000;
+        await h.run();
+      }
+      expect(await h.seats()).toHaveLength(12);
+      h.clock.now += 40 * 60_000;
+      await h.run();
+      expect(await h.seats()).toHaveLength(11);
+    });
+
     it('counts the ceiling over a day, not a run', async () => {
       const h = await setup({ moreSeats: 27 });
       const gone = (...ns: number[]) =>

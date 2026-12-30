@@ -999,6 +999,20 @@ export class LookerStore {
 
   // --- Job runs ---
 
+  /** Takes the lists, which hold names, out of the finished runs of a job. */
+  async forgetRunLists(job: string): Promise<void> {
+    const runs = await this.db(T.jobRuns)
+      .where({ job })
+      .whereNot({ outcome: 'running' });
+    for (const run of runs) {
+      const { preview, unmatched, ...kept } = json(run.summary_json) ?? {};
+      if (!preview && !unmatched) continue;
+      await this.db(T.jobRuns)
+        .where({ id: run.id })
+        .update({ summary_json: JSON.stringify(kept) });
+    }
+  }
+
   async startJobRun(
     job: string,
     trigger: JobRun['trigger'],

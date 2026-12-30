@@ -227,7 +227,7 @@ export const adoptionLeftOutSchema = z.looseObject({
 /** @public */
 export type AdoptionLeftOut = z.infer<typeof adoptionLeftOutSchema>;
 
-/** Answer of `GET /v1/admin/adoption`. @public */
+/** The list of an adoption. @public */
 export const adoptionPreviewSchema = z.looseObject({
   digest: z.string(),
   members: z.array(z.looseObject(adoptionMember)),
@@ -243,12 +243,28 @@ export const adoptionPreviewSchema = z.looseObject({
 /** @public */
 export type AdoptionPreview = z.infer<typeof adoptionPreviewSchema>;
 
-/** Answer of `POST /v1/admin/adoption`. @public */
-export const adoptionResponseSchema = z.looseObject({
-  imported: z.number(),
-  groups: z.array(adoptionFigures),
-  tiers: z.array(adoptionFigures),
+/** Answer of `GET /v1/admin/adoption`: where the latest preparation or import stands. @public */
+export const adoptionStateSchema = z.looseObject({
+  state: z.enum(['none', 'running', 'prepared', 'done', 'failed']),
+  id: z.string().optional(),
+  by: z.string().nullish(),
+  finishedAt: z.string().nullish(),
+  /** With `failed`. */
+  error: z.string().optional(),
+  doing: z.enum(['prepare', 'import']).optional(),
+  /** With `prepared`: the list, and whether it is shown again because it changed under an import. */
+  preview: adoptionPreviewSchema.optional(),
+  changed: z.boolean().optional(),
+  /** With `done`. */
+  imported: z.number().optional(),
+  /** Addresses to leave out that matched nobody on the list. */
+  unmatched: z.array(z.string()).optional(),
 });
+/** @public */
+export type AdoptionState = z.infer<typeof adoptionStateSchema>;
+
+/** Answer of the routes that start a run of the adoption. @public */
+export const adoptionStartedSchema = z.looseObject({ id: z.string() });
 
 /** Answer of `POST /v1/admin/adoption/undo`. @public */
 export const adoptionUndoResponseSchema = z.looseObject({

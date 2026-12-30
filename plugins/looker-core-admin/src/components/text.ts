@@ -42,6 +42,8 @@ const CODES: Record<string, string> = {
   NOT_APPROVED: 'This request is not approved and waiting to be applied.',
   NOT_CANCELLABLE: 'A removal cannot be cancelled.',
   LIST_CHANGED: 'The list changed: read it again, nothing was imported.',
+  ALREADY_IMPORTED: 'Another administrator imported meanwhile.',
+  ADOPTION_RUNNING: 'Another run is going on.',
 };
 
 /** A code in words; what a person typed as a reason is shown as it is. */

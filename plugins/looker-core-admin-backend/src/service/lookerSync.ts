@@ -435,13 +435,14 @@ async function syncEnvironment(
   const readings = open.filter(
     f => f.type === 'departed_user' && f.details.inactive === true,
   );
+  // A reading recorded without its date is dated from the run that made it.
+  const sinceOf = (f: (typeof readings)[number]) =>
+    String(f.details.since ?? f.lastSeenAt);
   // Already read so, and long enough ago: two runs in the same minute are one reading.
   const readBefore = new Set(
     readings
       .filter(
-        f =>
-          now.getTime() - Date.parse(String(f.details.since)) >=
-          DEPARTURE_READING_GAP_MS,
+        f => now.getTime() - Date.parse(sinceOf(f)) >= DEPARTURE_READING_GAP_MS,
       )
       .map(f => f.subjectEmail),
   );
@@ -553,6 +554,14 @@ async function syncEnvironment(
     { inactive: true, since: at },
   );
   await o.store.markDepartureReadings(env, [...unknown], { inactive: false });
+  for (const f of readings) {
+    if (!f.details.since && inactive.has(f.subjectEmail)) {
+      await o.store.markDepartureReadings(env, [f.subjectEmail], {
+        inactive: true,
+        since: sinceOf(f),
+      });
+    }
+  }
 
   const read = (ok: boolean): Read => {
     if (absent) return absent;

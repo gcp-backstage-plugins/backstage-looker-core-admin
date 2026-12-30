@@ -42,10 +42,24 @@ const open = (calls: Parameters<typeof fakeApi>[0], manage = true) =>
     '/looker-core?view=admin&section=members',
   );
 
+const prepared = (emails?: string[]) => ({
+  state: 'prepared' as const,
+  id: 'run-1',
+  preview: preview(emails),
+});
+
 describe('taking over who already has access (#112)', () => {
   it('shows the list against the caps, and imports the one read once confirmed', async () => {
-    const adopt = jest.fn(async () => ({ imported: 1, groups: [], tiers: [] }));
-    await open({ previewAdoption: async () => preview(), adopt });
+    const adopt = jest.fn(async () => ({ id: 'run-2' }));
+    const getAdoption = jest
+      .fn()
+      .mockResolvedValueOnce(prepared())
+      .mockResolvedValue({
+        state: 'done',
+        imported: 1,
+        by: 'admin@example.com',
+      });
+    await open({ getAdoption, adopt });
     const list = await screen.findByRole('grid', {
       name: 'To be given a seat',
     });
@@ -53,36 +67,92 @@ describe('taking over who already has access (#112)', () => {
     expect(
       screen.getByRole('grid', { name: 'Given no seat' }),
     ).toHaveTextContent('Service account');
+    expect(screen.getByText(/keep their access in Google/)).toBeInTheDocument();
     expect(
       screen.getByRole('grid', { name: 'Against the caps' }),
     ).toHaveTextContent('domain-alpha');
     expect(await violations()).toEqual([]);
     await userEvent.type(
       screen.getByRole('textbox', { name: /Accounts to leave out/ }),
-      'user-003@example.com',
+      'user-003@example.com typo@example.com',
     );
+    expect(
+      screen.getByText('On nobody of the list: typo@example.com.'),
+    ).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Give 1 seat' }));
     const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('1 limit will be passed');
     expect(dialog).toHaveTextContent('Nothing is changed in Google');
     await userEvent.click(
       within(dialog).getByRole('button', { name: 'Give the seats' }),
     );
     expect(adopt).toHaveBeenCalledWith({
       digest: 'a'.repeat(64),
-      exclude: ['user-003@example.com'],
+      exclude: ['user-003@example.com', 'typo@example.com'],
     });
-    expect(await screen.findByText('1 seat recorded.')).toBeInTheDocument();
+    expect(
+      await screen.findByText('1 seat recorded by admin@example.com.'),
+    ).toBeInTheDocument();
   });
 
-  it('reads the list again when it changed, and imports nothing', async () => {
-    const previewAdoption = jest
+  it('lets the whole of a long list be read and searched', async () => {
+    const many = Array.from(
+      { length: 450 },
+      (_, n) => `member-${String(n).padStart(3, '0')}@example.com`,
+    );
+    await open({ getAdoption: async () => prepared(many) });
+    const grid = await screen.findByRole('grid', {
+      name: 'To be given a seat',
+    });
+    expect(screen.getByText('1 to 50 of 450')).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Next page: To be given a seat' }),
+    );
+    expect(screen.getByText('51 to 100 of 450')).toBeInTheDocument();
+    await userEvent.type(
+      screen.getByRole('textbox', { name: /Search in: To be given a seat/ }),
+      'member-449',
+    );
+    expect(grid).toHaveTextContent('member-449@example.com');
+    expect(screen.getByText('1 to 1 of 1')).toBeInTheDocument();
+  });
+
+  it('starts the reading and follows it until the list is there', async () => {
+    const prepareAdoption = jest.fn(async () => ({ id: 'run-1' }));
+    const getAdoption = jest
       .fn()
-      .mockResolvedValueOnce(preview())
-      .mockResolvedValue(preview(['user-005@example.com']));
+      .mockResolvedValueOnce({ state: 'none' })
+      .mockResolvedValueOnce({ state: 'running' })
+      .mockRejectedValueOnce(new LookerApiError('NETWORK', 'Cut'))
+      .mockResolvedValue(prepared());
+    await open({ getAdoption, prepareAdoption });
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Read who has no seat' }),
+    );
+    expect(prepareAdoption).toHaveBeenCalled();
+    expect(screen.getByText(/This can take a few minutes/)).toBeInTheDocument();
+    expect(
+      await screen.findByRole(
+        'grid',
+        { name: 'To be given a seat' },
+        { timeout: 10_000 },
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('says when another administrator imported first', async () => {
+    const getAdoption = jest
+      .fn()
+      .mockResolvedValueOnce(prepared())
+      .mockResolvedValue({
+        state: 'done',
+        imported: 2,
+        by: 'other@example.com',
+      });
     await open({
-      previewAdoption,
+      getAdoption,
       adopt: async () => {
-        throw new LookerApiError('LIST_CHANGED', 'Changed', 409);
+        throw new LookerApiError('ALREADY_IMPORTED', 'Imported', 409);
       },
     });
     await userEvent.click(
@@ -92,34 +162,28 @@ describe('taking over who already has access (#112)', () => {
     await userEvent.click(
       within(dialog).getByRole('button', { name: 'Give the seats' }),
     );
-    expect(dialog).toHaveTextContent('The list changed');
-    await userEvent.click(within(dialog).getByText('Close'));
     await waitFor(() =>
-      expect(
-        screen.getByRole('grid', { name: 'To be given a seat' }),
-      ).toHaveTextContent('user-005@example.com'),
+      expect(dialog).toHaveTextContent('Another administrator imported'),
     );
+    await userEvent.click(within(dialog).getByText('Close'));
+    expect(
+      await screen.findByText('2 seats recorded by other@example.com.'),
+    ).toBeInTheDocument();
   });
 
-  it('undoes an import, and says what was kept', async () => {
+  it('undoes an import, saying what the waiting list may do, and what was kept', async () => {
     const undoAdoption = jest.fn(async () => ({
       removed: 3,
-      kept: [
-        {
-          groupId: VIEW,
-          email: 'user-002@example.com',
-          reason: 'warned' as const,
-        },
-      ],
+      kept: [{ email: 'user-002@example.com' }],
     }));
-    await open({ previewAdoption: async () => preview([]), undoAdoption });
+    await open({ getAdoption: async () => ({ state: 'none' }), undoAdoption });
     await userEvent.click(
       await screen.findByRole('button', { name: 'Undo the import' }),
     );
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('the waiting list may be served');
     await userEvent.click(
-      within(screen.getByRole('dialog')).getByRole('button', {
-        name: 'Undo the import',
-      }),
+      within(dialog).getByRole('button', { name: 'Undo the import' }),
     );
     expect(undoAdoption).toHaveBeenCalled();
     expect(

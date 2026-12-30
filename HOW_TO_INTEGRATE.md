@@ -239,16 +239,22 @@ read, so **this works in shadow mode**; no e-mail is sent. Routes are under `/ap
 
 1. Wire the groups and their caps in `governance.managedGroups`, and start with `shadowMode: true` and
    `inactivity.enabled: false`.
-2. `GET /admin/adoption` (`?env=` and `?tier=` narrow it) gives the list: `members` to import, `leftOut` with the
-   reason (nested group, service account, outside `allowedUserEmailDomains`, inactive or unknown in the directory, open
-   request), `unreadGroups`, `severalGroups` (one person in several groups gets **a seat in each**, counted in each),
-   and, per group and tier, `cap`, `held`, `toImport` and `over`. Only direct members are read. **Stop** on an unread
-   group or a count that surprises you; `over` above 0 removes nobody, and new requests wait.
-3. `POST /admin/adoption` with the `digest` of that list, and in `exclude` the service and shared accounts to leave out.
-   If the groups changed meanwhile, the answer is `409 LIST_CHANGED` with the new list in `preview`: read it and confirm
-   again. Each import is in the audit log (`looker.seat.import`). Run again, it adds only who has no seat.
-4. To go back, `POST /admin/adoption/undo` (same `env`, `tier`): the imported seats are forgotten, nothing is written at
-   Google. A seat being warned or with an open request is kept and listed.
+2. On the page, *Read who has no seat*; by the API, `POST /admin/adoption/prepare`, then `GET /admin/adoption` until
+   `state` is no longer `running` (the work goes on in the background, a few minutes for thousands of people). The
+   list: `members` to import, `leftOut` with the reason (nested group, service account, outside
+   `allowedUserEmailDomains`, inactive or unknown in the directory, open request), `unreadGroups`, `severalGroups` (one
+   person in several groups gets **a seat in each**, counted in each), and, per group and tier, `cap`, `held`,
+   `toImport` and `over`. Only direct members are read. **Stop** on an unread group or a count that surprises you;
+   `over` above 0 removes nobody, and new requests wait. **Those left out keep their access in Google and are counted
+   nowhere**, departed people included: settle them there.
+3. Confirm on the page, or `POST /admin/adoption` with the `digest` of that list and in `exclude` the service and shared
+   accounts to leave out (an address that matches nobody is given back in `unmatched`). `409` when the list is not the
+   one prepared, or another administrator imported since; a change in the groups meanwhile gives the new list
+   (`changed`), nothing imported. Each import is in the audit log (`looker.seat.import`). Run again, it adds only who
+   has no seat.
+4. To go back, *Undo the import* or `POST /admin/adoption/undo` (same `env`, `tier`): the imported seats are forgotten,
+   nothing is written at Google. A seat being warned or with an open request is kept and listed. **The people keep
+   their access but no longer count**, so the waiting list may be served while they are still in the groups.
 
 An imported seat counts **from the day of the import**: the inactivity warns nobody for a use that stopped before it,
 until `warn1Days` have passed. From the import on, these seats are like any other: a departure removes them

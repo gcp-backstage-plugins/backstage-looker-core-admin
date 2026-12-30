@@ -1,7 +1,7 @@
 ### Added
 
-- An administrator can take over the people already in the managed groups: `GET /v1/admin/adoption` lists them against
-  the caps, `POST` gives a seat to the list confirmed, `POST /v1/admin/adoption/undo` forgets them. The administration page has it under *Existing members*. Google is only
+- An administrator can take over the people already in the managed groups: they are read against the caps in the
+  background (`POST /v1/admin/adoption/prepare`, `GET /v1/admin/adoption`), `POST` gives a seat to the list confirmed, `POST /v1/admin/adoption/undo` forgets them. The administration page has it under *Existing members*. Google is only
   read, so it works in shadow mode; no e-mail is sent (#112).
 
 ### To do when you upgrade

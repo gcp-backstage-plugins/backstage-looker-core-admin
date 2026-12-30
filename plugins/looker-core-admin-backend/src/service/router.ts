@@ -61,7 +61,7 @@ import {
   type StoredMembership,
   type StoredRequest,
 } from '../database/LookerStore';
-import type { Adoption } from './adoption';
+import { AdoptionRefused, type Adoption } from './adoption';
 import { capsBelowHeld } from './demand';
 import { AccessError, type AccessService } from './AccessService';
 import { startJob } from './jobs';
@@ -101,6 +101,15 @@ class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
     super(message);
   }
+}
+
+/** A run without the names an adoption lists: those are read on its own route. */
+function withoutLists<T extends { summary?: Record<string, unknown> }>(
+  run: T,
+): T {
+  if (!run.summary) return run;
+  const { preview: _list, unmatched: _names, ...summary } = run.summary;
+  return { ...run, summary };
 }
 
 /** A system reason is a code; a reason typed by a person is free text. */
@@ -726,7 +735,18 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
     '/v1/admin/adoption',
     route(async (req, res) => {
       await guard(req, lookerAdminManagePermission);
-      res.json(await o.adoption.preview(adoptionScopeSchema.parse(req.query)));
+      res.json(await o.adoption.state());
+    }),
+  );
+
+  router.post(
+    '/v1/admin/adoption/prepare',
+    route(async (req, res) => {
+      const { email } = await guard(req, lookerAdminManagePermission);
+      writable();
+      const scope = adoptionScopeSchema.parse(req.body ?? {});
+      const { jobRunId } = await o.adoption.prepare(email, scope);
+      res.status(202).json({ id: jobRunId });
     }),
   );
 
@@ -736,19 +756,13 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       const { email } = await guard(req, lookerAdminManagePermission);
       writable();
       const body = adoptionConfirmBodySchema.parse(req.body);
-      const result = await o.adoption.confirm(email, body);
-      if (result.changed) {
-        res.status(409).json({
-          ...errorBody(
-            'LIST_CHANGED',
-            'The list is no longer the one confirmed: nothing was imported',
-          ),
-          preview: result.preview,
-        });
-        return;
+      try {
+        const { jobRunId } = await o.adoption.requestImport(email, body);
+        res.status(202).json({ id: jobRunId });
+      } catch (e) {
+        if (!(e instanceof AdoptionRefused)) throw e;
+        res.status(409).json(errorBody(e.code, e.message));
       }
-      const { changed: _, ...done } = result;
-      res.json(done);
     }),
   );
 
@@ -766,7 +780,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
     '/v1/admin/jobs',
     route(async (req, res) => {
       await guard(req, lookerAdminReadPermission);
-      res.json({ items: await o.store.listJobRuns() });
+      res.json({ items: (await o.store.listJobRuns()).map(withoutLists) });
     }),
   );
 
@@ -776,7 +790,7 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       await guard(req, lookerAdminReadPermission);
       const run = await o.store.getJobRun(requestId(req));
       if (!run) throw new HttpError(404, 'NOT_FOUND', 'Unknown job run');
-      res.json(run);
+      res.json(withoutLists(run));
     }),
   );
 
