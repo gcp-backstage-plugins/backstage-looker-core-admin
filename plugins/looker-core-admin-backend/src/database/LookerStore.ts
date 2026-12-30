@@ -453,7 +453,10 @@ export class LookerStore {
   /** Whether every removal write of this request was held back by shadow mode: nothing was ever sent. */
   async onlyHeldByShadow(requestId: string): Promise<boolean> {
     const rows = await this.db(T.audit)
-      .where({ action: 'looker.membership.remove' })
+      .whereIn('action', [
+        'looker.membership.remove',
+        'looker.membership.remove_sending',
+      ])
       .whereRaw("details_json->>'requestId' = ?", [requestId])
       .select('dry_run');
     return rows.length > 0 && rows.every(r => !!r.dry_run);
@@ -462,7 +465,11 @@ export class LookerStore {
   /** Whether a removal write of this request was ever sent to Google, whatever it answered. */
   async removalWasSent(requestId: string): Promise<boolean> {
     const row = await this.db(T.audit)
-      .where({ action: 'looker.membership.remove', dry_run: false })
+      .whereIn('action', [
+        'looker.membership.remove',
+        'looker.membership.remove_sending',
+      ])
+      .where({ dry_run: false })
       .whereRaw("details_json->>'requestId' = ?", [requestId])
       .first();
     return !!row;

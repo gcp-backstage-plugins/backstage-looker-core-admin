@@ -17,6 +17,9 @@
 
 ### Fixed
 
+- A new audit row, `looker.membership.remove_sending`, is written just before each removal is sent to Google (not a
+  second removal: the row that follows says its outcome), so that a removal is known as the plugin's even if the process
+  stops in the middle of it (#124).
 - In shadow mode a departure files nothing any more: the job run says what would be removed (`wouldRemove`). Before
   every write, the setting, the directory and the two readings are looked at again; a removal filed in shadow mode by an
   earlier version is closed at the first run, never written (#20).

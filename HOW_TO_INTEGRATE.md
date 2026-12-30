@@ -170,7 +170,8 @@ Departed users are reported (`departed_user`) and their seats removed through th
 - **A write that failed may have gone through.** Before a waiting removal is closed, the membership is read at Google.
   An account found out of the group **stays out if the directory says it has left**: the removal is recorded (the seat
   ends, audited). If it is active and the plugin had sent a removal, it is put back; if the plugin never sent one,
-  somebody else took it out: it is not put back, the removal is recorded and said. While the directory, the group or
+  somebody else took it out: it is not put back, the removal is recorded and said. The plugin knows it asked from
+  the row `looker.membership.remove_sending`, written before the call. While the directory, the group or
   shadow mode leaves a doubt, the removal stays open.
 - **One list a day to check.** `GET /v1/admin/jobs` shows a failed run `looker-removals` (`removals_to_check`) with the
   `count` and, in `removals`, the account, the group and why: `held` (stays open: check the account in its group) or
@@ -575,6 +576,9 @@ A removal (a `revoke` request) that Cloud Identity does not accept stays `approv
 
 - `GET /api/looker-core-admin/v1/requests?scope=all&status=approved` (`looker.request.read` and `looker.admin.read`):
   the items whose `requestType` is `revoke`;
+- `looker.membership.remove_sending` is written just before each removal is sent to Google (never in shadow mode): it
+  is not a second removal, the row `looker.membership.remove` that follows says what became of it. Alone, the process
+  stopped in the middle of the call.
 - `GET /api/looker-core-admin/v1/audit?action=looker.membership.remove` (`looker.admin.read`): each attempt, with
   `details.outcome` `failed` or `shadow_skip` and `details.requestId`.
 

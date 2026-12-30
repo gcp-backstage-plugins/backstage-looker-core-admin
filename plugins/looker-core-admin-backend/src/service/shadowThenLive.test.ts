@@ -102,6 +102,18 @@ describe.each(databases.eachSupportedId())(
       }
       const store = new LookerStore(knex);
       const audit = createLookerAuditLog(knex);
+      /** A process stopped in the middle of a call: Google was asked, the row written after the answer never is. */
+      const process = { stops: false };
+      const writerAudit = {
+        ...audit,
+        append: async (e: Parameters<typeof audit.append>[0]) => {
+          if (process.stops && e.action === 'looker.membership.remove') {
+            process.stops = false;
+            throw new Error('the process stopped');
+          }
+          await audit.append(e);
+        },
+      };
       const groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [] });
       const directory: Record<string, DirectoryActivity> = {};
       const activityOf = async (email: string) => directory[email] ?? 'active';
@@ -147,7 +159,7 @@ describe.each(databases.eachSupportedId())(
           notify: createNoticeWriter(cfg, now),
           writer: createMembershipWriter({
             groupsClient: groups,
-            audit,
+            audit: writerAudit,
             logger,
             shadowModeFor: () => cfg.shadowMode,
             getGroup: id => store.getGroup(id),
@@ -213,6 +225,7 @@ describe.each(databases.eachSupportedId())(
         remove,
         google,
         now,
+        process,
         started,
         seat,
         ask,
@@ -408,6 +421,53 @@ describe.each(databases.eachSupportedId())(
       expect(await w.store.listSeats({})).toHaveLength(1);
     });
 
+    it('puts back an active person our removal took out, though the process stopped before saying so', async () => {
+      const w = await world();
+      const live = await w.started({ shadow: false });
+      await w.seat(1);
+      w.directory[who(1)] = 'inactive';
+      w.remove.mockImplementationOnce(async (group, member) => {
+        await w.google.remove(group, member);
+        w.process.stops = true;
+        throw new Error('the process stopped');
+      });
+      await live.syncTwice();
+      expect(
+        await knex(LOOKER_TABLES.audit).where({
+          action: 'looker.membership.remove',
+        }),
+      ).toEqual([]);
+      w.directory[who(1)] = 'active';
+      await live.sync();
+      expect(await w.members()).toEqual([who(1)]);
+      expect(await toCheck(w)).toEqual([]);
+    });
+
+    it('writes before a removal is sent, once, and never in shadow mode', async () => {
+      const w = await world();
+      const shadow = await w.started({ shadow: true });
+      await w.seat(1);
+      const leave = (p: typeof shadow) =>
+        p.service.createRequest(who(1), {
+          requestType: 'revoke',
+          groupId: ID,
+          justification: 'Leaving the team',
+        });
+      const rows = async () =>
+        (
+          await knex(LOOKER_TABLES.audit)
+            .where('action', 'like', 'looker.membership.%')
+            .orderBy('id')
+        ).map(r => `${r.action} ${r.dry_run}`);
+      await leave(shadow);
+      expect(await rows()).toEqual(['looker.membership.remove true']);
+      await (await w.started({ shadow: false })).sync();
+      expect((await rows()).slice(1)).toEqual([
+        'looker.membership.remove_sending false',
+        'looker.membership.remove false',
+      ]);
+    });
+
     it('records the removal, and puts nobody back, when the directory still says they left (#124)', async () => {
       const w = await world();
       await landed(w);
@@ -552,10 +612,14 @@ describe.each(databases.eachSupportedId())(
             if (removal && (w.directory[member] ?? 'active') !== 'inactive') {
               wrong.push(`story ${story}: ${member} removed while not gone`);
             }
-            const how = rand(4);
+            const how = rand(5);
             if (how === 0) throw new Error('down');
             await write(group, member);
             if (how === 1) throw new Error('timeout');
+            if (how === 2 && removal) {
+              w.process.stops = true;
+              throw new Error('the process stopped');
+            }
           };
         const add = flaky(w.google.add, false);
         w.add.mockImplementation((async (group: string, member: string) => {
@@ -580,6 +644,7 @@ describe.each(databases.eachSupportedId())(
             }
           }
         };
+        const byHand = new Set<string>();
         for (let step = 0; step < 12; step += 1) {
           for (const n of people) {
             const change = rand(5);
@@ -590,9 +655,9 @@ describe.each(databases.eachSupportedId())(
           // Somebody takes an account out at Google by hand, while its removal is open.
           for (const r of await w.removals()) {
             if (r.status === 'approved' && rand(6) === 0) {
-              await w.google
-                .remove(GROUP, r.targetEmail)
-                .catch(() => undefined);
+              if (!(await w.members()).includes(r.targetEmail)) continue;
+              await w.google.remove(GROUP, r.targetEmail);
+              byHand.add(r.targetEmail);
             }
           }
           const p = await w.started({
@@ -614,7 +679,18 @@ describe.each(databases.eachSupportedId())(
         if (left.length) wrong.push(`story ${story}: left open`);
         const runs = await w.store.listJobRuns(50, 'looker-removals');
         for (const run of runs) {
-          const listed = run.summary?.removals as Array<{ requestId: string }>;
+          const listed = run.summary?.removals as Array<{
+            account: string;
+            why: string;
+          }>;
+          // Never said of somebody else: the plugin knows what it sent, even when it stopped just after.
+          for (const x of listed) {
+            if (x.why === 'removed_by_other' && !byHand.has(x.account)) {
+              wrong.push(
+                `story ${story}: ${x.account} said removed by another`,
+              );
+            }
+          }
           if (run.summary?.count !== listed.length) {
             wrong.push(`story ${story}: a count that is not its list`);
           }

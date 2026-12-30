@@ -11,6 +11,9 @@ import {
 } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
 import { callOrigin } from './callOrigin';
 
+/** The audit action written just before a removal is sent to Google. */
+export const REMOVAL_SENDING = 'looker.membership.remove_sending';
+
 /**
  * The group is not an entry of the managed registry (or, to add, not an active one): the write never reaches Cloud
  * Identity. @public
@@ -89,7 +92,25 @@ export function createMembershipWriter(options: {
         groupEmail: group.groupEmail,
         env: group.env,
       },
-      write: () => {
+      write: async () => {
+        // Written before a removal leaves, and only then: a process stopped in the middle of the call still says
+        // that the plugin asked (#124). It is not a second removal: the outcome is the row that follows.
+        if (kind === 'remove' && !options.writesRefused) {
+          await options.audit.append({
+            actor: normalizeEmail(op.actor),
+            action: REMOVAL_SENDING,
+            target: member,
+            reason: op.reason,
+            ticketRef: op.ticketRef,
+            dryRun: false,
+            details: {
+              ...op.details,
+              groupId: group.id,
+              env: group.env,
+              outcome: 'sending',
+            },
+          });
+        }
         const send = () =>
           kind === 'add'
             ? options.groupsClient.addMember(group.groupEmail, member)

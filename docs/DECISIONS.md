@@ -85,8 +85,8 @@ table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
   back.
 - `looker.removal.by-hand` (#124, proposed 2026-12-30): an account out of its group while its removal waits is put
   back only when it is active and the plugin had sent a removal; when the plugin never sent one, somebody else took it
-  out, so it is not put back: the removal is recorded and the administrators are told. The plugin knows only whether
-  its own call was audited: a process stopped in the middle of a call leaves no trace. Somebody who has left is never
+  out, so it is not put back: the removal is recorded and the administrators are told. The plugin knows that it asked
+  from an audit row written before each removal is sent, so a process stopped in the middle of a call is still counted. Somebody who has left is never
   put back.
 - `looker.sync.members` (#20, proposed 2026-12-26): the sync creates no seat for a group member without one; it
   reports them, and the reporting summary gives their number and estimated cost beside the seats. Otherwise a member
