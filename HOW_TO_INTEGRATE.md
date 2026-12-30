@@ -164,6 +164,13 @@ Departed users are reported (`departed_user`) and their seats removed through th
   (`removal_ceiling`).
 - **Not on a doubtful directory.** When it cannot confirm more than a fifth of the holders (and more than one), nobody
   is removed and the run is recorded as failed (`directory_in_error`).
+- **Looked at again before every write**, the first as the retries: the setting, the environment's shadow mode, the
+  directory and the two readings. What no longer holds is closed, never written (`DEPARTURE_NOT_CONFIRMED`); while the
+  directory does not answer, it waits. In shadow mode nothing is filed: the run says `wouldRemove`.
+- **A write that failed may have gone through.** Before a waiting removal is closed, the membership is read at Google
+  and the account put back if it is gone. Where that cannot be done (shadow mode, a group that cannot be read), the
+  removal stays open and `GET /v1/admin/jobs` shows a failed run `looker-removals`, `removal_may_have_landed`, once a
+  day: check the account in its group.
 - A run cut by its time removes nothing either. An account the directory cannot confirm is never removed; gcp-core's `catalog` directory never reports anybody as inactive.
 
 The reporting summary gives, beside the seats, the members of the managed groups who have none and what they would cost
@@ -230,9 +237,26 @@ ALTER TABLE looker_access_requests DROP COLUMN removal_cause;
 DELETE FROM looker_knex_migrations WHERE name = '20261226000001_notification_outbox';
 ```
 
+### When shadow mode goes off
+
+In shadow mode (the plugin's, gcp-core's or an environment's) nothing is written to Google and no e-mail is queued. What
+is recorded meanwhile, and what happens to it once writes are on:
+
+| Recorded in shadow mode | Once shadow mode is off |
+|---|---|
+| An access asked and approved (`approved`, "Approved, not applied") | **Written** by the next sync: somebody asked for it. Its account is checked again |
+| A request in the waiting list | Stays there, served when a seat frees |
+| A removal somebody asked for (their own seat, a manager, an administrator) | **Written** by the next sync. It cannot be cancelled: do not ask for a removal you do not want |
+| A replacement | **Written** by the next sync: the incoming account is added, then the outgoing one removed |
+| A departure | **Nothing is filed**: the job run says `wouldRemove`. The two readings are made meanwhile: **somebody still departed is removed at the first live sync**. One filed in the plugin's or an environment's shadow mode by an earlier version is closed (`DEPARTURE_NOT_CONFIRMED`), never written; one filed under gcp-core's switch alone is like any waiting removal: written if it still stands |
+| Inactivity | No warning is recorded and nobody is removed; the delays start once writes are on |
+| Seats imported ("A Looker already in use") | Nothing is written for them; from then on they are seats like any other |
+| E-mails | None is queued for what happens then. A removal or a replacement asked in shadow mode sends its e-mail when it is written, later |
+
 ### A Looker already in use
 
-People who were in the groups before the plugin have no seat: caps, costs, activity and the inactivity leave them out.
+People who were in the groups before the plugin have no seat: caps, activity and the inactivity leave them out, and
+costs only count them apart, as members without a seat.
 An administrator (`looker.admin.manage`) takes them over, on the page (*Administration*, *Existing members*) or through
 the API. Google is only
 read, so **this works in shadow mode**; no e-mail is sent. Routes are under `/api/looker-core-admin/v1`.
@@ -245,8 +269,10 @@ read, so **this works in shadow mode**; no e-mail is sent. Routes are under `/ap
    `allowedUserEmailDomains`, inactive or unknown in the directory, open request), `unreadGroups`, `severalGroups` (one
    person in several groups gets **a seat in each**, counted in each), and, per group and tier, `cap`, `held`,
    `toImport` and `over`. Only direct members are read. **Stop** on an unread group or a count that surprises you;
-   `over` above 0 removes nobody, and new requests wait. **Those left out keep their access in Google and are counted
-   nowhere**, departed people included: settle them there.
+   `over` above 0 removes nobody, and new requests wait. **Those left out keep their access in Google and hold no seat**, departed
+   people included: no cap and no inactivity count them (*Seats and cost* shows the user accounts among them as members
+   without a seat). Settle them in Google. The list, with its names, is kept for a day; after that, read it again. A run
+   cut by a restart is offered again after a minute.
 3. Confirm on the page, or `POST /admin/adoption` with the `digest` of that list and in `exclude` the service and shared
    accounts to leave out (an address that matches nobody is given back in `unmatched`). `409` when the list is not the
    one prepared, or another administrator imported since; a change in the groups meanwhile gives the new list

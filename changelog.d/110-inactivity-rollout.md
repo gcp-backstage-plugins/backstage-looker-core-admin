@@ -16,6 +16,7 @@
 
 ### To do when you upgrade
 
-- **If you run the inactivity for real, set `lookerCoreAdmin.inactivity.shadowMode: false` before you upgrade.**
+- **If you run the inactivity for real, set `lookerCoreAdmin.inactivity.shadowMode: false` in the same deployment as the upgrade**
+  (the former version refuses the key and does not start).
   Without it, the warnings already sent are taken back, people are mailed that their date no longer holds, and nothing
   is removed (#110).

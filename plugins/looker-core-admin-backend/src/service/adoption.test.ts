@@ -1,6 +1,7 @@
 import { mockServices, TestDatabases } from '@backstage/backend-test-utils';
 import {
   createSimulatedCloudIdentityGroupsClient,
+  withAdvisoryLock,
   type CloudIdentityGroupsClient,
 } from '@gcp-backstage/backstage-plugin-gcp-core-node';
 import {
@@ -11,7 +12,8 @@ import type { Knex } from 'knex';
 import { LookerStore } from '../database/LookerStore';
 import { LOOKER_TABLES, migrateLatest } from '../database/migrations';
 import type { DirectoryActivity } from './AccessService';
-import { createAdoption } from './adoption';
+import { ADOPTION_JOB, createAdoption, LIST_KEPT_MS } from './adoption';
+import { jobLock } from './jobs';
 
 jest.setTimeout(60_000);
 const databases = TestDatabases.create({ ids: ['POSTGRES_16'] });
@@ -347,7 +349,7 @@ describe.each(databases.eachSupportedId())(
         roles: ['MEMBER'],
       }));
       expect((await h.adoption.preview({})).members).toHaveLength(453);
-      expect(h.batches).toEqual([200, 200, 52]);
+      expect(h.batches).toEqual([100, 100, 100, 100, 52]);
     });
 
     it('prepares and imports in the background, and says where it stands', async () => {
@@ -410,6 +412,58 @@ describe.each(databases.eachSupportedId())(
       ).done;
       expect(await h.adoption.state()).toMatchObject({ state: 'failed' });
       expect(JSON.stringify(await h.store.listJobRuns())).not.toContain(who(1));
+    });
+
+    it('offers to start again as soon as a run died with its process, not one that holds its lock', async () => {
+      const h = await setup();
+      const id = await h.store.startJobRun(ADOPTION_JOB, 'manual', ADMIN);
+      const started = (ms: number) =>
+        knex(LOOKER_TABLES.jobRuns)
+          .where({ id })
+          .update({ started_at: new Date(NOW - ms) });
+      // Just started: it may not hold its lock yet.
+      await started(1_000);
+      expect(await h.adoption.state()).toMatchObject({ state: 'running' });
+      await started(2 * 60_000);
+      await withAdvisoryLock(knex, jobLock(ADOPTION_JOB), async () => {
+        expect(await h.adoption.state()).toMatchObject({ state: 'running' });
+      });
+      expect(await h.adoption.state()).toMatchObject({
+        state: 'failed',
+        error: 'interrupted',
+      });
+    });
+
+    it('keeps the list and its names for a day', async () => {
+      const h = await setup();
+      await (
+        await h.adoption.prepare(ADMIN, {})
+      ).done;
+      const finished = (hours: number) =>
+        knex(LOOKER_TABLES.jobRuns).update({
+          finished_at: new Date(NOW - hours * 3_600_000),
+        });
+      await finished(23);
+      await h.store.forgetRunLists(ADOPTION_JOB, new Date(NOW - LIST_KEPT_MS));
+      expect(await h.adoption.state()).toMatchObject({ state: 'prepared' });
+      await finished(25);
+      expect(await h.adoption.state()).toEqual({ state: 'none' });
+      await h.store.forgetRunLists(ADOPTION_JOB, new Date(NOW - LIST_KEPT_MS));
+      expect(JSON.stringify(await h.store.listJobRuns())).not.toContain(who(1));
+    });
+
+    it('no longer says seats are recorded once the import is undone', async () => {
+      const h = await setup();
+      await (
+        await h.adoption.prepare(ADMIN, {})
+      ).done;
+      const { digest } = (await h.adoption.state()).preview!;
+      await (
+        await h.adoption.requestImport(ADMIN, { digest })
+      ).done;
+      expect(await h.adoption.state()).toMatchObject({ state: 'done' });
+      await h.adoption.undo(ADMIN, {});
+      expect(await h.adoption.state()).toEqual({ state: 'none' });
     });
   },
 );

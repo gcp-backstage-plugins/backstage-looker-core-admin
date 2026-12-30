@@ -88,6 +88,8 @@ export interface SyncDeps {
   /** The Looker client of an environment, or why there is none. */
   lookerFor: (env: string) => LookerApiClient | 'not_configured' | 'simulated';
   activityOf: (email: string) => Promise<DirectoryActivity>;
+  /** `gcpCore.shadowMode` refuses the writes. */
+  writesRefused?: boolean;
   logger: LoggerService;
   now?: () => Date;
   /** Stop reading after this instant: what was not reached is left to the next run. */
@@ -602,6 +604,62 @@ interface Departures {
  * How many departures a day always passes, however few the seats: a team of twelve loses two people. Proposed.
  */
 export const DEPARTURE_FLOOR = 3;
+/** A group of an environment where nothing is written: the plugin's, gcp-core's or the environment's shadow mode. */
+const writesNothing = (
+  o: { config: LookerCoreAdminConfig; writesRefused?: boolean },
+  env: string | undefined,
+) =>
+  o.config.shadowMode ||
+  !!o.writesRefused ||
+  (o.config.environments.find(e => e.id === env)?.shadowMode ?? true);
+
+/**
+ * Whether a removal filed for a departure may still be written (`AccessService` asks before every write): the setting
+ * is on, the environment writes, the directory says inactive now, and two readings said so. One filed while in shadow
+ * mode is never written.
+ */
+export function createDepartureCheck(o: {
+  store: LookerStore;
+  config: LookerCoreAdminConfig;
+  activityOf: (email: string) => Promise<DirectoryActivity>;
+  writesRefused?: boolean;
+  now?: () => Date;
+}) {
+  return async (removal: {
+    groupId: string;
+    targetEmail: string;
+    createdAt: string;
+  }): Promise<'stands' | 'unknown' | 'not'> => {
+    const env = (await o.store.getGroup(removal.groupId))?.env;
+    if (!o.config.sync.offboardDeparted || writesNothing(o, env)) return 'not';
+    // An earlier version filed it while nothing was written: it was never meant to be.
+    if (
+      await o.store.wasHeldByShadow(
+        removal.targetEmail,
+        removal.groupId,
+        removal.createdAt,
+      )
+    ) {
+      return 'not';
+    }
+    const activity = await o
+      .activityOf(removal.targetEmail)
+      .catch(() => 'unknown' as const);
+    if (activity === 'unknown') return 'unknown';
+    if (activity !== 'inactive') return 'not';
+    const now = (o.now?.() ?? new Date()).getTime();
+    const read = (await o.store.listOpenFindings(env)).some(
+      f =>
+        f.type === 'departed_user' &&
+        f.subjectEmail === removal.targetEmail &&
+        f.details.inactive === true &&
+        now - Date.parse(String(f.details.since ?? f.lastSeenAt)) >=
+          DEPARTURE_READING_GAP_MS,
+    );
+    return read ? 'stands' : 'not';
+  };
+}
+
 /** Over this share of the holders unconfirmed by the directory, nobody is removed. Proposed. */
 export const DIRECTORY_DOUBT_SHARE = 0.2;
 
@@ -687,8 +745,12 @@ async function offboard(
     );
     return { removals: 0, overCeiling };
   }
+  // Where nothing is written, nothing is filed either: a request waiting would be written later.
+  const envOf = new Map((await o.store.listGroups({})).map(g => [g.id, g.env]));
+  const filed = departed.filter(s => !writesNothing(o, envOf.get(s.groupId)));
+  const held = departed.length - filed.length;
   let removals = 0;
-  for (const seat of departed) {
+  for (const seat of filed) {
     try {
       await o.service.createRequest(
         ACTOR,
@@ -706,7 +768,7 @@ async function offboard(
       if (!(e instanceof AccessError)) throw e;
     }
   }
-  return { removals };
+  return { removals, ...(held ? { wouldRemove: held } : {}) };
 }
 
 /** When each environment was last reached by a run: the one waiting longest goes first. */

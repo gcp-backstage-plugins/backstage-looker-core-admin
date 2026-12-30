@@ -16,6 +16,9 @@ export interface JobContext {
   logger: LoggerService;
 }
 
+/** The lock a run of a job holds while it works. */
+export const jobLock = (job: string) => `looker-core-admin:job:${job}`;
+
 /**
  * Starts a run of a job: its row in `job_runs` at once, then the work under the job's advisory lock, so that one
  * runs at a time across instances. `done` settles when the outcome is recorded; it never rejects.
@@ -30,14 +33,10 @@ export async function startJob(
   const jobRunId = await o.store.startJobRun(job, trigger, actor);
   const run = async () => {
     try {
-      const locked = await withAdvisoryLock(
-        o.knex,
-        `looker-core-admin:job:${job}`,
-        async () => {
-          await o.store.closeInterruptedRuns(job, jobRunId);
-          return work();
-        },
-      );
+      const locked = await withAdvisoryLock(o.knex, jobLock(job), async () => {
+        await o.store.closeInterruptedRuns(job, jobRunId);
+        return work();
+      });
       if (!locked.acquired) {
         await o.store.finishJobRun(jobRunId, 'skipped', {
           reason: 'another run is active',

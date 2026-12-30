@@ -17,13 +17,18 @@
 
 ### Fixed
 
+- In shadow mode a departure files nothing any more: the job run says what would be removed (`wouldRemove`). Before
+  every write, the setting, the directory and the two readings are looked at again; a removal filed in shadow mode by an
+  earlier version is closed at the first run, never written (#20).
+- A removal that is no longer to be written, after a write that failed, is closed only once Google is read: the account
+  is put back if the write had gone through; while that cannot be done, it stays open and the job runs say it (#20).
 - A job stopped midway no longer leaves a manager several summaries; a summary leaves out the environments in shadow
   mode; the purge keeps the last run of each job that really ran (#115).
 
 ### To do when you upgrade
 
-- **To keep departures only reported, as before, set `lookerCoreAdmin.sync.offboardDeparted: false` before you
-  upgrade.** Without it, the seats of the accounts your directory says inactive are removed at the second reading, at least an
+- **To keep departures only reported, as before, set `lookerCoreAdmin.sync.offboardDeparted: false` in the same
+  deployment as the upgrade** (the former version refuses the key and does not start). Without it, the seats of the accounts your directory says inactive are removed at the second reading, at least an
   hour after the first (up to the ceiling of a day; shadow mode still writes nothing).
 - **If you run the inactivity for real:** without `seatCap` or `globalSeatCap`, no seat is taken back any more, and at
   the first run the standing warnings that no request asks for are taken back and said.

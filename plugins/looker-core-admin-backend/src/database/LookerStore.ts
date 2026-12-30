@@ -432,6 +432,33 @@ export class LookerStore {
     return Number(row?.n ?? 0);
   }
 
+  /** Whether a removal of this account from this group was held back by shadow mode since `since`. */
+  async wasHeldByShadow(
+    target: string,
+    groupId: string,
+    since: string,
+  ): Promise<boolean> {
+    const row = await this.db(T.audit)
+      .where({
+        action: 'looker.membership.remove',
+        target: normalizeEmail(target),
+        group_id: groupId,
+        dry_run: true,
+      })
+      .where('occurred_at', '>=', since)
+      .first();
+    return !!row;
+  }
+
+  /** Whether every removal write of this request was held back by shadow mode: nothing was ever sent. */
+  async onlyHeldByShadow(requestId: string): Promise<boolean> {
+    const rows = await this.db(T.audit)
+      .where({ action: 'looker.membership.remove' })
+      .whereRaw("details_json->>'requestId' = ?", [requestId])
+      .select('dry_run');
+    return rows.length > 0 && rows.every(r => !!r.dry_run);
+  }
+
   async appendAudit(entry: AuditEntry): Promise<void> {
     await createLookerAuditLog(this.db).append(entry);
   }
@@ -753,15 +780,14 @@ export class LookerStore {
   }
 
   /** Runs still `running` while their lock is free died with their process. */
-  async closeInterruptedRuns(job: string, except: string): Promise<void> {
-    await this.db(T.jobRuns)
-      .where({ job, outcome: 'running' })
-      .whereNot({ id: except })
-      .update({
-        outcome: 'failed',
-        finished_at: new Date().toISOString(),
-        summary_json: JSON.stringify({ error: 'interrupted' }),
-      });
+  async closeInterruptedRuns(job: string, except?: string): Promise<void> {
+    const running = this.db(T.jobRuns).where({ job, outcome: 'running' });
+    if (except) running.whereNot({ id: except });
+    await running.update({
+      outcome: 'failed',
+      finished_at: new Date().toISOString(),
+      summary_json: JSON.stringify({ error: 'interrupted' }),
+    });
   }
 
   // --- Notification outbox ---
@@ -999,17 +1025,35 @@ export class LookerStore {
 
   // --- Job runs ---
 
-  /** Takes the lists, which hold names, out of the finished runs of a job. */
-  async forgetRunLists(job: string): Promise<void> {
-    const runs = await this.db(T.jobRuns)
+  /** Takes the lists, which hold names, out of the finished runs of a job; only those finished before `before`. */
+  async forgetRunLists(job: string, before?: Date): Promise<void> {
+    const finished = this.db(T.jobRuns)
       .where({ job })
       .whereNot({ outcome: 'running' });
-    for (const run of runs) {
+    if (before) finished.where('finished_at', '<', before);
+    for (const run of await finished) {
       const { preview, unmatched, ...kept } = json(run.summary_json) ?? {};
       if (!preview && !unmatched) continue;
       await this.db(T.jobRuns)
         .where({ id: run.id })
         .update({ summary_json: JSON.stringify(kept) });
+    }
+  }
+
+  /** Says of the finished runs of a job that what they did was undone. */
+  async markRunsUndone(job: string): Promise<void> {
+    const finished = await this.db(T.jobRuns)
+      .where({ job })
+      .whereNot({ outcome: 'running' });
+    for (const run of finished) {
+      await this.db(T.jobRuns)
+        .where({ id: run.id })
+        .update({
+          summary_json: JSON.stringify({
+            ...json(run.summary_json),
+            undone: true,
+          }),
+        });
     }
   }
 
