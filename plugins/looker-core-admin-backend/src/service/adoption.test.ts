@@ -175,7 +175,7 @@ describe.each(databases.eachSupportedId())(
       h.extra[VIEWERS] = [
         odd('nested@example.com', 'GROUP'),
         odd('robot@example.com', 'SERVICE_ACCOUNT'),
-        odd('bot@<gcp-project-id>.iam.gserviceaccount.com'),
+        odd('<service-account>@<gcp-project-id>.iam.gserviceaccount.com'),
         odd('partner@partner.test'),
         odd('gone@example.com'),
         odd('nobody@example.com'),
@@ -189,7 +189,8 @@ describe.each(databases.eachSupportedId())(
       ).toEqual({
         'nested@example.com': 'nested_group',
         'robot@example.com': 'service_account',
-        'bot@<gcp-project-id>.iam.gserviceaccount.com': 'service_account',
+        '<service-account>@<gcp-project-id>.iam.gserviceaccount.com':
+          'service_account',
         'partner@partner.test': 'external_domain',
         'gone@example.com': 'inactive_in_directory',
         'nobody@example.com': 'unknown_to_directory',
