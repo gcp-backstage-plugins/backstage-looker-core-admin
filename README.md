@@ -26,7 +26,7 @@
 > [!IMPORTANT]
 > Pre-alpha: the backend REST API works, a scheduled job reads the groups, Looker and the directory, access requests
 > are told by e-mail through gcp-core ([playbook](HOW_TO_INTEGRATE.md#e-mails)), inactive seats can be warned and
-> reclaimed (off by default), and there is a page at `/looker-core`, its screens still being added. **Not built yet**:
+> reclaimed (off by default), and there is a page at `/looker-core` with a card and a tab on catalog entities. **Not built yet**:
 > no Scaffolder action. See [Progress](#progress).
 
 **TL;DR**: Looker (Google Cloud core) seats are expensive and handed out through tickets; nobody knows who holds
@@ -38,13 +38,16 @@ start in **shadow mode**. Status: **pre-alpha** (see [Progress](#progress)). Par
 
 ## Screens
 
-The plugin page is `/looker-core`. Screenshots with sample data.
+The plugin page is `/looker-core`; a catalog entity annotated for a team gets a Looker card and tab. Screenshots with
+sample data.
 
 <img src="docs/images/my-access.png" width="100%" alt="My access: a banner saying that shadow mode is on, my seat with its link to Looker and a button to give it up, a request waiting for an approver with a button to withdraw it, the form to ask for access, closed requests and the environments">
 
 <img src="docs/images/approvals.png" width="100%" alt="Approvals: the requests waiting for your decision, each with who asks and why, the seats taken against the cap, and buttons to approve or reject">
 
 <img src="docs/images/admin.png" width="100%" alt="Administration: seats by tier against their cap with the monthly cost, the members without a seat, then the seats and cost by team, cost centre and environment, with CSV and JSON exports; other parts show the waiting requests, drift and the audit log">
+
+<img src="docs/images/entity-tab.png" width="100%" alt="The Looker tab of a team's catalog page: for each of its groups, the seats against the cap with the monthly cost, the members, and a button to replace one">
 
 ## Install
 
@@ -122,7 +125,7 @@ The path of a request for a seat (grant). Pre-alpha: it goes through the REST AP
 |---|---|
 | `looker-core-admin-backend` | `src/service/`: REST API, access service, membership writer. `src/database/`: migrations, store and audit log on PostgreSQL. `src/looker/`: read-only Looker API client and simulator |
 | `looker-core-admin-common` | Configuration reader, API contracts, permissions and pure engines, imported by the backend and the frontend |
-| `looker-core-admin` | Frontend plugin: the page at `/looker-core`, for both frontend systems |
+| `looker-core-admin` | Frontend plugin: the page at `/looker-core` (my access, approvals, administration) and the catalog card and tab, for both frontend systems |
 | `scaffolder-backend-module-looker-core-admin` | Scaffolder module: registered, **no action yet** |
 | `templates/` | Adopter kit, copied and adapted in the adopter's repositories: configuration, wiring, Terraform IAM, CI jobs, Scaffolder templates |
 | `.github/workflows/` | `ci.yml` checks the docs, types, lint, tests and build; `harness.yml` calls the Belayline workflows |

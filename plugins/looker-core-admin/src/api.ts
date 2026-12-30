@@ -18,6 +18,7 @@ import {
   reportingSummaryResponseSchema,
   requestsResponseSchema,
   syncResponseSchema,
+  teamSeatsResponseSchema,
   type JobRunDto,
   approvalsResponseSchema,
   contextResponseSchema,
@@ -30,6 +31,9 @@ import {
   type AuditPage,
   type DriftResponse,
   type SummaryResponse,
+  type ReplacementBody,
+  type TeamSeats,
+  type TeamSeatsBody,
   type CreateRequestBody,
   type ErrorDetail,
   type LookerContext,
@@ -63,6 +67,9 @@ export interface LookerApi {
   /** The audit log, newest first; the filters travel in the body. */
   searchAudit(filters: AuditFilters): Promise<AuditPage>;
   runSync(): Promise<{ jobRunId: string }>;
+  /** The seats of a team named by a catalog entity; the selection travels in the body. */
+  getTeamSeats(team: TeamSeatsBody): Promise<TeamSeats>;
+  replaceMember(body: ReplacementBody): Promise<AccessRequestDto>;
   /** The latest runs of the jobs, newest first. */
   listJobs(): Promise<JobRunDto[]>;
   getJob(id: string): Promise<JobRunDto>;
@@ -210,6 +217,18 @@ export class LookerCoreAdminClient implements LookerApi {
       `/v1/admin/jobs/${encodeURIComponent(id)}`,
       jobRunSchema,
     ) as Promise<JobRunDto>;
+  }
+
+  getTeamSeats(team: TeamSeatsBody): Promise<TeamSeats> {
+    return this.post(
+      '/v1/team-seats',
+      teamSeatsResponseSchema,
+      team,
+    ) as Promise<TeamSeats>;
+  }
+
+  replaceMember(body: ReplacementBody): Promise<AccessRequestDto> {
+    return this.post('/v1/replacements', accessRequestSchema, body);
   }
 
   private post<T>(

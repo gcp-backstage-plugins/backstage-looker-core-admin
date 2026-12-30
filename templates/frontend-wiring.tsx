@@ -18,3 +18,23 @@ export const app = createApp({
 //
 //    import { LookerCoreAdminPage } from '@gcp-backstage/backstage-plugin-looker-core-admin';
 //    <Route path="/looker-core" element={<LookerCoreAdminPage />} />
+
+// 3. The catalog card and tab, offered on entities annotated `looker-core.io/domain` or
+//    `looker-core.io/managed-groups` (templates/catalog-entities.example.yaml).
+//    New frontend system: nothing to do, the plugin brings them.
+//    Legacy frontend system, in packages/app/src/components/catalog/EntityPage.tsx:
+//
+//    import { EntityLayout, EntitySwitch } from '@backstage/plugin-catalog';
+//    import {
+//      EntityLookerCoreCard,
+//      EntityLookerCoreContent,
+//      isLookerEntity,
+//    } from '@gcp-backstage/backstage-plugin-looker-core-admin';
+//    <EntitySwitch>
+//      <EntitySwitch.Case if={isLookerEntity}>
+//        <EntityLookerCoreCard />
+//      </EntitySwitch.Case>
+//    </EntitySwitch>
+//    <EntityLayout.Route path="/looker" title="Looker" if={isLookerEntity}>
+//      <EntityLookerCoreContent />
+//    </EntityLayout.Route>

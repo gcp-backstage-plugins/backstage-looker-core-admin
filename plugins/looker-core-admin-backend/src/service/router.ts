@@ -39,6 +39,7 @@ import {
   activityState,
   queriesOlderThanHistory,
   summariseSeats,
+  teamSeatsBodySchema,
   summariseUnseated,
   unitCostOf,
   zodErrorDetails,
@@ -311,6 +312,74 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       res.json({
         items: items.map((i, n) => ({ ...i, request: requests[n] })),
       });
+    }),
+  );
+
+  // A read by `POST`: a team may be named by its group addresses, which are never put in a URL.
+  router.post(
+    '/v1/team-seats',
+    route(async (req, res) => {
+      const { credentials, email } = await guard(req);
+      const body = teamSeatsBodySchema.parse(req.body);
+      const [report, adminRead, manage, mayReplace] = [
+        await allowed(credentials, lookerReportingReadPermission),
+        await allowed(credentials, lookerAdminReadPermission),
+        await isAdmin(credentials),
+        await allowed(credentials, lookerUserReplacePermission),
+      ];
+      const selected = (await o.store.listGroups({ activeOnly: true })).filter(
+        g =>
+          g.domain === body.domain ||
+          (!!body.entityRef && g.catalogEntityRef === body.entityRef) ||
+          body.groupEmails?.includes(g.groupEmail),
+      );
+      const seats = await o.store.listSeats({});
+      const groups = selected.flatMap(g => {
+        const manager = g.managerEmail === email;
+        const members = manager || adminRead || manage;
+        if (!members && !report) return [];
+        const held = seats.filter(s => s.groupId === g.id).map(dated);
+        // The same figures as the report: money in cents, nothing counted from an activity that was not read.
+        const { totals } = summariseSeats(
+          held.map(s => ({ ...s, idleDays: s.idleDays ?? null })),
+          [g],
+          o.config.tiers,
+        );
+        return [
+          {
+            id: g.id,
+            env: g.env,
+            domain: g.domain,
+            roleTier: g.roleTier,
+            groupEmail: g.groupEmail,
+            seats: totals.seats,
+            // A cap of 0 is no cap.
+            seatCap: g.seatCap || undefined,
+            idleOver30: totals.idleOver30,
+            activityNotRead: totals.activityNotRead + totals.activityOld,
+            // No seat costs nothing, when the tier has a price.
+            monthlyCost:
+              totals.seats === 0 &&
+              unitCostOf(g.roleTier, o.config.tiers) !== null
+                ? 0
+                : totals.monthlyCost,
+            canReplace: mayReplace && (manager || manage),
+            members: members
+              ? held.map(s => ({
+                  userEmail: s.userEmail,
+                  provisionedAt: s.provisionedAt,
+                  lastLoginAt: s.lastLoginAt,
+                  lastQueryAt: s.lastQueryAt,
+                  idleDays: s.idleDays,
+                  activity: s.activity,
+                  activityLabel: s.activityLabel,
+                  lastQueryOlderThanHistory: s.lastQueryOlderThanHistory,
+                }))
+              : undefined,
+          },
+        ];
+      });
+      res.json({ groups, hidden: selected.length - groups.length });
     }),
   );
 
