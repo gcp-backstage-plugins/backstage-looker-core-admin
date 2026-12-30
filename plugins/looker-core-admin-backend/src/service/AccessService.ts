@@ -97,6 +97,21 @@ export interface ActorContext {
   isAdmin: boolean;
 }
 
+/** What filing a request for oneself would give now. @public */
+export interface RequestPreview {
+  outcome: 'provision' | 'queue' | 'pending_approval' | 'refused';
+  /** Policy code of a refusal. */
+  reason?: string;
+  queuePosition?: number;
+}
+
+/** A request the actor may decide, with its group and the seats taken against the caps. @public */
+export interface PendingApproval {
+  request: StoredRequest;
+  group: ManagedGroup;
+  seats: { used: number; cap?: number; tierUsed?: number; tierCap?: number };
+}
+
 /** Statuses of a request that is still open on its group (blocks a duplicate). */
 const OPEN = ['pending_approval', 'queued', 'approved'] as const;
 
@@ -222,6 +237,156 @@ export class AccessService {
     await this.completeAll(promoted, 'system:queue');
     if (created.status === 'approved') await this.complete(created, actor);
     return this.reload(created.id);
+  }
+
+  /**
+   * The answer of the rules for one's own request on a group, before it is sent: nothing is written. A refusal is
+   * an answer; an unavailable directory stays an error.
+   */
+  async preview(actorEmail: string, groupId: string): Promise<RequestPreview> {
+    const actor = normalizeEmail(actorEmail);
+    try {
+      this.assertAllowedDomain(actor);
+      await this.validateGroup(groupId);
+      await this.assertAccountMayHoldSeat(actor);
+      return await this.o.store.transaction(async tx => {
+        const locked = await this.lockedGroup(tx, groupId);
+        const group = locked.group!;
+        const tier = locked.tier!;
+        // A seat freed since the last decision goes to the head of the queue first, as a request would do.
+        const state = await seatState(tx, tier);
+        const served = new Set(planPromotions(state));
+        const queue = state.queue.filter(q => !served.has(q.requestId));
+        const after = {
+          ...state,
+          queue,
+          activeSeats: [
+            ...state.activeSeats,
+            ...state.queue.filter(q => served.has(q.requestId)),
+          ],
+        };
+        const seats = await tx.listSeats({ groupId });
+        const open = await tx.listRequests({
+          statuses: OPEN,
+          groupIds: [groupId],
+        });
+        const decision = decideRequest({
+          targetEmail: actor,
+          requesterEmail: actor,
+          group,
+          tier,
+          preApprovedDomains: this.o.config.governance.preApprovedDomains,
+          defaultApprovers: this.o.config.governance.defaultApprovers,
+          groupMembers: seats.map(s => s.userEmail),
+          openRequestTargets: open
+            .filter(r => r.requestType !== 'revoke')
+            .map(r => r.targetEmail),
+          seatAvailable: seatAvailability(after, groupId).available,
+          requesterMayActForOthers: false,
+        });
+        if (decision.outcome === 'refuse') {
+          throw new AccessError(decision.reason);
+        }
+        await this.refuseWhileRemovalPending(tx, groupId, actor);
+        if (decision.outcome !== 'queue') return { outcome: decision.outcome };
+        return {
+          outcome: decision.outcome,
+          queuePosition: queue.filter(q => q.groupId === groupId).length + 1,
+        };
+      });
+    } catch (e) {
+      if (e instanceof AccessError && e.status < 500) {
+        return { outcome: 'refused', reason: e.code };
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * Gives up a request that is still waiting (for an approver or for a seat): by who filed it or for whom it was
+   * filed. An approved request is not withdrawn: its write may be in flight.
+   */
+  async withdraw(id: string, actorEmail: string): Promise<StoredRequest> {
+    const actor = normalizeEmail(actorEmail);
+    return this.o.store.transaction(async tx => {
+      const first = await tx.getRequest(id);
+      if (
+        !first ||
+        (first.requesterEmail !== actor && first.targetEmail !== actor)
+      ) {
+        throw new AccessError('NOT_FOUND', 'Unknown request');
+      }
+      const { tier } = await this.lockedGroup(tx, first.groupId);
+      const r = (await tx.getRequest(id))!;
+      if (r.status !== 'pending_approval' && r.status !== 'queued') {
+        throw new AccessError('NOT_PENDING', `The request is ${r.status}`);
+      }
+      const done = await tx.transitionRequest(id, [r.status], {
+        status: 'withdrawn',
+        // Nobody decided it: an approval that had put it in the waiting list is not its end, nor is its comment.
+        approverEmail: null,
+        decisionReason: null,
+        decidedAt: this.iso(),
+        queuePosition: null,
+      });
+      await this.auditRequest(tx, 'withdraw', actor, done);
+      if (r.status === 'queued' && tier) await this.renumberQueue(tx, tier);
+      return done;
+    });
+  }
+
+  /**
+   * The requests waiting for a decision that `actor` may take: never their own, and only those they are an approver
+   * of, or all for an administrator. A read: no lock, the decision itself checks again.
+   */
+  async approvals(
+    actorEmail: string,
+    ctx: ActorContext,
+  ): Promise<PendingApproval[]> {
+    const actor = normalizeEmail(actorEmail);
+    const out: PendingApproval[] = [];
+    const states = new Map<string, SeatState>();
+    for (const request of await this.o.store.listRequests({
+      statuses: ['pending_approval'],
+    })) {
+      const group = await this.o.store.getGroup(request.groupId);
+      const tier = group && this.o.config.tiers[group.roleTier];
+      if (!group?.active || !tier) continue;
+      if (actor === request.requesterEmail || actor === request.targetEmail) {
+        continue;
+      }
+      const approvers = approversFor({
+        group,
+        tier,
+        defaultApprovers: this.o.config.governance.defaultApprovers,
+        requesterEmail: request.requesterEmail,
+        targetEmail: request.targetEmail,
+      });
+      if (!ctx.isAdmin && !approvers.includes(actor)) continue;
+      let state = states.get(tier.id);
+      if (!state) {
+        state = await seatState(this.o.store, tier);
+        states.set(tier.id, state);
+      }
+      // A cap of 0 is no cap. The seats of the other groups concern who decides on every group, or a shared cap.
+      const cap = group.seatCap || undefined;
+      const tierCap = tier.globalSeatCap || undefined;
+      const wholeTier =
+        ctx.isAdmin ||
+        this.o.config.governance.defaultApprovers.includes(actor) ||
+        tierCap !== undefined;
+      out.push({
+        request,
+        group,
+        seats: {
+          used: state.activeSeats.filter(s => s.groupId === group.id).length,
+          ...(cap ? { cap } : {}),
+          ...(wholeTier ? { tierUsed: state.activeSeats.length } : {}),
+          ...(tierCap ? { tierCap } : {}),
+        },
+      });
+    }
+    return out;
   }
 
   async approve(

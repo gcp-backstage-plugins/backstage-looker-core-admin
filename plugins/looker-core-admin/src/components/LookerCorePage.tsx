@@ -8,7 +8,8 @@ import type { LookerContext } from '@gcp-backstage/backstage-plugin-looker-core-
 import { useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { lookerApiRef } from '../api';
-import { Environments } from './Environments';
+import { ApprovalsPage } from './ApprovalsPage';
+import { MyAccessPage } from './MyAccessPage';
 import { NoAccess, NotThisView, ReadState, ShadowBanner } from './states';
 import { useLoad } from './useLoad';
 import { ViewLink } from './ViewLink';
@@ -16,7 +17,10 @@ import { ViewLink } from './ViewLink';
 interface View {
   id: string;
   label: string;
-  allowed: (permissions: LookerContext['permissions']) => boolean;
+  allowed: (
+    permissions: LookerContext['permissions'],
+    context: LookerContext,
+  ) => boolean;
   render: (context: LookerContext) => JSX.Element;
 }
 
@@ -24,10 +28,17 @@ const HOME: View = {
   id: '',
   label: 'My access',
   allowed: p => p.request || p.readRequests,
-  render: context => <Environments context={context} />,
+  render: context => <MyAccessPage context={context} />,
 };
 
-export const VIEWS: View[] = [HOME];
+const APPROVALS: View = {
+  id: 'approvals',
+  label: 'Approvals',
+  allowed: (p, context) => p.approve && (context.decides || p.manage),
+  render: context => <ApprovalsPage context={context} />,
+};
+
+export const VIEWS: View[] = [HOME, APPROVALS];
 
 export function LookerCorePage(props: {
   views?: View[];
@@ -49,7 +60,7 @@ export function LookerCorePage(props: {
         <ReadState what="Looker access" load={load}>
           {context => {
             const views = (props.views ?? VIEWS).filter(v =>
-              v.allowed(context.permissions),
+              v.allowed(context.permissions, context),
             );
             // Without a view asked for, the first one the user may open; one asked for is that one, or says why not.
             const view = wanted ? views.find(v => v.id === wanted) : views[0];

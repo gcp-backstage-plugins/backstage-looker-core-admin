@@ -40,7 +40,9 @@ start in **shadow mode**. Status: **pre-alpha** (see [Progress](#progress)). Par
 
 The plugin page is `/looker-core`. Screenshots with sample data.
 
-<img src="docs/images/overview.png" width="100%" alt="The Looker access page: a banner saying that shadow mode is on, then one card per environment with a link to open Looker">
+<img src="docs/images/my-access.png" width="100%" alt="My access: a banner saying that shadow mode is on, my seat with its link to Looker and a button to give it up, a request waiting for an approver with a button to withdraw it, the form to ask for access, closed requests and the environments">
+
+<img src="docs/images/approvals.png" width="100%" alt="Approvals: the requests waiting for your decision, each with who asks and why, the seats taken against the cap, and buttons to approve or reject">
 
 ## Install
 

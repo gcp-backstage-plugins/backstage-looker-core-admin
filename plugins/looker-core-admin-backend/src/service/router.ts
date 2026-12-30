@@ -32,6 +32,7 @@ import {
   lookerRequestReadPermission,
   lookerUserReplacePermission,
   normalizeEmail,
+  previewRequestBodySchema,
   rejectRequestBodySchema,
   replacementBodySchema,
   activityLabel,
@@ -282,11 +283,32 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
           displayName: t.displayName,
           licenceTier: t.licenceTier,
           requiresApproval: t.requireApproval,
+          managerApproves: t.managerCanApprove,
         })),
         permissions,
         decides:
           o.config.governance.defaultApprovers.includes(email) ||
           groups.some(g => g.managerEmail === email),
+      });
+    }),
+  );
+
+  router.get(
+    '/v1/approvals',
+    route(async (req, res) => {
+      const { credentials, email } = await guard(
+        req,
+        lookerRequestApprovePermission,
+      );
+      const items = await o.service.approvals(email, {
+        isAdmin: await isAdmin(credentials),
+      });
+      const requests = await present(
+        items.map(i => i.request),
+        { credentials, email },
+      );
+      res.json({
+        items: items.map((i, n) => ({ ...i, request: requests[n] })),
       });
     }),
   );
@@ -370,6 +392,29 @@ export async function createRouter(o: RouterOptions): Promise<express.Router> {
       });
       const [dto] = await present([created], { credentials, email });
       res.status(201).json(dto);
+    }),
+  );
+
+  router.post(
+    '/v1/requests/preview',
+    route(async (req, res) => {
+      const { email } = await guard(req, lookerRequestCreatePermission);
+      const body = previewRequestBodySchema.parse(req.body);
+      res.json(await o.service.preview(email, body.groupId));
+    }),
+  );
+
+  router.post(
+    '/v1/requests/:id/withdraw',
+    route(async (req, res) => {
+      const { credentials, email } = await guard(
+        req,
+        lookerRequestCreatePermission,
+      );
+      writable();
+      const r = await o.service.withdraw(requestId(req), email);
+      const [dto] = await present([r], { credentials, email });
+      res.json(dto);
     }),
   );
 

@@ -162,6 +162,24 @@ describe.each(databases.eachSupportedId())('LookerStore on %p', databaseId => {
       );
     });
 
+    it('stores who decided lowercased, and forgets them when told to', async () => {
+      const r = await store.insertRequest(newRequest());
+      const decided = await store.transitionRequest(
+        r.id,
+        ['pending_approval'],
+        {
+          status: 'queued',
+          approverEmail: 'Approver-1@Example.com',
+        },
+      );
+      expect(decided.approverEmail).toBe('approver-1@example.com');
+      const gone = await store.transitionRequest(r.id, ['queued'], {
+        status: 'withdrawn',
+        approverEmail: null,
+      });
+      expect(gone.approverEmail).toBeUndefined();
+    });
+
     it('lets exactly one of two concurrent transitions win; the other gets a conflict', async () => {
       const r = await store.insertRequest(newRequest());
       const attempt = (approver: string) =>

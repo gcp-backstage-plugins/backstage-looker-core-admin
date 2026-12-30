@@ -10,15 +10,38 @@ import {
   type FetchApi,
 } from '@backstage/core-plugin-api';
 import {
+  accessRequestSchema,
+  approvalsResponseSchema,
   contextResponseSchema,
+  groupsResponseSchema,
+  meResponseSchema,
+  previewResponseSchema,
   LOOKER_CORE_ADMIN_PLUGIN_ID,
+  type AccessRequestDto,
+  type ApprovalsResponse,
+  type CreateRequestBody,
   type ErrorDetail,
   type LookerContext,
+  type ManagedGroup,
+  type MeResponse,
+  type PreviewResponse,
 } from '@gcp-backstage/backstage-plugin-looker-core-admin-common';
 
 /** @public */
 export interface LookerApi {
   getContext(): Promise<LookerContext>;
+  /** The signed-in user's seats and requests. */
+  getMe(): Promise<MeResponse>;
+  listGroups(): Promise<ManagedGroup[]>;
+  /** What a request for oneself on a group would give; nothing is written. */
+  previewRequest(groupId: string): Promise<PreviewResponse>;
+  /** Asks for a seat, or gives one up (`requestType: revoke`). */
+  createRequest(body: CreateRequestBody): Promise<AccessRequestDto>;
+  withdrawRequest(id: string): Promise<AccessRequestDto>;
+  /** What the signed-in user may decide. */
+  listApprovals(): Promise<ApprovalsResponse['items']>;
+  approveRequest(id: string, comment?: string): Promise<AccessRequestDto>;
+  rejectRequest(id: string, reason: string): Promise<AccessRequestDto>;
 }
 
 /** @public */
@@ -51,6 +74,66 @@ export class LookerCoreAdminClient implements LookerApi {
 
   getContext(): Promise<LookerContext> {
     return this.call('/v1/context', contextResponseSchema);
+  }
+
+  getMe(): Promise<MeResponse> {
+    return this.call('/v1/me', meResponseSchema);
+  }
+
+  async listGroups(): Promise<ManagedGroup[]> {
+    const { items } = await this.call('/v1/groups', groupsResponseSchema);
+    return items as ManagedGroup[];
+  }
+
+  previewRequest(groupId: string): Promise<PreviewResponse> {
+    return this.post('/v1/requests/preview', previewResponseSchema, {
+      groupId,
+    });
+  }
+
+  createRequest(body: CreateRequestBody): Promise<AccessRequestDto> {
+    return this.post('/v1/requests', accessRequestSchema, body);
+  }
+
+  withdrawRequest(id: string): Promise<AccessRequestDto> {
+    return this.post(
+      `/v1/requests/${encodeURIComponent(id)}/withdraw`,
+      accessRequestSchema,
+      {},
+    );
+  }
+
+  async listApprovals(): Promise<ApprovalsResponse['items']> {
+    const { items } = await this.call('/v1/approvals', approvalsResponseSchema);
+    return items as ApprovalsResponse['items'];
+  }
+
+  approveRequest(id: string, comment?: string): Promise<AccessRequestDto> {
+    return this.post(
+      `/v1/requests/${encodeURIComponent(id)}/approve`,
+      accessRequestSchema,
+      comment ? { comment } : {},
+    );
+  }
+
+  rejectRequest(id: string, reason: string): Promise<AccessRequestDto> {
+    return this.post(
+      `/v1/requests/${encodeURIComponent(id)}/reject`,
+      accessRequestSchema,
+      { reason },
+    );
+  }
+
+  private post<T>(
+    path: string,
+    schema: { safeParse(body: unknown): { success: boolean; data?: T } },
+    body: unknown,
+  ): Promise<T> {
+    return this.call(path, schema, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
   }
 
   /** A success that is not of the shape of the contract is not an answer: the page never draws it. */

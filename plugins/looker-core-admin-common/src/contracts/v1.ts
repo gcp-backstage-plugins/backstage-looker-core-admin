@@ -70,6 +70,20 @@ export const createRequestBodySchema = createRequestBodySchemaWith(
 /** @public */
 export type CreateRequestBody = z.infer<typeof createRequestBodySchema>;
 
+/** Body of `POST /v1/requests/preview`: the group one would ask for, for oneself. @public */
+export const previewRequestBodySchema = z.strictObject({
+  groupId: nonBlank(320),
+});
+
+/** `POST /v1/requests/preview`: the answer of the rules, before anything is filed. @public */
+export const previewResponseSchema = z.looseObject({
+  outcome: z.string(),
+  reason: z.string().optional(),
+  queuePosition: z.number().int().positive().optional(),
+});
+/** @public */
+export type PreviewResponse = z.infer<typeof previewResponseSchema>;
+
 /** Body of `POST /v1/requests/{id}/approve`. @public */
 export const approveRequestBodySchema = z.strictObject({
   comment: nonBlank(2000).optional(),
@@ -125,6 +139,7 @@ const knownRequestStatuses = [
   'provisioned',
   'revoked',
   'failed',
+  'withdrawn',
 ] as const satisfies readonly RequestStatus[];
 // A status added to `RequestStatus` but not here fails to compile.
 const allRequestStatusesListed: Exclude<
@@ -266,6 +281,8 @@ export const contextResponseSchema = z.looseObject({
       displayName: z.string(),
       licenceTier: z.string(),
       requiresApproval: z.boolean(),
+      /** The group manager may approve requests of this tier. */
+      managerApproves: z.boolean().optional(),
     }),
   ),
   permissions: z.looseObject({
@@ -290,6 +307,11 @@ export const meResponseSchema = z.looseObject({
   requests: z.array(accessRequestSchema),
 });
 
+/** @public */
+export type MeResponse = z.infer<typeof meResponseSchema>;
+/** @public */
+export type SeatDto = z.infer<typeof seatSchema>;
+
 /** `GET /v1/groups`. @public */
 export const groupsResponseSchema = z.looseObject({
   items: z.array(managedGroupSchema),
@@ -313,6 +335,25 @@ const seatRowSchema = z.looseObject({
   annualCost: z.number().nullable(),
   unpricedSeats: z.number(),
 });
+
+/** `GET /v1/approvals`: what the caller may decide, with the seats taken against the caps. @public */
+export const approvalsResponseSchema = z.looseObject({
+  items: z.array(
+    z.looseObject({
+      request: accessRequestSchema,
+      group: managedGroupSchema,
+      seats: z.looseObject({
+        used: z.number().int(),
+        cap: z.number().int().optional(),
+        /** Absent for a group manager when the tier has no cap: the other groups are not theirs. */
+        tierUsed: z.number().int().optional(),
+        tierCap: z.number().int().optional(),
+      }),
+    }),
+  ),
+});
+/** @public */
+export type ApprovalsResponse = z.infer<typeof approvalsResponseSchema>;
 
 /** `GET /v1/reporting/summary` (the cost engine's `SeatSummary`). @public */
 export const reportingSummaryResponseSchema = z.looseObject({

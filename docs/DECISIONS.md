@@ -51,6 +51,14 @@ Deviations from the spec that an agent proposes (each with its ADR and a `status
 bind until the operator accepts them; the accepted one moves to the table above as `in force`. Kept outside the
 table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 
+- `looker.approvals.tier-seats` (#24, proposed 2026-12-27): a group manager sees the seats taken by the whole tier
+  only when the tier has a cap; default approvers and administrators always do. A cap of 0 is no cap.
+- `looker.request.withdraw` (#24, proposed 2026-12-26): a requester, or the account asked for, may withdraw a request
+  still waiting for an approver or a seat; it ends in its own status `withdrawn` (not `rejected`), with no decider, and
+  counts in no figure of what waits or was refused.
+- `looker.request.who-decides` (#24, proposed 2026-12-27): the requester reads who may decide their waiting request,
+  by role: the manager of the group, with their address, or a default approver when the tier lets the manager decide;
+  else "A default approver".
 - `looker.sync.offboarding.guards` (#20, proposed 2026-12-26, amended 2026-12-30): `sync.offboardDeparted` is `true`
   by default and can be turned off; a seat is removed after two readings in a row, at two runs, say its account is
   inactive; the departures of 24 hours may not pass 10 % of the seats of one environment or of all seats, three a day

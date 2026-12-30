@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   accessRequestSchema,
+  approvalsResponseSchema,
   approveRequestBodySchema,
   auditQuerySchema,
   auditResponseSchema,
@@ -18,6 +19,8 @@ import {
   listGroupsQuerySchema,
   listRequestsQuerySchema,
   meResponseSchema,
+  previewRequestBodySchema,
+  previewResponseSchema,
   rejectRequestBodySchema,
   replacementBodySchema,
   reportingSummaryResponseSchema,
@@ -103,6 +106,15 @@ const routes: Array<['get' | 'post', string, Operation]> = [
   ],
   [
     'get',
+    '/v1/approvals',
+    {
+      summary: 'What the caller may decide, with the seats against the caps',
+      permission: 'looker.request.approve',
+      response: approvalsResponseSchema,
+    },
+  ],
+  [
+    'get',
     '/v1/me',
     { summary: "The caller's seats and requests", response: meResponseSchema },
   ],
@@ -134,6 +146,25 @@ const routes: Array<['get' | 'post', string, Operation]> = [
       permission: 'looker.request.create',
       body: createRequestBodySchema,
       status: 201,
+      response: accessRequestSchema,
+    },
+  ],
+  [
+    'post',
+    '/v1/requests/preview',
+    {
+      summary: 'What filing a request for oneself would give; writes nothing',
+      permission: 'looker.request.create',
+      body: previewRequestBodySchema,
+      response: previewResponseSchema,
+    },
+  ],
+  [
+    'post',
+    '/v1/requests/{id}/withdraw',
+    {
+      summary: 'Give up a request still waiting',
+      permission: 'looker.request.create',
       response: accessRequestSchema,
     },
   ],
