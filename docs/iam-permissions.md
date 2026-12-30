@@ -55,7 +55,8 @@ answers 403 with the suite error envelope.
 
 | Permission | Routes | Notes |
 |---|---|---|
-| none (signed-in user) | `GET /v1/me`, `GET /v1/groups` | |
+| none (signed-in user) | `GET /v1/me`, `GET /v1/groups`, `GET /v1/context` | |
+| group manager, `looker.admin.read`, `looker.admin.manage` or `looker.reporting.read` | `POST /v1/team-seats` | a team's seats; member addresses not for `looker.reporting.read` alone |
 | `looker.request.create` | `POST /v1/requests` | grant or self-revoke; revoking someone else needs the group manager or `looker.admin.manage` |
 | `looker.request.read` | `GET /v1/requests` | `scope=mine` (default) or `managed` (groups you manage; every group for a default approver); `env` keeps one environment |
 | `looker.admin.manage` | `POST /v1/requests/{id}/cancel` | closes an approved grant or replacement, with a reason (audited) |
@@ -64,6 +65,7 @@ answers 403 with the suite error envelope.
 | `looker.request.approve` | `POST /v1/requests/{id}/approve`, `/reject` | the caller must also be an approver of that request (or hold `looker.admin.manage`), never its requester or target |
 | `looker.user.replace` | `POST /v1/replacements` | the caller must also be the group manager or hold `looker.admin.manage` |
 | `looker.reporting.read` | `GET /v1/reporting/summary`, `GET /v1/reporting/export.csv` | |
+| `looker.admin.read` | `POST /v1/audit/search` | the audit search, addresses in the body |
 | `looker.admin.read` | `GET /v1/drift`, `GET /v1/audit`, `GET /v1/requests?scope=all` | |
 | `looker.admin.read` | `GET /v1/admin/jobs`, `GET /v1/admin/jobs/{id}` | what each job run read and did. Runs name accounts: the inactivity in its shadow mode (`would`, `idle`, up to 200 each) and seats it cannot take (`notTakeable`): runs are deleted after `jobRunRetentionDays` (90) |
 | `looker.admin.manage` | `POST /v1/admin/sync`, `POST /v1/admin/activity` | also lifts the approver and manager checks above |

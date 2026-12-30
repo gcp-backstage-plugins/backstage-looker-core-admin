@@ -190,7 +190,7 @@ DELETE FROM looker_knex_migrations WHERE name = '20261226000000_sync_reads';
 | `requestApproved` | approved, by a person or by the rules (a replacement too) | the requester and the account asked for |
 | `requestRejected` | rejected, cancelled by an administrator, or closed by the plugin | the requester and the account asked for |
 | `waitlistPlace` | a request leaves the waiting list | the requester and the account asked for |
-| `requestWithdrawn` | its requester withdraws it (needs the withdraw action, not on the page yet) | the requester and the account asked for |
+| `requestWithdrawn` | its requester withdraws it (from *My access*, or `POST /v1/requests/{id}/withdraw`) | the requester and the account asked for |
 | `accessFailed` | Google refuses the change for good | the requester and the account asked for |
 | `accessInPlace` | the access is there, for somebody last told "no access yet" | whoever was told so |
 | `seatRemoved` | the person is replaced, their seat is removed by somebody else, or for inactivity (whoever writes the removal, a retry included) | the person removed |
@@ -461,7 +461,9 @@ install: the one of [README › Install](README.md#install), or the one of the p
 
    The frontend needs no code when `app.packages` is `all`, else see
    [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx). Its screens use `@backstage/ui`: check that your
-   app imports `@backstage/ui/css/styles.css` once. The page is served at `/looker-core`.
+   app imports `@backstage/ui/css/styles.css` once. The page is served at `/looker-core`. A catalog entity annotated
+   for a team (Phase 1.4) gets a Looker card and tab: nothing to wire in the new frontend system, see the template for
+   the legacy one. Member addresses are shown only to the group manager and administrators.
 5. From the root: `yarn install`, then `yarn tsc`, `yarn build:all` and `yarn start`. Commit the `package.json` files
    and `yarn.lock`; a CI that runs `yarn install --immutable` then installs the same commit.
 

@@ -51,6 +51,11 @@ Deviations from the spec that an agent proposes (each with its ADR and a `status
 bind until the operator accepts them; the accepted one moves to the table above as `in force`. Kept outside the
 table because `.harness/scripts/decisions-check.py` knows no `proposed` status.
 
+- `looker.team.members` (#27, proposed 2026-12-27): on a team's catalog page, the members' addresses and activity are
+  shown to the manager of the group and to who reads or manages the administration; a reporting reader sees figures
+  only; a replacement is offered to the manager or an administrator who has `looker.user.replace`.
+- `looker.costs.currency` (#27, proposed 2026-12-27): an optional label `currency` said after the amounts; nothing is
+  converted, and no label is assumed.
 - `looker.approvals.tier-seats` (#24, proposed 2026-12-27): a group manager sees the seats taken by the whole tier
   only when the tier has a cap; default approvers and administrators always do. A cap of 0 is no cap.
 - `looker.request.withdraw` (#24, proposed 2026-12-26): a requester, or the account asked for, may withdraw a request

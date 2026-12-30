@@ -11,6 +11,15 @@ import {
 } from '@backstage/core-plugin-api';
 import {
   accessRequestSchema,
+  auditResponseSchema,
+  driftResponseSchema,
+  jobRunSchema,
+  jobRunsResponseSchema,
+  reportingSummaryResponseSchema,
+  requestsResponseSchema,
+  syncResponseSchema,
+  teamSeatsResponseSchema,
+  type JobRunDto,
   approvalsResponseSchema,
   contextResponseSchema,
   groupsResponseSchema,
@@ -19,6 +28,12 @@ import {
   LOOKER_CORE_ADMIN_PLUGIN_ID,
   type AccessRequestDto,
   type ApprovalsResponse,
+  type AuditPage,
+  type DriftResponse,
+  type SummaryResponse,
+  type ReplacementBody,
+  type TeamSeats,
+  type TeamSeatsBody,
   type CreateRequestBody,
   type ErrorDetail,
   type LookerContext,
@@ -42,6 +57,33 @@ export interface LookerApi {
   listApprovals(): Promise<ApprovalsResponse['items']>;
   approveRequest(id: string, comment?: string): Promise<AccessRequestDto>;
   rejectRequest(id: string, reason: string): Promise<AccessRequestDto>;
+  getSummary(): Promise<SummaryResponse>;
+  /** Where the CSV export of the seats is, for a download with the user's credentials. */
+  exportUrl(): Promise<string>;
+  /** Every request, for an administrator. */
+  listAllRequests(): Promise<AccessRequestDto[]>;
+  cancelRequest(id: string, reason: string): Promise<AccessRequestDto>;
+  listDrift(): Promise<DriftResponse['items']>;
+  /** The audit log, newest first; the filters travel in the body. */
+  searchAudit(filters: AuditFilters): Promise<AuditPage>;
+  runSync(): Promise<{ jobRunId: string }>;
+  /** The seats of a team named by a catalog entity; the selection travels in the body. */
+  getTeamSeats(team: TeamSeatsBody): Promise<TeamSeats>;
+  replaceMember(body: ReplacementBody): Promise<AccessRequestDto>;
+  /** The latest runs of the jobs, newest first. */
+  listJobs(): Promise<JobRunDto[]>;
+  getJob(id: string): Promise<JobRunDto>;
+}
+
+/** @public */
+export interface AuditFilters {
+  actor?: string;
+  target?: string;
+  action?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
 }
 
 /** @public */
@@ -122,6 +164,71 @@ export class LookerCoreAdminClient implements LookerApi {
       accessRequestSchema,
       { reason },
     );
+  }
+
+  getSummary(): Promise<SummaryResponse> {
+    return this.call('/v1/reporting/summary', reportingSummaryResponseSchema);
+  }
+
+  async exportUrl(): Promise<string> {
+    const base = await this.deps.discoveryApi.getBaseUrl(
+      LOOKER_CORE_ADMIN_PLUGIN_ID,
+    );
+    return `${base}/v1/reporting/export.csv`;
+  }
+
+  async listAllRequests(): Promise<AccessRequestDto[]> {
+    const { items } = await this.call(
+      '/v1/requests?scope=all',
+      requestsResponseSchema,
+    );
+    return items as AccessRequestDto[];
+  }
+
+  cancelRequest(id: string, reason: string): Promise<AccessRequestDto> {
+    return this.post(
+      `/v1/requests/${encodeURIComponent(id)}/cancel`,
+      accessRequestSchema,
+      { reason },
+    );
+  }
+
+  async listDrift(): Promise<DriftResponse['items']> {
+    const { items } = await this.call('/v1/drift', driftResponseSchema);
+    return items as DriftResponse['items'];
+  }
+
+  searchAudit(filters: AuditFilters): Promise<AuditPage> {
+    return this.post('/v1/audit/search', auditResponseSchema, filters);
+  }
+
+  runSync(): Promise<{ jobRunId: string }> {
+    return this.post('/v1/admin/sync', syncResponseSchema, {});
+  }
+
+  /** The latest runs of the jobs, newest first. */
+  async listJobs(): Promise<JobRunDto[]> {
+    const { items } = await this.call('/v1/admin/jobs', jobRunsResponseSchema);
+    return items as JobRunDto[];
+  }
+
+  getJob(id: string): Promise<JobRunDto> {
+    return this.call(
+      `/v1/admin/jobs/${encodeURIComponent(id)}`,
+      jobRunSchema,
+    ) as Promise<JobRunDto>;
+  }
+
+  getTeamSeats(team: TeamSeatsBody): Promise<TeamSeats> {
+    return this.post(
+      '/v1/team-seats',
+      teamSeatsResponseSchema,
+      team,
+    ) as Promise<TeamSeats>;
+  }
+
+  replaceMember(body: ReplacementBody): Promise<AccessRequestDto> {
+    return this.post('/v1/replacements', accessRequestSchema, body);
   }
 
   private post<T>(
