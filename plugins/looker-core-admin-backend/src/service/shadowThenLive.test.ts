@@ -102,6 +102,18 @@ describe.each(databases.eachSupportedId())(
       }
       const store = new LookerStore(knex);
       const audit = createLookerAuditLog(knex);
+      /** A process stopped in the middle of a call: Google was asked, the row written after the answer never is. */
+      const process = { stops: false };
+      const writerAudit = {
+        ...audit,
+        append: async (e: Parameters<typeof audit.append>[0]) => {
+          if (process.stops && e.action === 'looker.membership.remove') {
+            process.stops = false;
+            throw new Error('the process stopped');
+          }
+          await audit.append(e);
+        },
+      };
       const groups = createSimulatedCloudIdentityGroupsClient({ [GROUP]: [] });
       const directory: Record<string, DirectoryActivity> = {};
       const activityOf = async (email: string) => directory[email] ?? 'active';
@@ -147,7 +159,7 @@ describe.each(databases.eachSupportedId())(
           notify: createNoticeWriter(cfg, now),
           writer: createMembershipWriter({
             groupsClient: groups,
-            audit,
+            audit: writerAudit,
             logger,
             shadowModeFor: () => cfg.shadowMode,
             getGroup: id => store.getGroup(id),
@@ -213,6 +225,7 @@ describe.each(databases.eachSupportedId())(
         remove,
         google,
         now,
+        process,
         started,
         seat,
         ask,
@@ -395,25 +408,152 @@ describe.each(databases.eachSupportedId())(
       return live;
     }
 
-    it.each([
-      ['the person is active again', { shadow: false }, 'active' as const],
-      [
-        'the setting was turned off',
-        { shadow: false, offboardDeparted: false },
-        'inactive' as const,
-      ],
-    ])(
-      'puts back who a failed write had removed, when %s',
-      async (_, setting, activity) => {
-        const w = await world();
-        await landed(w);
-        w.directory[who(1)] = activity;
-        await (await w.started(setting)).sync();
-        expect(await w.members()).toEqual([who(1)]);
-        expect((await w.removals()).map(r => r.status)).toEqual(['rejected']);
-        expect(await w.store.listSeats({})).toHaveLength(1);
-      },
-    );
+    const toCheck = async (w: Awaited<ReturnType<typeof world>>) =>
+      (await w.store.listJobRuns(20, 'looker-removals')).map(r => r.summary);
+
+    it('puts back who is active again after a failed write had removed them', async () => {
+      const w = await world();
+      const live = await landed(w);
+      w.directory[who(1)] = 'active';
+      await live.sync();
+      expect(await w.members()).toEqual([who(1)]);
+      expect((await w.removals()).map(r => r.status)).toEqual(['rejected']);
+      expect(await w.store.listSeats({})).toHaveLength(1);
+    });
+
+    it('puts back an active person our removal took out, though the process stopped before saying so', async () => {
+      const w = await world();
+      const live = await w.started({ shadow: false });
+      await w.seat(1);
+      w.directory[who(1)] = 'inactive';
+      w.remove.mockImplementationOnce(async (group, member) => {
+        await w.google.remove(group, member);
+        w.process.stops = true;
+        throw new Error('the process stopped');
+      });
+      await live.syncTwice();
+      expect(
+        await knex(LOOKER_TABLES.audit).where({
+          action: 'looker.membership.remove',
+        }),
+      ).toEqual([]);
+      w.directory[who(1)] = 'active';
+      await live.sync();
+      expect(await w.members()).toEqual([who(1)]);
+      expect(await toCheck(w)).toEqual([]);
+    });
+
+    it('writes before a removal is sent, once, and never in shadow mode', async () => {
+      const w = await world();
+      const shadow = await w.started({ shadow: true });
+      await w.seat(1);
+      const leave = (p: typeof shadow) =>
+        p.service.createRequest(who(1), {
+          requestType: 'revoke',
+          groupId: ID,
+          justification: 'Leaving the team',
+        });
+      const rows = async () =>
+        (
+          await knex(LOOKER_TABLES.audit)
+            .where('action', 'like', 'looker.membership.%')
+            .orderBy('id')
+        ).map(r => `${r.action} ${r.dry_run}`);
+      await leave(shadow);
+      expect(await rows()).toEqual(['looker.membership.remove true']);
+      await (await w.started({ shadow: false })).sync();
+      expect((await rows()).slice(1)).toEqual([
+        'looker.membership.remove_sending false',
+        'looker.membership.remove false',
+      ]);
+    });
+
+    it('records the removal, and puts nobody back, when the directory still says they left (#124)', async () => {
+      const w = await world();
+      await landed(w);
+      w.add.mockClear();
+      // Departures only reported: the removal is closed, the person is gone all the same.
+      await (
+        await w.started({ shadow: false, offboardDeparted: false })
+      ).sync();
+      expect(w.add).not.toHaveBeenCalled();
+      expect(await w.members()).toEqual([]);
+      expect((await w.removals()).map(r => r.status)).toEqual(['revoked']);
+      expect(await w.store.listSeats({})).toEqual([]);
+      const audit = await knex(LOOKER_TABLES.audit).where({
+        action: 'looker.request.revoke',
+      });
+      expect(audit).toHaveLength(1);
+    });
+
+    it('keeps the removal open while the directory gives no answer on who is out of the group', async () => {
+      const w = await world();
+      await landed(w);
+      w.directory[who(1)] = 'unknown';
+      await (
+        await w.started({ shadow: false, offboardDeparted: false })
+      ).sync();
+      expect((await w.removals())[0].status).toBe('approved');
+      expect(await w.members()).toEqual([]);
+    });
+
+    it('does not put back who was removed by hand, the plugin never having asked: it records and says it', async () => {
+      const w = await world();
+      const live = await w.started({ shadow: false });
+      await w.seat(1);
+      const at = new Date(w.clock.now).toISOString();
+      const r = await w.store.insertRequest({
+        requestType: 'revoke',
+        requesterEmail: 'system:looker-sync',
+        targetEmail: who(1),
+        groupId: ID,
+        justification: 'The directory reports this account as inactive',
+        status: 'approved',
+        createdAt: at,
+        decidedAt: at,
+      });
+      await w.store.setRemovalCause(r.id, 'departure');
+      await w.google.remove(GROUP, who(1));
+      await live.sync();
+      expect(w.add).not.toHaveBeenCalled();
+      expect(await w.members()).toEqual([]);
+      expect((await w.removals())[0].status).toBe('revoked');
+      expect(await toCheck(w)).toEqual([
+        {
+          error: 'removals_to_check',
+          count: 1,
+          removals: [
+            {
+              account: who(1),
+              group: ID,
+              requestId: r.id,
+              why: 'removed_by_other',
+            },
+          ],
+        },
+      ]);
+    });
+
+    it('says once a day, in one run, every removal it cannot close', async () => {
+      const w = await world();
+      const live = await w.started({ shadow: false });
+      for (const n of [1, 2]) await w.seat(n);
+      w.directory[who(1)] = 'inactive';
+      w.directory[who(2)] = 'inactive';
+      w.remove.mockRejectedValue(new Error('down'));
+      await live.syncTwice();
+      const shadow = await w.started({ shadow: true });
+      await shadow.sync();
+      await shadow.sync();
+      const said = await toCheck(w);
+      expect(said).toHaveLength(1);
+      expect(said[0]).toMatchObject({ error: 'removals_to_check', count: 2 });
+      expect(
+        (said[0]!.removals as Array<{ account: string; why: string }>)
+          .map(x => `${x.account} ${x.why}`)
+          .sort(),
+      ).toEqual([`${who(1)} held`, `${who(2)} held`]);
+    });
 
     it('keeps the removal open and says it while shadow mode hides the group', async () => {
       const w = await world();
@@ -423,10 +563,9 @@ describe.each(databases.eachSupportedId())(
       await shadow.sync();
       await shadow.sync();
       expect((await w.removals())[0].status).toBe('approved');
-      const said = (await w.store.listJobRuns(20, 'looker-removals')).map(
-        r => r.summary?.error,
-      );
-      expect(said).toEqual(['removal_may_have_landed']);
+      expect(await toCheck(w)).toEqual([
+        expect.objectContaining({ error: 'removals_to_check', count: 1 }),
+      ]);
       // Writes on again: the group is read, the account put back.
       await (await w.started({ shadow: false })).sync();
       expect(await w.members()).toEqual([who(1)]);
@@ -440,11 +579,12 @@ describe.each(databases.eachSupportedId())(
       const list = jest
         .spyOn(w.groups, 'listMembers')
         .mockRejectedValue(new Error('down'));
-      const lookup = 'lookupMember' in w.groups
-        ? jest
-            .spyOn(w.groups, 'lookupMember')
-            .mockRejectedValue(new Error('down'))
-        : undefined;
+      const lookup =
+        'lookupMember' in w.groups
+          ? jest
+              .spyOn(w.groups, 'lookupMember')
+              .mockRejectedValue(new Error('down'))
+          : undefined;
       await live.sync();
       expect((await w.removals())[0].status).toBe('approved');
       list.mockRestore();
@@ -472,12 +612,23 @@ describe.each(databases.eachSupportedId())(
             if (removal && (w.directory[member] ?? 'active') !== 'inactive') {
               wrong.push(`story ${story}: ${member} removed while not gone`);
             }
-            const how = rand(4);
+            const how = rand(5);
             if (how === 0) throw new Error('down');
             await write(group, member);
             if (how === 1) throw new Error('timeout');
+            if (how === 2 && removal) {
+              w.process.stops = true;
+              throw new Error('the process stopped');
+            }
           };
-        w.add.mockImplementation(flaky(w.google.add, false) as never);
+        const add = flaky(w.google.add, false);
+        w.add.mockImplementation((async (group: string, member: string) => {
+          // Nothing but a put-back adds here: only for somebody the directory says active.
+          if ((w.directory[member] ?? 'active') !== 'active') {
+            wrong.push(`story ${story}: ${member} put back while not active`);
+          }
+          await add(group, member);
+        }) as never);
         w.remove.mockImplementation(flaky(w.google.remove, true) as never);
         /** Nobody out of the group holds a seat, but while a removal of theirs is still open. */
         const check = async (at: string) => {
@@ -493,12 +644,21 @@ describe.each(databases.eachSupportedId())(
             }
           }
         };
+        const byHand = new Set<string>();
         for (let step = 0; step < 12; step += 1) {
           for (const n of people) {
             const change = rand(5);
             if (change === 0) w.directory[who(n)] = 'inactive';
             if (change === 1) w.directory[who(n)] = 'active';
             if (change === 2) w.directory[who(n)] = 'unknown';
+          }
+          // Somebody takes an account out at Google by hand, while its removal is open.
+          for (const r of await w.removals()) {
+            if (r.status === 'approved' && rand(6) === 0) {
+              if (!(await w.members()).includes(r.targetEmail)) continue;
+              await w.google.remove(GROUP, r.targetEmail);
+              byHand.add(r.targetEmail);
+            }
           }
           const p = await w.started({
             shadow: rand(5) === 0,
@@ -517,6 +677,24 @@ describe.each(databases.eachSupportedId())(
         await settled.sync();
         const left = (await w.removals()).filter(r => r.status === 'approved');
         if (left.length) wrong.push(`story ${story}: left open`);
+        const runs = await w.store.listJobRuns(50, 'looker-removals');
+        for (const run of runs) {
+          const listed = run.summary?.removals as Array<{
+            account: string;
+            why: string;
+          }>;
+          // Never said of somebody else: the plugin knows what it sent, even when it stopped just after.
+          for (const x of listed) {
+            if (x.why === 'removed_by_other' && !byHand.has(x.account)) {
+              wrong.push(
+                `story ${story}: ${x.account} said removed by another`,
+              );
+            }
+          }
+          if (run.summary?.count !== listed.length) {
+            wrong.push(`story ${story}: a count that is not its list`);
+          }
+        }
         await check('settled');
       }
       expect(wrong.slice(0, 8)).toEqual([]);

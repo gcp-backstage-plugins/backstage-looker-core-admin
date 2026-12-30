@@ -150,7 +150,7 @@ describe.each(databases.eachSupportedId())(
       return { store, google, coreAudit, membershipAudit, grant, revoke };
     }
 
-    it('with both switches off, writes once and records one audit row, the plugin row', async () => {
+    it('with both switches off, writes once and records the plugin rows, one before a removal leaves', async () => {
       const h = await setup(false);
 
       expect((await h.grant()).status).toBe('provisioned');
@@ -160,6 +160,7 @@ describe.each(databases.eachSupportedId())(
 
       expect(await h.membershipAudit()).toEqual([
         ['looker.membership.add', false, 'executed', undefined],
+        ['looker.membership.remove_sending', false, 'sending', undefined],
         ['looker.membership.remove', false, 'executed', undefined],
       ]);
       expect(h.coreAudit.entries).toEqual([]);

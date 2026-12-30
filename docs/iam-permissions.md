@@ -67,7 +67,7 @@ answers 403 with the suite error envelope.
 | `looker.reporting.read` | `GET /v1/reporting/summary`, `GET /v1/reporting/export.csv` | |
 | `looker.admin.read` | `POST /v1/audit/search` | the audit search, addresses in the body |
 | `looker.admin.read` | `GET /v1/drift`, `GET /v1/audit`, `GET /v1/requests?scope=all` | |
-| `looker.admin.read` | `GET /v1/admin/jobs`, `GET /v1/admin/jobs/{id}` | what each job run read and did. Runs name accounts: the inactivity in its shadow mode (`would`, `idle`, up to 200 each) and seats it cannot take (`notTakeable`): runs are deleted after `jobRunRetentionDays` (90) |
+| `looker.admin.read` | `GET /v1/admin/jobs`, `GET /v1/admin/jobs/{id}` | what each job run read and did. Runs name accounts: the inactivity in its shadow mode (`would`, `idle`, up to 200 each) seats it cannot take (`notTakeable`), and the daily list of removals to check (`looker-removals`, `removals`): runs are deleted after `jobRunRetentionDays` (90) |
 | `looker.admin.manage` | `POST /v1/admin/sync`, `POST /v1/admin/activity` | also lifts the approver and manager checks above |
 | `looker.admin.manage` | `GET`, `POST /v1/admin/adoption`, `POST /v1/admin/adoption/prepare`, `/undo` | takes over the members who have no seat; the list names them; writes nothing at Google |
 

@@ -96,6 +96,8 @@ describe('membership writer (shadow write boundary)', () => {
     );
     expect(h.audit.entries.map(e => e.action)).toEqual([
       'looker.membership.add',
+      // Written before the removal leaves; the row after it says what became of it.
+      'looker.membership.remove_sending',
       'looker.membership.remove',
     ]);
   });
@@ -121,6 +123,7 @@ describe('membership writer (shadow write boundary)', () => {
     const h = setup(false, [{ ...group, active: false }]);
     expect(await h.writer.remove(op)).toEqual({ executed: true });
     expect(h.audit.entries.map(e => e.action)).toEqual([
+      'looker.membership.remove_sending',
       'looker.membership.remove',
     ]);
   });

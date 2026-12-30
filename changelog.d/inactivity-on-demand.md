@@ -17,11 +17,15 @@
 
 ### Fixed
 
+- A new audit row, `looker.membership.remove_sending`, is written just before each removal is sent to Google (not a
+  second removal: the row that follows says its outcome), so that a removal is known as the plugin's even if the process
+  stops in the middle of it (#124).
 - In shadow mode a departure files nothing any more: the job run says what would be removed (`wouldRemove`). Before
   every write, the setting, the directory and the two readings are looked at again; a removal filed in shadow mode by an
   earlier version is closed at the first run, never written (#20).
 - A removal that is no longer to be written, after a write that failed, is closed only once Google is read: the account
-  is put back if the write had gone through; while that cannot be done, it stays open and the job runs say it (#20).
+  is put back if the write had gone through and the person is still active; who has left stays out. While that cannot be
+  done, it stays open. The job runs list once a day what is to check (#20, #124).
 - A job stopped midway no longer leaves a manager several summaries; a summary leaves out the environments in shadow
   mode; the purge keeps the last run of each job that really ran (#115).
 
