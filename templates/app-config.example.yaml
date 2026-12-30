@@ -83,19 +83,20 @@ lookerCoreAdmin:
     syncCron: '0 */3 * * *' # looker-sync
     activityCron: '0 6 * * *' # looker-activity
 
-  # Notices, then removal, of seats nobody uses, by each tier's inactivityPolicy (looker-activity). Off by default:
+  # Notices, then removal, of seats nobody uses, by each tier's inactivityPolicy (looker-activity), only while a seat
+  # cap is reached and a request waits for the seat. Off by default:
   # inactivity:
   #   enabled: false
   #   shadowMode: true                   # true: only says who would be warned and removed; false: warns and removes
   #   maxReclaimShare: 0.1               # a run removes at most this share of the seats; the others get a later date
   #   exceptions: []                     # e-mails never warned nor removed
-  #   reclaimNeverSignedIn: false        # true: also who was never seen signing in nor querying
+  #   reclaimNeverSignedIn: true         # false: leaves alone who was never seen signing in nor querying
 
   # jobRunRetentionDays: 90              # job runs older than this are deleted (the last of each job stays, without names)
 
   # What the scheduled sync may do beyond reading:
   # sync:
-  #   offboardDeparted: false            # remove seat holders the directory reports as inactive (shadow mode applies)
+  #   offboardDeparted: true             # false: only report seat holders the directory says inactive (shadow mode applies)
   #   maxRemovalShare: 0.1               # over this share of one environment's seats, or of all, nothing is removed
   #   maxReadAgeDays: 2                  # past this without a good read, a seat's figures are said old
   #   orphanGraceDays: 14                # days a member may stay without ever signing in before it is reported

@@ -103,6 +103,15 @@ const shadowed = (config: LookerCoreAdminConfig, envId?: string) =>
   config.environments.find(e => e.id === envId)?.shadowMode ??
   config.shadowMode;
 
+/** The shortest notice before an unused seat of the tier is taken back for who waits, when the job does that. */
+function noticeDays(config: LookerCoreAdminConfig, tierId = '') {
+  const policy = config.tiers[tierId]?.inactivityPolicy;
+  const { enabled, shadowMode } = config.inactivity;
+  return enabled && !shadowMode && policy
+    ? { noticeDays: policy.reclaimDays - policy.warn2Days }
+    : {};
+}
+
 /** What `AccessService` calls in each transaction that changes a request. */
 export function createNoticeWriter(
   config: LookerCoreAdminConfig,
@@ -158,6 +167,7 @@ export function createNoticeWriter(
       target: r.targetEmail,
       ...(cause === 'replacement' ? { replaced: true } : {}),
       ...(cause === 'inactivity' ? { inactive: true } : {}),
+      ...noticeDays(config, group?.roleTier),
     };
     // Told apart by who wrote it, never by what it looks like: the plugin's codes are not mailed.
     if (event === 'requestRejected' && reason) {
@@ -206,6 +216,8 @@ interface NoticeVars extends Record<string, unknown> {
   forManager?: boolean;
   /** On a removal: the seat was not used, after the warnings of `looker-activity`. */
   inactive?: boolean;
+  /** Least days of notice before an unused seat is taken back for a waiting request; absent when none is. */
+  noticeDays?: number;
 }
 
 export interface NoticeText {
@@ -279,6 +291,11 @@ export function renderNotice(
           ...say(
             'Looker access request approved: waiting for a seat',
             'No seat is free: the request is in the waiting list. No access yet.',
+            `No date can be given: a seat comes when one is freed.${
+              vars.noticeDays === undefined
+                ? ''
+                : ` An unused seat is taken back for who waits, after at least ${vars.noticeDays} days of notice to its holder.`
+            }`,
           ),
           notYet: true,
         };
@@ -448,11 +465,16 @@ async function deliver(
   const inactivity = MASS_EVENTS.includes(notice.event);
   // Switched off since it was queued, or nothing is really done (shadow mode).
   if (
-    (!inactivity && !o.config.notifications[event]) ||
-    shadowed(o.config, vars.env)
+    !inactivity &&
+    (!o.config.notifications[event] || shadowed(o.config, vars.env))
   ) {
     return 'skipped';
   }
+  // A summary may cover two environments: each line goes by the shadow mode of its own.
+  const rows = inactivity
+    ? together.filter(r => !shadowed(o.config, (r.vars as NoticeVars).env))
+    : together;
+  if (!rows.length) return 'skipped';
   const about = `Notification ${event} of request ${notice.requestId}`;
   const unreached = () => {
     o.logger.warn(`${about} reached nobody: no address could be reached`);
@@ -466,8 +488,8 @@ async function deliver(
     if (inactivity) {
       const words =
         notice.event === WARNING_FINAL_TEAM
-          ? await renderFinalWarnings(o.store, together)
-          : await renderWithdrawal(o.store, together);
+          ? await renderFinalWarnings(o.store, rows)
+          : await renderWithdrawal(o.store, rows);
       if (!words) return 'skipped';
       const result = await o.provider.send({
         to: [notice.recipient],
@@ -606,8 +628,6 @@ async function renderFinalWarnings(
     subject: `${still.length} Looker seats of your team may be removed, the first on or after ${soonest.date}`,
     text: `No recent use of Looker is recorded for these seats. Each is removed on or after its date unless its holder uses it.\n${lines.join(
       '\n',
-    )}\n${
-      others ? `and ${others} more (the CSV export names them all).\n` : ''
-    }`,
+    )}\n${others ? `and ${others} more (ask your administrator).\n` : ''}`,
   };
 }

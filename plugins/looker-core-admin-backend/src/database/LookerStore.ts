@@ -709,6 +709,7 @@ export class LookerStore {
     const latest = (
       await this.db(T.jobRuns)
         .distinctOn('job')
+        .whereNot('outcome', 'skipped')
         .select('id')
         .orderBy([{ column: 'job' }, { column: 'started_at', order: 'desc' }])
     ).map(r => r.id);
@@ -806,7 +807,7 @@ export class LookerStore {
       .update({ next_attempt_at: at });
   }
 
-  /** Every message of an event due for one recipient, however many. */
+  /** Every message of an event due, or held and never tried, for one recipient, however many: one summary. */
   async noticesWaiting(
     event: string,
     recipient: string,
@@ -815,7 +816,9 @@ export class LookerStore {
     const rows = await this.db(T.outbox)
       .where({ event, recipient })
       .whereNull('done_at')
-      .where('next_attempt_at', '<=', now)
+      .where(row =>
+        row.where('next_attempt_at', '<=', now).orWhere('attempts', 0),
+      )
       .orderBy('id');
     return rows.map(toNotice);
   }
@@ -854,7 +857,9 @@ export class LookerStore {
     const taken = await this.db(T.outbox)
       .where({ id })
       .whereNull('done_at')
-      .where('next_attempt_at', '<=', now)
+      .where(row =>
+        row.where('next_attempt_at', '<=', now).orWhere('attempts', 0),
+      )
       .update({
         attempts: this.db.raw('attempts + 1'),
         next_attempt_at: nextAttemptAt,

@@ -413,8 +413,36 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
     expect(envOf(result).groups).toEqual({ read: 0, notRead: 1 });
   });
 
-  it('only reports a departed user by default', async () => {
+  it('removes a departed user by default', async () => {
     const h = await setup({ directory: { [user(1)]: 'inactive' } });
+    const result = await h.run();
+    expect(h.members()).not.toContain(user(1));
+    expect(result.summary).toMatchObject({
+      offboarding: { enabled: true, removalsFiled: 1 },
+    });
+  });
+
+  it('removes nobody when the directory knows nobody: an empty directory is not a departure', async () => {
+    const h = await setup({
+      directory: {
+        [user(1)]: 'unknown',
+        [user(2)]: 'unknown',
+        [user(3)]: 'unknown',
+      },
+    });
+    const result = await h.run();
+    expect(await h.seats()).toHaveLength(3);
+    expect(result.summary).toMatchObject({
+      departed: 0,
+      offboarding: { removalsFiled: 0 },
+    });
+  });
+
+  it('only reports a departed user when told to', async () => {
+    const h = await setup({
+      offboardDeparted: false,
+      directory: { [user(1)]: 'inactive' },
+    });
     const result = await h.run();
     expect(await h.findings()).toContain(`departed_user ${user(1)}`);
     expect(await h.seats()).toHaveLength(3);
@@ -758,7 +786,10 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
     });
 
     it('keeps the findings of the people the directory was not asked about', async () => {
-      const h = await setup({ directory: { [user(3)]: 'inactive' } });
+      const h = await setup({
+        offboardDeparted: false,
+        directory: { [user(3)]: 'inactive' },
+      });
       await h.run();
       h.deps.activityOf = () => after(5000, 'active' as const);
       h.deps.deadline = Date.now() + 300;
@@ -810,7 +841,10 @@ describe.each(databases.eachSupportedId())('looker-sync on %p', databaseId => {
     });
 
     it('keeps a departure while the directory cannot confirm the account', async () => {
-      const h = await setup({ directory: { [user(1)]: 'inactive' } });
+      const h = await setup({
+        offboardDeparted: false,
+        directory: { [user(1)]: 'inactive' },
+      });
       await h.run();
       h.directory[user(1)] = 'unknown';
       await h.run();

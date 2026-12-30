@@ -151,8 +151,8 @@ given, and it is not counted as idle. An answer that names nobody is a failed re
 It writes nothing to Looker. What it could not read is "not read": a seat's activity stays unknown (never "idle 0
 days"), and no finding is resolved on the strength of a source not read. Direct IAM bindings are not read yet.
 
-Departed users are only reported (`departed_user`). With `sync.offboardDeparted: true` their seats are removed through
-the shadow boundary. A run over `sync.maxRemovalShare` of the seats of one environment, or of all seats (at least one),
+Departed users are reported (`departed_user`) and their seats removed through the shadow boundary
+(`sync.offboardDeparted`, **default `true`**; `false` only reports them). A run over `sync.maxRemovalShare` of the seats of one environment, or of all seats (at least one),
 removes nothing, logs an error and is recorded as failed. A run cut by its time removes nothing either. An account the
 directory cannot confirm is never removed; gcp-core's `catalog` directory never reports anybody as inactive.
 
@@ -224,18 +224,28 @@ DELETE FROM looker_knex_migrations WHERE name = '20261226000001_notification_out
 
 `looker-activity` runs on `schedule.activityCron` only with `lookerCoreAdmin.inactivity.enabled: true`, and warns and
 removes only with `inactivity.shadowMode: false` as well ("Switching it on" below); or on demand
-(`POST /api/looker-core-admin/v1/admin/activity`, `looker.admin.manage`; `409` while it is off). By each tier's
-`inactivityPolicy`, counted from the last sign-in or query (or from the day the seat was given), it sends a first
-warning at `warn1Days`, a final one at `warn2Days` (the group manager is told too, in one e-mail for all the seats a
-run warns, sent after it), and removes the seat at
-`reclaimDays`, never sooner than `reclaimDays - warn2Days` after the final warning. The freed seat goes to the waiting
-list. The person removed and the group manager get one e-mail each, the `seatRemoved` event of "E-mails" (none if it is
-switched off), also when the removal is written by a retry.
+(`POST /api/looker-core-admin/v1/admin/activity`, `looker.admin.manage`; `409` while it is off).
+
+**Only for who waits.** The seat of somebody idle is taken back only while a cap holds a request back: the group's
+`seatCap` or the tier's `globalSeatCap` is reached **and** a request is in the waiting list. As many seats as there are
+waiting requests, never more; a full group needs a seat of that group, a full tier any seat of the tier; the longest
+idle first, after those already warned. **Without a cap, or with nobody waiting, nobody is warned nor removed.** When the
+need goes away (a seat freed otherwise, the request rejected), the warnings are taken back at the next run and the
+person is told; a later need never gives a date sooner than the one told.
+
+By each tier's `inactivityPolicy`, counted from the last sign-in or query (or from the day the seat was given), the job
+sends, once a seat is needed, a first warning at `warn1Days`, a final one at `warn2Days` (the group manager is told too,
+in one e-mail for all the seats a run warns, sent after it), and removes the seat at `reclaimDays`, never sooner than
+`reclaimDays - warn2Days` after the final warning. An account already idle past `warn2Days` gets the final warning at
+once. So a waiting request waits at least `reclaimDays - warn2Days` for such a seat; the e-mail that puts it in the
+waiting list says so, and that no date can be given. The freed seat goes to the waiting list. The person removed and the
+group manager get one e-mail each, the `seatRemoved` event of "E-mails" (none if it is switched off), also when the
+removal is written by a retry.
 
 **A removal Google did not take is tried again**, by the sync. Until it ends, its seat gets no new warning and no new
 date. For inactivity, Looker is read again first (once a minute for all, within five minutes a run; unreadable: nothing
 is written). Whoever signed in or ran a query meanwhile (or became an exception, or if the job was switched off) keeps
-the seat: the membership is read at Google, added back if the removal had landed after all (audited
+the seat, and so does a removal nobody waits for any more (`NOT_NEEDED`): the membership is read at Google, added back if the removal had landed after all (audited
 `looker.membership.add`), and only then is the removal closed (`USED_SINCE`); what cannot be read or added back is tried
 again, and an account Google refuses to take back is recorded as removed. An account Looker no longer names is given up
 after eight retries (about a day): closed (`ACCOUNT_NOT_NAMED`) and shown as a failed `looker-activity` run,
@@ -264,13 +274,13 @@ warned once, each run counts it (`unconfirmed`, `unreadBeforeRemoval`), the audi
 removal is recorded as failed (`not_read_before_removal`; with the ceiling reached too, both are said).
 
 **Exceptions and ceiling.** `inactivity.exceptions` are accounts never warned nor removed: a value that is not an
-address stops the start, one that holds no seat is named by its place in the job run (`unmatchedExceptions`). Unless
-`reclaimNeverSignedIn`, seats never seen are left alone. A run removes at most `inactivity.maxReclaimShare` of the
-seats, per environment and in all (at least one), the longest idle first; the others are told their new date, and the
+address stops the start, one that holds no seat is named by its place in the job run (`unmatchedExceptions`). Seats
+never seen are left alone only when `reclaimNeverSignedIn` (default `true`: a seat never used counts from the day it was given) is `false`. A run removes at most `inactivity.maxReclaimShare` of the
+seats, per environment and in all (at least one), even when more requests wait: a safety against a wrong reading; the others are told their new date, and the
 run is recorded as failed (`removal_ceiling`) so that somebody looks.
 
 In a shadow mode (the plugin's, gcp-core's or the inactivity's own), nothing is sent nor removed: read in the job runs what it would do
-(`wouldWarn`, `wouldRemove`). `reclaimDays` cannot exceed 90 while the job is on: Looker keeps 90 days of query
+(`wouldWarn`, `wouldRemove`; `idle` names who is idle and nobody waits for). `reclaimDays` cannot exceed 90 while the job is on: Looker keeps 90 days of query
 history. Read several shadow runs before switching it on, and check that seat holders are matched to Looker accounts
 (drift findings).
 
@@ -299,24 +309,28 @@ seats granted through the plugin are warned or removed.
    them reads empty or old: fix the fields, or put the account in `inactivity.exceptions`.
 3. **Inactivity on, in its shadow mode:** `inactivity.enabled: true`, `shadowMode` left `true`, with your real delays.
    Run it at least as long as the largest `warn1Days` (after `graceDays`), counted from the grants. Access goes on being
-   given and nothing is told. Each run (`POST /v1/admin/activity`, then its job run) says who would be warned, in
-   `would`: account, group, idle days and the earliest removal date (the first 200; `wouldWarn` counts all). The runs
+   given and nothing is told. Each run (`POST /v1/admin/activity`, then its job run) says who would be warned now, in
+   `would`: account, group, idle days and the earliest removal date (the first 200; `wouldWarn` counts all), and in
+   `idle` who is idle past `warn1Days` but nobody waits for (account, group, idle days; the first 200). The runs
    name people: they are deleted after `jobRunRetentionDays` (default 90), except the last run of each job, which
    keeps its counts and codes and loses the names.
-   **Not empty:** `seats`, with `notRead` at 0, and at the end names in `would` that you can explain one by one. Also:
+   **Not empty:** `seats`, with `notRead` at 0, and at the end names in `would` and `idle` that you can explain one by
+   one. Also:
    `seats.unconfirmed` in the sync's summary, and no seat holder under another address in `GET /v1/drift`. **Stop** if a
    name surprises you.
 4. **Volunteers.** Give them a group and a tier of their own (for example `pilot`, with `licenceTier: viewer`) with short
    delays (`graceDays: 0`, `warn1Days: 2`, `warn2Days: 3`, `reclaimDays: 5`), remove `inactivityPolicy` from every other
    tier, and set `inactivity.shadowMode: false`. Delays belong to a tier and apply in every environment that has a group
-   of it; an environment in `shadowMode` still warns and removes nobody. **Not empty:** a warning mail for each; one who
+   of it; an environment in `shadowMode` still warns and removes nobody. **Give their group a `seatCap` equal to their
+   number, and have colleagues ask for as many seats:** nobody is warned before a request waits. **Not empty:** a warning
+   mail for each; one who
    signs in (a day before the date) has it cancelled (`warningsCancelled`, after a sync and a run); one who does not is
-   removed on or after the date told, leaves the group, gets the mail, and gets the seat back by asking again. A run
+   removed on or after the date told, leaves the group, gets the mail, and asking again puts them in the waiting list. A run
    removes at most `maxReclaimShare` of the seats, at least one: with a few volunteers that is **one a run**, and the
    others wait in a run recorded as failed (`removal_ceiling`), which is expected here. **Stop** on a removal that was
    not announced, a mail that does not arrive, or another failure you cannot explain.
 5. **Wider.** Put back each tier's real delays, one tier at a time. Keep `maxReclaimShare` at 0.1, leave
-   `reclaimNeverSignedIn` off, list the service accounts in `exceptions`. Read the job runs every day for a whole cycle
+   set the `seatCap` and `globalSeatCap` you pay for, list the service accounts in `exceptions`. Read the job runs every day for a whole cycle
    (`reclaimDays`): `removed`, `deferred`, `unconfirmed`, `unreadBeforeRemoval`, `notDelivered`; a failed run says why
    (`removal_ceiling`, `not_read_before_removal`, `removal_not_confirmed`). The pages do not show the removal date yet
    (#106): the mails, the export (`removalNotBefore`) and `GET /v1/me` do. **Stop** on a ceiling reached that you did not

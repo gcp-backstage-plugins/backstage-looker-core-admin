@@ -5,7 +5,11 @@
  * - off unless `lookerCoreAdmin.inactivity.enabled`;
  * - only on an activity read recently (`sync.maxReadAgeDays`), and, right before a removal, read again from Looker:
  *   not readable then, no removal;
- * - never somebody listed in `inactivity.exceptions`, nor, by default, somebody never seen at all;
+ * - only for who waits: the seat of somebody idle is warned and taken back while a cap holds a queued request back,
+ *   as many as wait and no more, who is warned already first, then the longest idle; when nobody waits any more the
+ *   warnings are taken back and told (`demand.ts`);
+ * - never somebody listed in `inactivity.exceptions`; a seat never used counts from the day it was given (unless
+ *   `reclaimNeverSignedIn` is off);
  * - a warning is recorded only once delivered, with what it promised: never a removal before the date told, never one
  *   about another idleness, a warning left too long expires, a shorter setting applies to new warnings only;
  * - using Looker again cancels the warnings;
@@ -43,6 +47,7 @@ import {
   WARNING_WITHDRAWN_TEAM,
 } from './notices';
 import type { DirectoryActivity } from './AccessService';
+import { selectForDemand } from './demand';
 import type { JobResult } from './jobs';
 import { freshActivity, type SyncDeps } from './lookerSync';
 
@@ -271,9 +276,16 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
   }
 
   const held = new Map<string, number>();
-  const toWarn: Array<Candidate & { warning: Warning }> = [];
-  const due: Candidate[] = [];
+  /** The seats somebody who waits could be given: idle long enough to be warned, or warned already. */
+  const pool: Array<Candidate & { action: Warning | 'remove' | 'wait' }> = [];
+  /** The seats whose warning stands. */
+  const standing: Array<{
+    seat: StoredMembership;
+    group: ManagedGroup;
+    held?: boolean;
+  }> = [];
   const today = day(now().getTime());
+  const look = freshLook(o, now);
   // A removal already filed is the retries' work: until it ends, its seat is warned of nothing new.
   const filed = new Map(
     (await o.store.listRequests({ statuses: ['approved'] }))
@@ -298,16 +310,26 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
       counts.removalPending += 1;
       continue;
     }
+    const warned = !!(read.warn1SentAt || read.warn2SentAt);
     const policy = o.config.tiers[group.roleTier]?.inactivityPolicy;
-    if (!policy) continue;
-    if (
+    if (!policy) {
+      if (warned) standing.push({ seat: read, group });
+      continue;
+    }
+    const unread =
       activityState(
         read.activityReadAt,
         now().getTime(),
         o.config.sync.maxReadAgeDays,
-      ) !== 'read'
-    ) {
+      ) !== 'read';
+    const last = lastUse(read);
+    if (unread) {
       counts.notRead += 1;
+      // A failed read takes nothing back, and warns nobody else in its place.
+      if (warned) {
+        standing.push({ seat: read, group });
+        pool.push({ seat: read, group, policy, last, action: 'wait' });
+      }
       continue;
     }
     if (
@@ -316,13 +338,13 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
       !o.config.inactivity.reclaimNeverSignedIn
     ) {
       counts.neverSeen += 1;
+      if (warned) standing.push({ seat: read, group });
       continue;
     }
-    const last = lastUse(read);
     let seat = read;
     const told = seat.warning;
     const stale =
-      (seat.warn1SentAt || seat.warn2SentAt) &&
+      warned &&
       // No record of what was told, another idleness, or a date long gone (of a removal nothing held back).
       (!told ||
         last > Date.parse(told.idleSince) ||
@@ -343,8 +365,20 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
       };
     }
     const candidate = { seat, group, policy, last };
+    const isWarned = !!(seat.warn1SentAt || seat.warn2SentAt);
+    // An account that holds its removal back serves nobody who waits, until it no longer does.
+    if (isWarned && seat.warning?.blocked) {
+      const holds = await holdsBack(o, candidate, look);
+      if (holds) {
+        counts[holds] += 1;
+        standing.push({ seat, group, held: true });
+        continue;
+      }
+    }
+    if (isWarned) standing.push({ seat, group });
     if (seat.warn2SentAt) {
-      if (mayRemove(candidate, now().getTime())) due.push(candidate);
+      const due = mayRemove(candidate, now().getTime());
+      pool.push({ ...candidate, action: due ? 'remove' : 'wait' });
       continue;
     }
     const { action } = evaluateInactivity(
@@ -353,9 +387,46 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
       now().getTime(),
     );
     if (action === 'warn1' || action === 'warn2') {
-      toWarn.push({ ...candidate, warning: action });
-    }
+      pool.push({ ...candidate, action });
+    } else if (isWarned) pool.push({ ...candidate, action: 'wait' });
   }
+
+  // Who is warned already first, so that a date told is not swapped for another; then the longest idle.
+  const rank = (p: Candidate) =>
+    p.seat.warn1SentAt || p.seat.warn2SentAt ? 0 : 1;
+  pool.sort((a, b) => rank(a) - rank(b) || a.last - b.last);
+  const demand = await selectForDemand(
+    o,
+    pool.map(p => ({ id: p.seat.id, groupId: p.group.id })),
+  );
+  const toWarn: Array<Candidate & { warning: Warning }> = [];
+  const due: Candidate[] = [];
+  // In a shadow mode, also who is idle and nobody waits for: the accounts to check before it is switched on.
+  const idle: Array<Record<string, unknown>> = [];
+  for (const p of pool) {
+    if (!demand.taken.has(p.seat.id)) {
+      if (isShadow(o, p.group) && idle.length < WOULD_LISTED) {
+        idle.push({
+          account: p.seat.userEmail,
+          group: p.group.id,
+          idleDays: Math.floor((now().getTime() - p.last) / DAY_MS),
+        });
+      }
+      continue;
+    }
+    if (p.action === 'remove') due.push(p);
+    else if (p.action !== 'wait') toWarn.push({ ...p, warning: p.action });
+  }
+  // Nobody waits for these any more: their warnings are taken back and told, the date told remembered.
+  for (const s of standing) {
+    if (demand.taken.has(s.seat.id) || platformShadow(o, s.group)) continue;
+    if (o.config.inactivity.shadowMode) continue;
+    if (s.held && demand.waiting.has(s.group.roleTier)) continue;
+    if (await takeBack(o, s.seat, s.group, { remember: true })) {
+      counts.warningsCancelled += 1;
+    } else counts.changedMeanwhile += 1;
+  }
+  await o.store.releaseNotices(WARNING_WITHDRAWN_TEAM, now().toISOString());
 
   // In a shadow mode, the run says who and when; nothing of it counts as a warning.
   const would: Array<Record<string, unknown>> = [];
@@ -388,7 +459,6 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
   let usedInAll = 0;
   const deferred: Candidate[] = [];
   let unreadLooker = false;
-  const look = freshLook(o, now);
   // The longest idle first.
   for (const p of due.sort((a, b) => a.last - b.last)) {
     if (late()) break;
@@ -447,6 +517,7 @@ export async function runLookerActivity(o: ActivityDeps): Promise<JobResult> {
       cut: late(),
       ...(o.config.inactivity.shadowMode ? { inactivityShadow: true } : {}),
       ...(would.length ? { would } : {}),
+      ...(idle.length ? { idle } : {}),
       ...(overCeiling.length ? { overCeiling } : {}),
       ...(unmatchedExceptions.length ? { unmatchedExceptions } : {}),
     },
@@ -548,49 +619,81 @@ export async function withdrawStandingWarnings(
   for (const seat of standing) {
     const group = groups.get(seat.groupId);
     if (!group || platformShadow(o, group)) continue;
-    const excepted = o.config.inactivity.exceptions.includes(seat.userEmail);
-    const at = now().toISOString();
-    const vars = {
-      env: group.env,
-      about: describe(o, group),
-      group: group.id,
-      account: seat.userEmail,
-      seatId: seat.id,
-      ...(seat.warning ? { date: seat.warning.removalNotBefore } : {}),
-    };
-    const written = await o.store.transaction(async tx => {
-      const changed = await tx.updateSeatIfUnchanged(seat, {
-        warn1SentAt: null,
-        warn2SentAt: null,
-        status: 'active',
-        ...(excepted ? {} : { warning: null }),
-      });
-      if (!changed) return false;
-      if (asked.has(`${group.id} ${seat.userEmail}`)) return true;
-      await tx.enqueueAgain({
-        event: WARNING_WITHDRAWN,
-        requestId: seat.id,
-        recipient: seat.userEmail,
-        vars,
-        at,
-      });
-      const manager = group.managerEmail;
-      if (seat.warn2SentAt && manager && manager !== seat.userEmail) {
-        await tx.enqueueAgain({
-          event: WARNING_WITHDRAWN_TEAM,
-          requestId: seat.id,
-          recipient: manager,
-          vars,
-          at,
-          notBefore: new Date(now().getTime() + SUMMARY_HOLD_MS).toISOString(),
-        });
-      }
-      return true;
-    });
+    const remember = o.config.inactivity.exceptions.includes(seat.userEmail);
+    const written = await takeBack(o, seat, group, { remember, asked });
     if (written) counts.warningsCancelled += 1;
   }
   await o.store.releaseNotices(WARNING_WITHDRAWN_TEAM, now().toISOString());
   return counts;
+}
+
+/** Takes back the warnings of one seat and queues what says it, in one transaction; false when the seat changed. */
+async function takeBack(
+  o: Pick<ActivityDeps, 'store' | 'config' | 'now'>,
+  seat: StoredMembership,
+  group: ManagedGroup,
+  { remember, asked }: { remember: boolean; asked?: Set<string> },
+) {
+  const now = o.now ?? (() => new Date());
+  const at = now().toISOString();
+  const vars = {
+    env: group.env,
+    about: describe(o, group),
+    group: group.id,
+    account: seat.userEmail,
+    seatId: seat.id,
+    ...(seat.warning ? { date: seat.warning.removalNotBefore } : {}),
+  };
+  return o.store.transaction(async tx => {
+    const changed = await tx.updateSeatIfUnchanged(seat, {
+      warn1SentAt: null,
+      warn2SentAt: null,
+      status: 'active',
+      ...(remember ? {} : { warning: null }),
+    });
+    if (!changed) return false;
+    if (asked?.has(`${group.id} ${seat.userEmail}`)) return true;
+    await tx.enqueueAgain({
+      event: WARNING_WITHDRAWN,
+      requestId: seat.id,
+      recipient: seat.userEmail,
+      vars,
+      at,
+    });
+    const manager = group.managerEmail;
+    if (seat.warn2SentAt && manager && manager !== seat.userEmail) {
+      await tx.enqueueAgain({
+        event: WARNING_WITHDRAWN_TEAM,
+        requestId: seat.id,
+        recipient: manager,
+        vars,
+        at,
+        notBefore: new Date(now().getTime() + SUMMARY_HOLD_MS).toISOString(),
+      });
+    }
+    return true;
+  });
+}
+
+/** Why the removal of a held back account still cannot happen, as the count of the run; nothing when it can. */
+async function holdsBack(
+  o: ActivityDeps,
+  p: Candidate,
+  look: Look,
+): Promise<'unconfirmed' | 'unreadBeforeRemoval' | undefined> {
+  let account: DirectoryActivity;
+  try {
+    account = await o.activityOf(p.seat.userEmail);
+  } catch {
+    account = 'unknown';
+  }
+  if (account !== 'active') return 'unconfirmed';
+  const fresh = await look(p.group, o.deadline);
+  // Looker not readable at all: the removal itself says so.
+  if (!fresh) return undefined;
+  const seen = fresh.get(p.seat.userEmail);
+  const gone = !seen && !!(p.seat.lastLoginAt || p.seat.lastQueryAt);
+  return seen === null || gone ? 'unreadBeforeRemoval' : undefined;
 }
 
 /** The seats whose removal somebody asked for, and is still to be written. */
@@ -752,7 +855,12 @@ export function createRemovalRecheck(o: {
   // Shared by the retries of a run: Looker is read once a minute, not once a removal.
   const look = freshLook(o, o.now ?? (() => new Date()));
   return async (
-    removal: { groupId: string; targetEmail: string; createdAt: string },
+    removal: {
+      id: string;
+      groupId: string;
+      targetEmail: string;
+      createdAt: string;
+    },
     deadline?: number,
   ): Promise<SeatUse> => {
     const group = await o.store.getGroup(removal.groupId);
@@ -766,6 +874,12 @@ export function createRemovalRecheck(o: {
     ) {
       return 'used';
     }
+    const { taken } = await selectForDemand(
+      o,
+      [{ id: seat.id, groupId: group.id }],
+      removal.id,
+    );
+    if (!taken.has(seat.id)) return 'not_needed';
     if (deadline !== undefined && Date.now() >= deadline) return 'unknown';
     const fresh = await look(group, deadline);
     const seen = fresh?.get(seat.userEmail);

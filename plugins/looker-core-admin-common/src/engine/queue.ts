@@ -145,3 +145,50 @@ export function planPromotions(state: SeatState): string[] {
   }
   return promoted;
 }
+
+/** @public A seat that could be taken back for somebody who waits. */
+export interface ReclaimableSeat {
+  id: string;
+  groupId: string;
+}
+
+/**
+ * The seats to take back now so that who waits can be served (owner's decision on #21): only for a queued request a
+ * cap holds back, one seat a request at most, none without a cap or a queue. The queue is served in its own order; a
+ * full group needs a seat of that group, a full tier any seat of the tier. `candidates` are in the order of
+ * preference.
+ *
+ * @public
+ */
+export function planReclaim(
+  state: SeatState,
+  candidates: readonly ReclaimableSeat[],
+): string[] {
+  const used = counts(state);
+  const tierOf = new Map(state.groups.map(g => [g.id, g.tierId]));
+  const add = (groupId: string, n: number) => {
+    used.byGroup.set(groupId, (used.byGroup.get(groupId) ?? 0) + n);
+    const tierId = tierOf.get(groupId);
+    if (tierId !== undefined) {
+      used.byTier.set(tierId, (used.byTier.get(tierId) ?? 0) + n);
+    }
+  };
+  const left = [...candidates];
+  const taken: string[] = [];
+  for (const request of [...state.queue].sort(fifo)) {
+    const free = freeSeats(state, request.groupId, used);
+    if (!free.available) {
+      const found = left.findIndex(c =>
+        free.groupFree === 0
+          ? c.groupId === request.groupId
+          : tierOf.get(c.groupId) === tierOf.get(request.groupId),
+      );
+      if (found < 0) continue;
+      const [seat] = left.splice(found, 1);
+      taken.push(seat.id);
+      add(seat.groupId, -1);
+    }
+    add(request.groupId, 1);
+  }
+  return taken;
+}

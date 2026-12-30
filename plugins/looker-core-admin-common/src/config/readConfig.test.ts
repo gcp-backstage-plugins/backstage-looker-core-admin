@@ -680,7 +680,7 @@ describe('lookerCoreAdmin.inactivity (#21)', () => {
       shadowMode: true,
       maxReclaimShare: 0.1,
       exceptions: [],
-      reclaimNeverSignedIn: false,
+      reclaimNeverSignedIn: true,
     });
   });
 
